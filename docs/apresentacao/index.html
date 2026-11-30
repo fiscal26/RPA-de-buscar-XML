@@ -185,8 +185,11 @@ flowchart LR
 flowchart LR
   subgraph U["Escritório contábil"]
     N["Navegador<br/>(gestor / usuário)"]
-    GD["Google Drive<br/>pasta do escritório"]
+    CC["Compartilhados comigo<br/>somente leitura"]
     EM["Caixa de e-mail"]
+  end
+  subgraph G["Google Drive da LotiVisse"]
+    GD["RPA XML LotiVisse/<br/>uma pasta por cliente"]
   end
   subgraph V["Vercel"]
     P["Portal Next.js<br/>xml.lotivisse.com.br"]
@@ -222,6 +225,7 @@ flowchart LR
   R --> AR
   TN --> AR
   AR --> RC --> GD
+  GD -.->|"compartilhada como Leitor<br/>(remover o acesso encerra)"| CC
   MW -->|"HMAC"| P
   P --> CNPJA
   CR --> P
@@ -229,7 +233,7 @@ flowchart LR
   R -->|"avisa MEI"| P
 </pre>
   </div>
-  <p class="legenda">Fluxo de controle. O robô fala com o banco pela API REST do Supabase (<code>/rest/v1/rpc/...</code>) usando a chave <code>service_role</code> guardada só na VPS.</p>
+  <p class="legenda">Fluxo de controle. Os arquivos nunca são gravados no Drive do cliente: a VPS envia só para o Drive da LotiVisse, e cada cliente recebe acesso de leitura à própria pasta. O robô fala com o banco pela API REST do Supabase (<code>/rest/v1/rpc/...</code>) usando a chave <code>service_role</code> guardada só na VPS.</p>
 
   <div class="tabela"><table>
     <thead><tr><th>Peça</th><th>Roda em</th><th>Acionada por</th><th>Entrega</th></tr></thead>
@@ -240,7 +244,7 @@ flowchart LR
       <tr><td>Robô, Monitor Fiscal</td><td>VPS, thread própria</td><td><code>xml_nfe_pegar_monitor</code> no horário do escritório</td><td>XML + DANFE das NF-e destinadas</td></tr>
       <tr><td>Worker de cadastros MEI</td><td>VPS, <code>lotivisse-mei-cadastros.service</code></td><td>Timer de 15 s</td><td>Chama <code>/api/robo/mei-cadastros</code> (CNPJá)</td></tr>
       <tr><td>Alertas MEI</td><td>Vercel</td><td>Cron <code>0 11 * * *</code> (8h de Brasília) e o robô após gravar o Dossiê</td><td>E-mail pela Brevo</td></tr>
-      <tr><td>Envio ao Drive</td><td>VPS, timer systemd</td><td>A cada 10 min</td><td>Cópia dos últimos 35 dias para o Google Drive</td></tr>
+      <tr><td>Envio ao Drive</td><td>VPS, timer systemd</td><td>A cada 10 min</td><td>Cópia dos últimos 35 dias para o Google Drive da LotiVisse, uma pasta por cliente, compartilhada com ele como Leitor</td></tr>
     </tbody>
   </table></div>
 </section>
@@ -541,7 +545,7 @@ flowchart LR
   <header>
     <span class="tag">servidor/drive.sh · lotivisse-xml-drive.service</span>
     <h3>6. Entrega: pastas e Google Drive</h3>
-    <p>Todo serviço grava na mesma árvore, uma pasta por escritório. Na VPS a raiz é <code>/home/lotivisse/xml/arquivos</code>; o rclone copia para o Drive a cada 10 minutos.</p>
+    <p>Todo serviço grava na mesma árvore, uma pasta por escritório. Na VPS a raiz é <code>/home/lotivisse/xml/arquivos</code>; o rclone copia para o Google Drive da LotiVisse a cada 10 minutos. Nada é gravado no Drive do cliente.</p>
   </header>
   <p class="rotina"><strong>Na rotina fiscal:</strong> É o ponto de recebimento da equipe: cada documento chega na pasta da empresa e da competência, no caminho que o sistema contábil importa. Daí em diante começa a escrituração.</p>
 <pre class="arvore">&lt;Escritório&gt;/
@@ -566,8 +570,10 @@ flowchart LR
       <li>Só arquivos dos últimos 35 dias; arquivos ainda em gravação ficam para a próxima rodada.</li>
       <li>Escopo <code>drive.file</code>: o robô só enxerga a pasta que ele criou.</li>
     </ul></div>
-    <div class="etapa"><h4>No escritório</h4><ul>
-      <li>A pasta de cada escritório é compartilhada como Leitor.</li>
+    <div class="etapa"><h4>Acesso do cliente</h4><ul>
+      <li>A pasta de cada cliente é compartilhada com o e-mail Google dele como Leitor (somente leitura).</li>
+      <li>O cliente vê a pasta em <strong>Compartilhados comigo</strong>; não consegue apagar nem alterar os arquivos.</li>
+      <li>Para encerrar, basta remover o acesso do cliente à pasta.</li>
       <li>Google Drive para computador em modo espelho, para a Domínio importar da pasta.</li>
     </ul></div>
   </div>

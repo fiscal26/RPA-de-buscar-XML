@@ -50,7 +50,8 @@ flowchart LR
   R --> CH["Chrome"] --> ATF["ATF SEFAZ-PB"]
   R -->|mTLS A1| ADN["ADN NFS-e"]
   R -->|SOAP mTLS A1| AN["Ambiente Nacional NF-e"]
-  R --> ARQ[/"arquivos por escritório"/] --> GD["Google Drive (rclone, 10 min)"]
+  R --> ARQ[/"arquivos por escritório"/] --> GD["Google Drive da LotiVisse: uma pasta por cliente (rclone, 10 min)"]
+  GD -.->|"compartilhada como Leitor; remover o acesso encerra"| CC["Cliente: Compartilhados comigo (somente leitura)"]
   MW["mei_cadastros.py"] -->|HMAC| P --> CNPJA["CNPJá"]
   CR["Cron Vercel 8h"] --> P --> BR["Brevo e-mail"]
 ```
@@ -62,6 +63,6 @@ flowchart LR
 | NFS-e Portal Nacional | Certificados + Agendar → Portal Nacional; fila `xml_nfse_reservar_lote` | XML, DANFSe, retenções em .xlsx, lote ABRASF |
 | Monitor Fiscal | Monitor Fiscal → Adicionar; consulta diária no horário do escritório | `NF-e Recebidas/` com XML e DANFE; eventos de cancelamento |
 | Monitoramento MEI | Trazer MEIs cadastrados; Dossiê e NFS-e alimentam o painel | Painel por ano e alertas por e-mail |
-| Entrega | Timer de 10 min na VPS | Pasta do escritório no Google Drive |
+| Entrega | Timer de 10 min na VPS | Pasta do cliente no Google Drive da LotiVisse, compartilhada com ele como Leitor (somente leitura); nada é gravado no Drive do cliente |
 
 Detalhes técnicos de cada parte: [`README.md`](../../README.md), [`robo/NFSE.md`](../../robo/NFSE.md), [`robo/NFE.md`](../../robo/NFE.md), [`servidor/LEIAME.md`](../../servidor/LEIAME.md), [`web/IMPLANTACAO.md`](../../web/IMPLANTACAO.md) e [`HANDOFF.md`](../../HANDOFF.md).
