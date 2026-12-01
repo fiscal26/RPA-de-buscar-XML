@@ -8,6 +8,8 @@ NFC-e pode ser aberto na consulta pública da SEFAZ pelo endereço do QR Code. E
           empresa, que fica no sistema emissor ou no cadastro da SEFAZ. Com --xml-referencia o script confere
           primeiro, sem consultar nada, se o CSC informado gera o mesmo hash do QR Code de uma nota real.
   xml   - o endereço do QR Code de um XML que você já tem (para ver como a página é).
+  enderecos - o QR Code do XML de referência, na versão 2 e na 3, em vários endereços (o do XML, https e os da
+          SVRS), mostrando o que cada um responde. Use quando o navegador não abrir a consulta.
 
 Uso (no computador do escritório):
     py -m pip install requests playwright
@@ -35,6 +37,15 @@ import requests
 
 AQUI = Path(__file__).resolve().parent
 CONSULTA_QR = {"24": "http://nfce.set.rn.gov.br/consultarNFCe.aspx"}  # RN; outras UFs: --url
+# Endereços testados no modo "enderecos": o do XML (http), o mesmo em https e os da SVRS, que autoriza a NFC-e do RN.
+# O navegador força https no domínio da SET-RN (HSTS) e o certificado não vale para esse nome; o Python não força.
+CANDIDATOS = [
+    "http://nfce.set.rn.gov.br/consultarNFCe.aspx",
+    "https://nfce.set.rn.gov.br/consultarNFCe.aspx",
+    "https://dfe-portal.svrs.rs.gov.br/Nfce/QRCode",
+    "https://dfe-portal.svrs.rs.gov.br/NFCE/QRCode",
+    "https://www.sefaz.rs.gov.br/NFCE/NFCE-COM.aspx",
+]
 
 
 def so_digitos(t: str) -> str:
@@ -94,9 +105,50 @@ def parece_nota(html: str, chave: str) -> tuple[bool, str]:
     return False, "a página não mostra a chave da nota" + (" nem o valor" if not total else "")
 
 
+def testar_enderecos(xml: str) -> int:
+    import ssl
+    url, chave = qr_do_xml(xml)
+    v2 = url.split("?", 1)[1]
+    v3 = f"p={chave}|3|1"
+    pasta = AQUI / f"danfce_{datetime.now():%Y%m%d_%H%M%S}"
+    pasta.mkdir()
+    sessao = requests.Session()
+    sessao.headers["User-Agent"] = "Mozilla/5.0 (teste de consulta NFC-e)"
+    achou = []
+    print(f"\nNota nº {int(chave[25:34])}, chave {chave}\n")
+    for i, base in enumerate(CANDIDATOS, 1):
+        for versao, query in (("v2", v2), ("v3", v3)):
+            alvo = f"{base}?{query}"
+            rotulo = f"[{i}{versao}] {base}"
+            try:
+                r = sessao.get(alvo, timeout=40)
+            except requests.exceptions.SSLError as e:
+                print(f"{rotulo}\n      certificado recusado: {str(e)[:150]}")
+                continue
+            except requests.RequestException as e:
+                print(f"{rotulo}\n      sem resposta: {type(e).__name__}: {str(e)[:120]}")
+                continue
+            html = r.content.decode(r.encoding or "utf-8", "replace")
+            arq = pasta / f"{i}{versao}.html"
+            arq.write_text(html, encoding="utf-8")
+            ok, detalhe = parece_nota(html, chave)
+            redir = f" -> {r.url[:90]}" if r.url.split("?")[0] != base else ""
+            print(f"{rotulo}\n      HTTP {r.status_code}{redir} | {'OK ' if ok else 'NÃO'} {detalhe} | {arq.name}")
+            if ok:
+                achou.append(f"{base} ({versao})")
+            time.sleep(2)
+    print("=" * 70)
+    if achou:
+        print("A nota abriu em: " + "; ".join(achou))
+    else:
+        print("Nenhum endereço trouxe a nota. Me mande a pasta " + pasta.name + " (os .html mostram a resposta).")
+    print(f"Páginas salvas em {pasta}")
+    return 0 if achou else 2
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--modo", choices=["qr3", "csc", "xml"], required=True)
+    ap.add_argument("--modo", choices=["qr3", "csc", "xml", "enderecos"], required=True)
     ap.add_argument("--chaves", help="índice .json, CSV da competência ou .txt com chaves")
     ap.add_argument("--mes", metavar="MM/AAAA", help="só as chaves desse mês de emissão")
     ap.add_argument("--xml-referencia", help="XML de uma NFC-e da empresa (tem o QR Code verdadeiro)")
@@ -110,6 +162,11 @@ def main() -> int:
     alvos: list[tuple[str, str]] = []  # (chave, endereço)
     amb = "1"
 
+    if a.modo == "enderecos":
+        if not a.xml_referencia:
+            print("Informe --xml-referencia.")
+            return 1
+        return testar_enderecos(a.xml_referencia)
     if a.modo == "xml":
         if not a.xml_referencia:
             print("Informe --xml-referencia.")
