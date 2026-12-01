@@ -6,6 +6,9 @@ chave (padrão) - a consulta por chave, portalDFE/NFCe/ConsultaNFCe.aspx: chave 
   botão "Consulta DANFE NFC-e"; na página do DANFE, o botão "Imprimir DANFE NFC-e" baixa o PDF da SEFAZ, que traz
   por item código, CFOP, NCM, CST/CSOSN e ICMS. O script lê esse PDF (nfce_rn_consulta.py) e monta o DANFC-e de
   bobina (80 mm). Grava <chave>_sefaz.pdf (o original), <chave>_bobina.pdf e <chave>.json.
+  Com --xml-referencia (um XML autorizado do mesmo emitente), monta também o XML de IMPORTAÇÃO de cada nota
+  (nfce_xml_importacao.py: leiaute nfeProc, sem assinatura, marcado como cópia de importação) e, no fim, o pacote
+  da competência para o sistema contábil: NFC-e <AAAA-MM> importacao.zip com todos os XML.
 
 qrcode - a consulta pelo QR Code (só os dados resumidos, sem o PDF):
   1. GET https://nfce.sefaz.rn.gov.br/consultarNFCe.aspx?p=<chave>|3|1  (QR Code versão 3: só a chave)
@@ -344,6 +347,7 @@ def main() -> int:
     g.add_argument("--chaves", help="índice .json, CSV da competência ou .txt com chaves")
     ap.add_argument("--mes", metavar="MM/AAAA", help="só as chaves desse mês de emissão")
     ap.add_argument("--max", type=int, default=20, help="máximo de notas nesta rodada (padrão 20)")
+    ap.add_argument("--xml-referencia", help="XML autorizado de uma NFC-e do mesmo emitente: liga o XML de importação")
     a = ap.parse_args()
 
     chaves = [c for c in ler_chaves(a) if len(c) == 44 and c[20:22] == "65" and c[:2] == "24"][: a.max]
@@ -361,9 +365,18 @@ def main() -> int:
         except Exception as e:
             print(f"Não consegui ver o saldo do 2Captcha ({e}).")
 
+    modelo = None
+    if a.xml_referencia:
+        import nfce_xml_importacao as xi
+        try:
+            modelo = xi.modelo_emitente(Path(a.xml_referencia).read_bytes())
+        except (OSError, ValueError) as e:
+            print(f"XML de referência não lido: {e}")
+            return 1
     pasta = AQUI / f"captcha_{datetime.now():%Y%m%d_%H%M%S}"
     pasta.mkdir()
     captcha = Captcha(a.captcha, chave_api, pasta)
+    importacao: dict[str, bytes] = {}
     linhas = ["numero;chave;resultado;itens;valor_pago;situacao;protocolo"]
     bons = 0
     print(f"\n{len(chaves)} nota(s), captcha {a.captcha}\n")
@@ -388,6 +401,13 @@ def main() -> int:
                     completos = rn.ler_pdf(pdf)
                     dados = {**completos, "pagina": dados}
                     (pasta / f"{chave}_bobina.pdf").write_bytes(rn.danfce_bobina(completos))
+                    if modelo:
+                        xml_imp, avisos_xml = xi.montar_xml(completos, modelo)
+                        (pasta / f"{chave}_importacao.xml").write_bytes(xml_imp)
+                        importacao[chave] = xml_imp
+                        if avisos_xml:
+                            (pasta / f"{chave}_importacao_avisos.txt").write_text("\n".join(avisos_xml) + "\n",
+                                                                                   encoding="utf-8")
                     if completos["conferencia"]:
                         resultado += "; conferir: " + "; ".join(completos["conferencia"])
                 except Exception as e:  # PDF diferente do esperado: fica o original
@@ -404,6 +424,17 @@ def main() -> int:
                       f"{dados.get('situacao', '')};{dados.get('protocolo', '')}")
         time.sleep(INTERVALO)
     (pasta / "resumo.csv").write_text("\n".join(linhas) + "\n", encoding="utf-8-sig")
+    if importacao:
+        import zipfile
+        por_mes: dict[str, list[str]] = {}
+        for ch in importacao:
+            por_mes.setdefault(f"20{ch[2:4]}-{ch[4:6]}", []).append(ch)
+        for mes, chs in sorted(por_mes.items()):
+            arq = pasta / f"NFC-e {mes} importacao.zip"
+            with zipfile.ZipFile(arq, "w", zipfile.ZIP_DEFLATED) as z:
+                for ch in sorted(chs, key=lambda c: int(c[25:34])):
+                    z.writestr(f"{ch}-nfce.xml", importacao[ch])
+            print(f"Pacote para o sistema contábil: {arq.name} ({len(chs)} XML)")
     print("=" * 70)
     print(f"{bons} de {len(chaves)} DANFE aberto(s)." + (f" Captchas enviados ao 2Captcha: {captcha.gasto}." if a.captcha == "2captcha" else ""))
     print(f"Arquivos em {pasta}")
