@@ -19,10 +19,11 @@ depois de 3 números seguidos sem nota. Uma consulta por segundo.
     py testar_chave_nfce.py --pfx empresa.pfx --chave <chave> --varrer 30
 Resultado de 30/11/2026: o mês da chave NÃO importa (a SVRS acha a nota pela série e pelo número).
 
-Competência (--competencia MM/AAAA): levanta todas as NFC-e da série naquele mês. Anda para trás e para a
-frente a partir da nota de referência (o mês verdadeiro vem dentro da chave devolvida), consulta a situação de
-cada nota achada (autorizada/cancelada, protocolo) e grava competencia_<AAAAMM>.csv. Antes, confere se uma nota
-emitida em contingência (tpEmis 9) também seria achada pelo número.
+Competência (--competencia MM/AAAA): levanta todas as NFC-e da série naquele mês e grava competencia_<AAAAMM>.csv.
+Guarda o que acha em indice_nfce/<CNPJ>_<série>.json: número já achado não é procurado de novo; número vago é
+conferido de novo em toda rodada, porque o emissor pode reaproveitá-lo (a nº 2566 foi emitida em 12/11/2026, no
+meio da 2577 e da 2578). Na primeira vez olha --historico números para trás (padrão 300).
+Resultados de 30/11/2026: o mês e o tpEmis da chave NÃO importam; a nota é achada pela série e pelo número.
     py testar_chave_nfce.py --pfx empresa.pfx --chave <chave> --competencia 11/2026
 Grava as respostas da SEFAZ (sem nada do certificado) em respostas_<data>/ para conferirmos depois.
 """
@@ -31,6 +32,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import io
+import json
 import os
 import random
 import re
@@ -232,79 +234,144 @@ def situacao(s, chave: str, amb: str, pasta: Path) -> tuple[str, str, str, str]:
             receb[-1] if len(receb) > 1 else "")
 
 
-def competencia(s, p: dict, chave: str, amb: str, mes_ano: str, tolerancia: int, pasta: Path) -> int:
+INDICE = AQUI / "indice_nfce"  # o que já foi achado, por CNPJ e série (no portal, isso fica no banco)
+
+
+def carregar_indice(p: dict) -> tuple[Path, dict]:
+    arq = INDICE / f"{p['CNPJ']}_{p['serie']}.json"
+    try:
+        dados = json.loads(arq.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        dados = {}
+    dados.setdefault("notas", {})    # número -> {chave, mes, cstat, situacao, protocolo, autorizacao}
+    dados.setdefault("vagos", {})    # número -> data da última consulta sem nota
+    dados.setdefault("menor_consultado", None)
+    return arq, dados
+
+
+def gravar_indice(arq: Path, dados: dict) -> None:
+    arq.parent.mkdir(exist_ok=True)
+    arq.write_text(json.dumps(dados, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
+
+
+def competencia(s, p: dict, chave: str, amb: str, mes_ano: str, tolerancia: int, historico: int,
+                reconsultar: bool, pasta: Path) -> int:
+    """Levanta a competência sem repetir consultas: guarda tudo o que acha no índice da série.
+
+    - números já achados não são procurados de novo (só com --reconsultar, a pedido do cliente);
+    - números vagos (sem nota) são procurados de novo em toda rodada: o emissor pode reaproveitar um número
+      antigo (caso real: a nº 2566 foi emitida em 12/11/2026, entre a 2577 e a 2578);
+    - na primeira vez, olha `historico` números para trás da referência, sem parar no mês anterior;
+    - para a frente, vai do maior número conhecido até `tolerancia` números seguidos sem nota.
+    """
     m = re.fullmatch(r"(\d{1,2})/(\d{4})", mes_ano.strip())
     if not m:
         print("Use --competencia MM/AAAA, por exemplo 11/2026.")
         return 1
     alvo = f"{int(m.group(2)) % 100:02d}{int(m.group(1)):02d}"
-    ref = int(p["nNF"])
-    print(f"\nUF {p['cUF']} | CNPJ {p['CNPJ']} | série {p['serie']} | competência {alvo[2:]}/20{alvo[:2]} | "
-          f"referência nº {ref} ({p['AAMM'][2:]}/20{p['AAMM'][:2]})\n")
-
+    arq, ind = carregar_indice(p)
+    notas, vagos = ind["notas"], ind["vagos"]
+    hoje = datetime.now().strftime("%Y-%m-%d %H:%M")
     consultas = 0
-    # contingência: a mesma nota pedida com tpEmis 9 volta?
-    q = {**p, "tpEmis": "9" if p["tpEmis"] != "9" else "1", "cNF": cnf_diferente(p)}
-    cstat, motivo, dev, bruto = consultar(s, montar(q), amb)
-    (pasta / "teste_tpemis.xml").write_bytes(bruto)
-    consultas += 1
-    time.sleep(1)
-    print(f"tpEmis trocado para {q['tpEmis']} na referência: cStat {cstat} -> "
-          + ("a chave volta: o tipo de emissão NÃO importa" if dev == chave
-             else "a chave NÃO volta: notas em contingência precisam de uma segunda tentativa") + "\n")
+    novas: list[int] = []
+    nesta_rodada: set[int] = set()
 
-    achadas: dict[int, str] = {}
-    if p["AAMM"] == alvo:
-        achadas[ref] = chave
-    sem_nota = []
-    for passo in (-1, 1):
-        numero, vazios = ref + passo, 0
-        while numero >= 1:
-            cstat, motivo, dev = achar(s, p, numero, p["AAMM"], amb, pasta)
-            consultas += 1
-            if dev:
-                vazios = 0
-                mes = dev[2:6]
-                if (passo < 0 and mes < alvo) or (passo > 0 and mes > alvo):
-                    print(f"  nº {numero}: {mes[2:]}/20{mes[:2]} (fora da competência) -> fim deste lado")
-                    break
-                if mes == alvo:
-                    achadas[numero] = dev
-                    print(f"  nº {numero}: {dev}")
-                else:
-                    print(f"  nº {numero}: {mes[2:]}/20{mes[:2]} (fora da competência, continua)")
-            else:
-                vazios += 1
-                sem_nota.append(numero)
-                print(f"  nº {numero}: sem nota (cStat {cstat})")
-                if vazios >= tolerancia:
-                    print(f"  {tolerancia} números seguidos sem nota -> fim deste lado")
-                    break
-            numero += passo
+    def provar(numero: int) -> bool:
+        nonlocal consultas
+        cstat, motivo, dev = achar(s, p, numero, p["AAMM"], amb, pasta)
+        consultas += 1
+        nesta_rodada.add(numero)
+        if consultas % 50 == 0:
+            print(f"  ... {consultas} consultas")
+        if dev:
+            notas[str(numero)] = {"chave": dev, "mes": dev[2:6]}
+            vagos.pop(str(numero), None)
+            novas.append(numero)
+            if dev[2:6] == alvo:
+                print(f"  nº {numero}: {dev} (da competência)")
+            return True
+        if cstat != "217":
+            print(f"  nº {numero}: resposta inesperada cStat {cstat}: {motivo[:80]}")
+        vagos[str(numero)] = hoje
+        return False
+
+    ref = int(p["nNF"])
+    if str(ref) not in notas:
+        notas[str(ref)] = {"chave": chave, "mes": p["AAMM"]}
+        novas.append(ref)
+    print(f"\nUF {p['cUF']} | CNPJ {p['CNPJ']} | série {p['serie']} | competência {alvo[2:]}/20{alvo[:2]}")
+    print(f"Índice: {len(notas)} nota(s) e {len(vagos)} número(s) vago(s) já conhecidos ({arq.name})\n")
+
+    # 1. histórico para trás (só o que ainda não foi olhado)
+    menor = ind["menor_consultado"] or ref
+    ate = max(1, ref - historico)
+    if ate < menor:
+        print(f"Histórico: nº {menor - 1} até nº {ate} (mostra só as notas da competência)")
+        for numero in range(menor - 1, ate - 1, -1):
+            if str(numero) not in notas:
+                provar(numero)
+        ind["menor_consultado"] = ate
         print()
 
-    print("Situação de cada nota achada:")
-    linhas = ["numero;chave;mes_emissao;cstat;situacao;protocolo;autorizacao"]
-    resumo: dict[str, int] = {}
-    for numero in sorted(achadas):
-        ch = achadas[numero]
-        cstat, sit, prot, quando = situacao(s, ch, amb, pasta)
+    # 2. números vagos: o emissor pode ter usado depois
+    conhecidos = [int(x) for x in notas]
+    antigos = sorted(int(n) for n in vagos
+                     if min(conhecidos) < int(n) < max(conhecidos) and int(n) not in nesta_rodada)
+    if antigos:
+        print(f"Números vagos conferidos de novo: {len(antigos)}")
+        for numero in antigos:
+            provar(numero)
+        print()
+
+    # 3. para a frente, a partir do maior número conhecido
+    numero, vazios = max(int(x) for x in notas) + 1, 0
+    print(f"Para a frente, a partir do nº {numero}")
+    while vazios < tolerancia:
+        vazios = 0 if provar(numero) else vazios + 1
+        numero += 1
+    print()
+
+    # 4. situação: só das notas da competência que ainda não têm (ou todas, com --reconsultar)
+    do_mes = sorted(int(n) for n, d in notas.items() if d["mes"] == alvo)
+    pendentes = [n for n in do_mes if reconsultar or "cstat" not in notas[str(n)]]
+    if pendentes:
+        print(f"Situação de {len(pendentes)} nota(s):")
+    for numero in pendentes:
+        d = notas[str(numero)]
+        cstat, sit, prot, quando = situacao(s, d["chave"], amb, pasta)
         consultas += 1
-        resumo[sit] = resumo.get(sit, 0) + 1
+        d.update(cstat=cstat, situacao=sit, protocolo=prot, autorizacao=quando, consultada_em=hoje)
         print(f"  nº {numero}: {sit} (cStat {cstat}) protocolo {prot or '-'} {quando}")
-        linhas.append(f"{numero};{ch};{ch[4:6]}/20{ch[2:4]};{cstat};{sit};{prot};{quando}")
-    lacunas = [n for n in sem_nota if achadas and min(achadas) < n < max(achadas)]
-    arq = pasta / f"competencia_20{alvo[:2]}{alvo[2:]}.csv"
-    arq.write_text("\n".join(linhas) + "\n", encoding="utf-8-sig")
+    gravar_indice(arq, ind)
+
+    linhas = ["numero;chave;mes_emissao;cstat;situacao;protocolo;autorizacao;nova_nesta_rodada"]
+    resumo: dict[str, int] = {}
+    for numero in sorted(do_mes, key=lambda n: (notas[str(n)].get("autorizacao", ""), n)):
+        d = notas[str(numero)]
+        resumo[d.get("situacao", "?")] = resumo.get(d.get("situacao", "?"), 0) + 1
+        linhas.append(f"{numero};{d['chave']};{alvo[2:]}/20{alvo[:2]};{d.get('cstat', '')};{d.get('situacao', '')};"
+                      f"{d.get('protocolo', '')};{d.get('autorizacao', '')};{'sim' if numero in novas else ''}")
+    saida = pasta / f"competencia_20{alvo[:2]}{alvo[2:]}.csv"
+    saida.write_text("\n".join(linhas) + "\n", encoding="utf-8-sig")
+
+    fora_de_ordem = []
+    ordem = sorted(do_mes, key=lambda n: notas[str(n)].get("autorizacao", ""))
+    maior = 0
+    for n in ordem:
+        if n < maior:
+            fora_de_ordem.append(n)
+        maior = max(maior, n)
+    vagos_faixa = sorted(int(n) for n in vagos if do_mes and min(do_mes) < int(n) < max(do_mes))
     print("=" * 70)
-    if achadas:
-        print(f"{len(achadas)} nota(s) na competência, do nº {min(achadas)} ao nº {max(achadas)}: "
-              + ", ".join(f"{v} {k}" for k, v in resumo.items()))
+    if do_mes:
+        print(f"{len(do_mes)} nota(s) na competência: " + ", ".join(f"{v} {k}" for k, v in resumo.items()))
     else:
         print("Nenhuma nota da série nessa competência.")
-    if lacunas:
-        print(f"Números sem nota no meio da faixa (inutilizados ou nunca emitidos): {lacunas}")
-    print(f"{consultas} consultas. Planilha: {arq}")
+    if fora_de_ordem:
+        print(f"Números reaproveitados (emitidos fora da sequência): {fora_de_ordem}")
+    if vagos_faixa:
+        print(f"Números vagos dentro da faixa do mês (confirmar inutilização): {vagos_faixa}")
+    print(f"{consultas} consultas nesta rodada. Planilha: {saida}")
     return 0
 
 
@@ -318,6 +385,10 @@ def main() -> int:
     ap.add_argument("--competencia", metavar="MM/AAAA", help="levanta todas as notas da série nesse mês")
     ap.add_argument("--tolerancia", type=int, default=5, metavar="N",
                     help="números seguidos sem nota antes de parar (padrão 5: cobre inutilizações)")
+    ap.add_argument("--historico", type=int, default=300, metavar="N",
+                    help="na primeira vez, quantos números olhar para trás da referência (padrão 300)")
+    ap.add_argument("--reconsultar", action="store_true",
+                    help="consulta de novo a situação das notas já conhecidas (pedido do cliente)")
     ap.add_argument("--homologacao", action="store_true", help="usa o ambiente de homologação")
     a = ap.parse_args()
 
@@ -344,7 +415,7 @@ def main() -> int:
     pasta = AQUI / f"respostas_{datetime.now():%Y%m%d_%H%M%S}"
     pasta.mkdir()
     if a.competencia:
-        return competencia(s, p, chave, amb, a.competencia, a.tolerancia, pasta)
+        return competencia(s, p, chave, amb, a.competencia, a.tolerancia, a.historico, a.reconsultar, pasta)
     if a.varrer:
         return varrer(s, p, chave, amb, a.varrer, pasta)
     errada = montar({**p, "cNF": cnf_diferente(p)})

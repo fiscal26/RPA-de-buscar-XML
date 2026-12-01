@@ -21,3 +21,4 @@ robo/nfse_cache/
 
 # Respostas da SEFAZ do teste de chave NFC-e (dados de clientes)
 servidor/respostas_*/
+servidor/indice_nfce/
