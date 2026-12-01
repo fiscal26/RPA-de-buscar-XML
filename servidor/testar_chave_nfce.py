@@ -17,6 +17,13 @@ em cada um. Antes, faz uma consulta da própria nota de referência com o MÊS e
 chave precisa ser acertado. Em cada número tenta o mês da referência e, se não achar, o mês seguinte. Para
 depois de 3 números seguidos sem nota. Uma consulta por segundo.
     py testar_chave_nfce.py --pfx empresa.pfx --chave <chave> --varrer 30
+Resultado de 30/11/2026: o mês da chave NÃO importa (a SVRS acha a nota pela série e pelo número).
+
+Competência (--competencia MM/AAAA): levanta todas as NFC-e da série naquele mês. Anda para trás e para a
+frente a partir da nota de referência (o mês verdadeiro vem dentro da chave devolvida), consulta a situação de
+cada nota achada (autorizada/cancelada, protocolo) e grava competencia_<AAAAMM>.csv. Antes, confere se uma nota
+emitida em contingência (tpEmis 9) também seria achada pelo número.
+    py testar_chave_nfce.py --pfx empresa.pfx --chave <chave> --competencia 11/2026
 Grava as respostas da SEFAZ (sem nada do certificado) em respostas_<data>/ para conferirmos depois.
 """
 from __future__ import annotations
@@ -209,6 +216,98 @@ def varrer(s, p: dict, chave: str, amb: str, n: int, pasta: Path) -> int:
     return 0
 
 
+SITUACAO = {"100": "autorizada", "150": "autorizada fora do prazo", "101": "cancelada",
+            "151": "cancelada fora do prazo", "155": "cancelada (extemporâneo)"}
+
+
+def situacao(s, chave: str, amb: str, pasta: Path) -> tuple[str, str, str, str]:
+    """Consulta a chave verdadeira: (cStat, situação, protocolo, data da autorização)."""
+    cstat, motivo, _, bruto = consultar(s, chave, amb)
+    (pasta / f"situacao_{chave[25:34].lstrip('0')}.xml").write_bytes(bruto)
+    time.sleep(1)
+    texto = bruto.decode("utf-8", "replace")
+    prot = re.search(r"<nProt>(\d+)</nProt>", texto)
+    receb = re.findall(r"<dhRecbto>([^<]+)</dhRecbto>", texto)
+    return (cstat, SITUACAO.get(cstat, motivo), prot.group(1) if prot else "",
+            receb[-1] if len(receb) > 1 else "")
+
+
+def competencia(s, p: dict, chave: str, amb: str, mes_ano: str, tolerancia: int, pasta: Path) -> int:
+    m = re.fullmatch(r"(\d{1,2})/(\d{4})", mes_ano.strip())
+    if not m:
+        print("Use --competencia MM/AAAA, por exemplo 11/2026.")
+        return 1
+    alvo = f"{int(m.group(2)) % 100:02d}{int(m.group(1)):02d}"
+    ref = int(p["nNF"])
+    print(f"\nUF {p['cUF']} | CNPJ {p['CNPJ']} | série {p['serie']} | competência {alvo[2:]}/20{alvo[:2]} | "
+          f"referência nº {ref} ({p['AAMM'][2:]}/20{p['AAMM'][:2]})\n")
+
+    consultas = 0
+    # contingência: a mesma nota pedida com tpEmis 9 volta?
+    q = {**p, "tpEmis": "9" if p["tpEmis"] != "9" else "1", "cNF": cnf_diferente(p)}
+    cstat, motivo, dev, bruto = consultar(s, montar(q), amb)
+    (pasta / "teste_tpemis.xml").write_bytes(bruto)
+    consultas += 1
+    time.sleep(1)
+    print(f"tpEmis trocado para {q['tpEmis']} na referência: cStat {cstat} -> "
+          + ("a chave volta: o tipo de emissão NÃO importa" if dev == chave
+             else "a chave NÃO volta: notas em contingência precisam de uma segunda tentativa") + "\n")
+
+    achadas: dict[int, str] = {}
+    if p["AAMM"] == alvo:
+        achadas[ref] = chave
+    sem_nota = []
+    for passo in (-1, 1):
+        numero, vazios = ref + passo, 0
+        while numero >= 1:
+            cstat, motivo, dev = achar(s, p, numero, p["AAMM"], amb, pasta)
+            consultas += 1
+            if dev:
+                vazios = 0
+                mes = dev[2:6]
+                if (passo < 0 and mes < alvo) or (passo > 0 and mes > alvo):
+                    print(f"  nº {numero}: {mes[2:]}/20{mes[:2]} (fora da competência) -> fim deste lado")
+                    break
+                if mes == alvo:
+                    achadas[numero] = dev
+                    print(f"  nº {numero}: {dev}")
+                else:
+                    print(f"  nº {numero}: {mes[2:]}/20{mes[:2]} (fora da competência, continua)")
+            else:
+                vazios += 1
+                sem_nota.append(numero)
+                print(f"  nº {numero}: sem nota (cStat {cstat})")
+                if vazios >= tolerancia:
+                    print(f"  {tolerancia} números seguidos sem nota -> fim deste lado")
+                    break
+            numero += passo
+        print()
+
+    print("Situação de cada nota achada:")
+    linhas = ["numero;chave;mes_emissao;cstat;situacao;protocolo;autorizacao"]
+    resumo: dict[str, int] = {}
+    for numero in sorted(achadas):
+        ch = achadas[numero]
+        cstat, sit, prot, quando = situacao(s, ch, amb, pasta)
+        consultas += 1
+        resumo[sit] = resumo.get(sit, 0) + 1
+        print(f"  nº {numero}: {sit} (cStat {cstat}) protocolo {prot or '-'} {quando}")
+        linhas.append(f"{numero};{ch};{ch[4:6]}/20{ch[2:4]};{cstat};{sit};{prot};{quando}")
+    lacunas = [n for n in sem_nota if achadas and min(achadas) < n < max(achadas)]
+    arq = pasta / f"competencia_20{alvo[:2]}{alvo[2:]}.csv"
+    arq.write_text("\n".join(linhas) + "\n", encoding="utf-8-sig")
+    print("=" * 70)
+    if achadas:
+        print(f"{len(achadas)} nota(s) na competência, do nº {min(achadas)} ao nº {max(achadas)}: "
+              + ", ".join(f"{v} {k}" for k, v in resumo.items()))
+    else:
+        print("Nenhuma nota da série nessa competência.")
+    if lacunas:
+        print(f"Números sem nota no meio da faixa (inutilizados ou nunca emitidos): {lacunas}")
+    print(f"{consultas} consultas. Planilha: {arq}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pfx", required=True, help="certificado A1 da empresa emitente (.pfx/.p12)")
@@ -216,6 +315,9 @@ def main() -> int:
     ap.add_argument("--proxima", action="store_true", help="testa também o número seguinte (descoberta)")
     ap.add_argument("--varrer", type=int, default=0, metavar="N",
                     help="percorre até N números depois da referência (descoberta de uma competência)")
+    ap.add_argument("--competencia", metavar="MM/AAAA", help="levanta todas as notas da série nesse mês")
+    ap.add_argument("--tolerancia", type=int, default=5, metavar="N",
+                    help="números seguidos sem nota antes de parar (padrão 5: cobre inutilizações)")
     ap.add_argument("--homologacao", action="store_true", help="usa o ambiente de homologação")
     a = ap.parse_args()
 
@@ -241,6 +343,8 @@ def main() -> int:
 
     pasta = AQUI / f"respostas_{datetime.now():%Y%m%d_%H%M%S}"
     pasta.mkdir()
+    if a.competencia:
+        return competencia(s, p, chave, amb, a.competencia, a.tolerancia, pasta)
     if a.varrer:
         return varrer(s, p, chave, amb, a.varrer, pasta)
     errada = montar({**p, "cNF": cnf_diferente(p)})
