@@ -42,7 +42,7 @@ from uuid import uuid4
 
 from armazenamento import (ArmazenamentoOcupado, ContextoArmazenamento,
                            IdentidadeArmazenamentoInvalida, PASTA_CONTEXTOS, abrir_empresa,
-                           area_do_contexto, arquivo_validado, pasta_da_competencia,
+                           area_do_contexto, arquivo_validado, liberar_caixa_atf, pasta_da_competencia,
                            publicar_arquivo, reservar_caixa_atf, validar_espaco_atf)
 
 
@@ -278,21 +278,21 @@ class Executor:
             self.atf.entrar(t.login, t.senha)
 
     def _rodada(self, trabalhos: list[Trabalho]) -> list[Resultado]:
+        t0 = trabalhos[0]
         marcador = None
         envios_xml: list[Envio] = []
         try:
             if any(tipo in TIPO_TELA for t in trabalhos for tipo in t.tipos):
                 # O login identifica a caixa real. Trocar de organização não cria outra caixa postal.
-                t0 = trabalhos[0]
                 marcador = reservar_caixa_atf(self.cfg["pastas"]["destino"], t0.login, t0.execucao_id)
             resultados, liberar = self._rodada_com_caixa(trabalhos, marcador, envios_xml)
         except BaseException:
             # Inclui a interrupção do robô antes do primeiro envio.
             if marcador and not any(envio.pode_gerar_mensagem for envio in envios_xml):
-                marcador.unlink()
+                liberar_caixa_atf(marcador, t0.execucao_id)
             raise
         if marcador and liberar:
-            marcador.unlink()
+            liberar_caixa_atf(marcador, t0.execucao_id)
         return resultados
 
     def _rodada_com_caixa(self, trabalhos: list[Trabalho], marcador: Path | None,
@@ -542,7 +542,7 @@ class Executor:
                 if p.marcador_caixa and self._caixa_pode_ser_liberada(
                     p.trabalhos, p.envios, p.recolha, faltam, p.envio_incerto
                 ):
-                    p.marcador_caixa.unlink()
+                    liberar_caixa_atf(p.marcador_caixa, t0.execucao_id)
             except ERROS_ARMAZENAMENTO as erro:
                 tudo = False
                 rs = [Resultado("erro", str(erro)) for _ in trabalhos]
@@ -562,18 +562,19 @@ class Executor:
         return not any(t.reserva_perdida and t.ie in ies_enviadas for t in trabalhos)
 
     def _salvar_recolha(self, trabalhos: list[Trabalho], alvos, recolha: Recolha, salvar_empresas: bool = True):
-        """Distribui os arquivos baixados pelo conteúdo, cada um INTEIRO (o ZIP continua ZIP). Nada se
-        perde: arquivo de empresa fora da rodada vai para _sem_empresa e o que não é XML/ZIP vai para
-        _nao_identificados."""
+        """Salva os anexos de cada consulta e guarda os demais para conferência."""
         t0 = trabalhos[0]
         por_destino = {}
         sem_empresa = list(recolha.ignorados)
         brutos = list(recolha.conferencia)
+        alvos_por_ie = {alvo.ie: alvo for alvo in alvos}
         for chave, anexos in recolha.respostas.items():
             if anexos:
-                por_empresa, sobras, conferir = arquivos.distribuir_por_empresa(anexos, alvos)
+                ie, tipo = chave
+                alvo = arquivos.Alvo(ie, alvos_por_ie[ie].cnpj, [tipo])
+                por_empresa, sobras, conferir = arquivos.distribuir_por_empresa(anexos, [alvo])
                 por_destino[chave] = por_empresa.get(chave, [])
-                sem_empresa.extend(sobras)
+                brutos.extend(sobras)
                 brutos.extend(conferir)
         if brutos:
             pasta = self._area(t0, "_nao_identificados")
@@ -742,7 +743,7 @@ class Executor:
 
 
     def _pasta_empresa(self, t: Trabalho):
-        return abrir_empresa(self.cfg["pastas"]["destino"], t.contexto)
+        return abrir_empresa(self.cfg["pastas"]["destino"], t.contexto, gera_danfe_atf=arquivos.GERAR_PDF)
 
 
     def _area(self, t: Trabalho, area: str) -> Path:

@@ -286,7 +286,8 @@ def _ler_metadados(caminho: Path, contexto: ContextoArmazenamento) -> dict:
 
 
 @contextmanager
-def abrir_empresa(destino: str | Path, contexto: ContextoArmazenamento, *, somente_leitura: bool = False):
+def abrir_empresa(destino: str | Path, contexto: ContextoArmazenamento, *, somente_leitura: bool = False,
+                  gera_danfe_atf: bool = True):
     """Resolve a empresa e mantém a trava durante a operação do chamador."""
     destino = Path(destino).resolve()
     raiz = destino / PASTA_CONTEXTOS
@@ -294,7 +295,7 @@ def abrir_empresa(destino: str | Path, contexto: ContextoArmazenamento, *, somen
     prefixo_contexto = "org" if contexto.tipo_contexto == "portal" else "contexto"
     id_contexto = f"{prefixo_contexto}_{contexto.contexto_id}"
     id_empresa = f"{contexto.tipo_documento}_{contexto.documento}"
-    reserva_empresa = RESERVA_ARQUIVOS_ATF if contexto.origem == "sefaz_pb" else RESERVA_ARQUIVOS
+    reserva_empresa = RESERVA_ARQUIVOS_ATF if contexto.origem == "sefaz_pb" and gera_danfe_atf else RESERVA_ARQUIVOS
     if not somente_leitura and not tipo.exists():
         _verificar_tamanho(tipo / id_contexto, _RESERVA_CONTEXTO)
     if somente_leitura:
@@ -407,5 +408,20 @@ def reservar_caixa_atf(destino: str | Path, login: str, execucao_id: str) -> Pat
                 pass
             else:
                 if os.path.samestat(identidade, atual):
-                    marcador.unlink()
+                    liberar_caixa_atf(marcador, execucao_id)
         raise
+
+
+def liberar_caixa_atf(marcador: Path, execucao_id: str):
+    """Remove o marcador apenas se ele ainda pertence à execução que o publicou."""
+    esperado = f"execucao={execucao_id}".encode("ascii")
+    try:
+        _validar_entrada(marcador, stat.S_ISREG)
+        with marcador.open("rb") as arquivo:
+            identidade = os.fstat(arquivo.fileno())
+            if arquivo.read().splitlines() != [esperado]:
+                return
+        if os.path.samestat(identidade, marcador.lstat()):
+            marcador.unlink()
+    except FileNotFoundError:
+        pass

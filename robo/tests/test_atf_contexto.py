@@ -3,11 +3,13 @@ import copy
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
@@ -841,3 +843,149 @@ def test_modo_local_usa_contexto_persistente_e_relatorio_isolado(cfg, monkeypatc
     assert len(list((destino / PASTA_CONTEXTOS / "local").rglob("*.pdf"))) == 1
     assert len(list((destino / PASTA_CONTEXTOS / "_relatorios" / "local" / contexto[0]).rglob("*.xlsx"))) == 2
     assert not (destino / "Arquivos baixados").exists()
+
+
+def test_anexo_de_outra_consulta_no_mesmo_retorno_e_preservado(cfg, monkeypatch):
+    monkeypatch.setattr(arquivos, "GERAR_PDF", False)
+    caixa = CaixaSimulada(cfg)
+    atualizacoes = {}
+    robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
+    a = linha("A", ORG_A, tipos=["nfe_saida"])
+    b = linha("B", ORG_A, ie=IE_B, tipos=["nfe_saida"])
+    nota_a = nfe(DONO, CLIENTE, numero=1, ie_emit=IE_EMPRESA, valor=100)
+    nota_extra = nfe(DONO, CLIENTE, numero=2, ie_emit=IE_EMPRESA, valor=999)
+    nota_b = nfe(CNPJ_B, CLIENTE, numero=3, ie_emit=IE_B, valor=200)
+
+    def publicar():
+        if len(caixa.consultas) == 2:
+            caixa.publicar("A", [("a.xml", nota_a)], texto=f"IE Emitente: {IE_EMPRESA}")
+            caixa.publicar("B", [("b.xml", nota_b), ("outro.xml", nota_extra)], texto=f"IE Emitente: {IE_B}")
+
+    caixa.ao_consultar = publicar
+    robo.processar([a, b])
+    raiz = Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS
+    assert atualizacoes["A"]["detalhes"]["nfe_saida"]["valor"] == 100
+    assert atualizacoes["B"]["detalhes"]["nfe_saida"]["valor"] == 200
+    assert sorted(p.read_bytes() for p in (raiz / "portal").rglob("*.xml")) == sorted([nota_a, nota_b])
+    assert [p.read_bytes() for p in (raiz / "_nao_identificados").rglob("*.xml")] == [nota_extra]
+
+
+@pytest.mark.parametrize("duplicata_primeiro", [True, False])
+def test_mesmo_zip_pode_ter_evidencia_independente_por_consulta(cfg, monkeypatch, duplicata_primeiro):
+    import atf_pb
+    from navegador import CapturadorArquivos
+
+    monkeypatch.setattr(arquivos, "GERAR_PDF", False)
+    caixa = CaixaSimulada(cfg)
+    atualizacoes = {}
+    robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
+    caixa.contexto = SimpleNamespace(pages=[], on=lambda *_: None, remove_listener=lambda *_: None)
+    monkeypatch.setattr(atf_pb, "CapturadorArquivos", CapturadorArquivos)
+
+    def baixar(mae, capt):
+        inicio = len(capt.recebidos)
+        for nome, dados in mae["anexos"]:
+            capt._guardar(nome, dados)
+        novos = capt.recebidos[inicio:]
+        return mae["texto"], novos, True, bool(mae["anexos"]) and not novos
+
+    caixa.ler_consulta = baixar
+    a = linha("A", ORG_A, tipos=["nfe_saida"])
+    b = linha("B", ORG_A, ie=IE_B, tipos=["nfe_entrada"])
+    nota = nfe(DONO, CNPJ_B, numero=1, ie_emit=IE_EMPRESA, ie_dest=IE_B, valor=100)
+    pacote = zip_notas(nota)
+    def publicar_a():
+        if len(caixa.consultas) == 2:
+            caixa.publicar("A", [("a.zip", pacote)], texto=f"IE Emitente: {IE_EMPRESA}")
+
+    caixa.ao_consultar = publicar_a
+    robo.processar([a, b])
+    assert atualizacoes["A"]["status"] == "concluido"
+    assert "status" not in atualizacoes["B"]
+    a_salvo = copy.deepcopy(atualizacoes["A"])
+    caixa._mensagens_lidas.clear()
+    mensagens = [
+        ("A-repetida", [("a.zip", pacote)], "Tarefa executada."),
+        ("B", [("b.zip", pacote)], f"IE Destinatário: {IE_B}"),
+    ]
+    for mid, anexos, texto in mensagens if duplicata_primeiro else reversed(mensagens):
+        caixa.publicar(mid, anexos, texto=texto)
+    robo._repescar()
+    assert atualizacoes["A"] == a_salvo
+    assert atualizacoes["B"]["status"] == "concluido"
+    assert atualizacoes["B"]["detalhes"]["nfe_entrada"]["valor"] == 100
+    raiz = Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS / "portal"
+    assert [p.read_bytes() for p in raiz.rglob("*.zip")] == [pacote, pacote]
+
+
+@pytest.mark.parametrize("pdf,folga,espera", [(True, -4, "erro"), (True, 2, "concluido"), (False, -4, "concluido")])
+def test_destino_legado_copiado_da_nfse_no_limite(cfg, monkeypatch, pdf, folga, espera):
+    import armazenamento
+    import pdf_fiscal
+
+    monkeypatch.setattr(arquivos, "GERAR_PDF", pdf)
+    danfe_ficticio = b"%PDF-1.4 teste"
+    monkeypatch.setattr(pdf_fiscal, "gerar", lambda *args: danfe_ficticio)
+    tarefa = linha("A", ORG_A, tipos=["nfe_saida"])
+    origem = ContextoArmazenamento("portal", ORG_A, "nfse_nacional", "cnpj", DONO, "", "", "Escritório")
+    with TemporaryDirectory(prefix="a63-") as temp:
+        temp = Path(temp)
+        fonte = temp / "fonte"
+        with abrir_empresa(fonte, origem) as nfse:
+            (nfse / "hist.xml").write_bytes(b"<nfse>legado</nfse>")
+            relativo = nfse.relative_to(fonte)
+        escritorio = relativo.parent.parent
+        empresa_atf = escritorio / "sefaz_pb" / f"ie_{IE_EMPRESA}"
+        tamanho = armazenamento._unidades_windows(str(temp / "x" / empresa_atf)) - 1
+        delta = armazenamento.LIMITE_CAMINHO - armazenamento.RESERVA_ARQUIVOS_ATF - tamanho - folga
+        assert delta > 0
+        destino = temp / ("r" * delta)
+        shutil.copytree(fonte, destino)
+        assert armazenamento._unidades_windows(str(destino / empresa_atf)) + armazenamento.RESERVA_ARQUIVOS_ATF == armazenamento.LIMITE_CAMINHO - folga
+        protegido = destino / relativo
+        antes = {p.name: p.read_bytes() for p in protegido.iterdir()}
+        cfg["pastas"]["destino"] = str(destino)
+        caixa = CaixaSimulada(cfg)
+        atualizacoes = {}
+        robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
+        chamadas = []
+        reservar = robo_xml.reservar_caixa_atf
+
+        def observar(*args):
+            chamadas.append(args)
+            return reservar(*args)
+
+        monkeypatch.setattr(robo_xml, "reservar_caixa_atf", observar)
+        nota = nfe(DONO, CLIENTE, ie_emit=IE_EMPRESA, valor=100)
+        caixa.ao_consultar = lambda: caixa.publicar("A", [("a.xml", nota)], texto=f"IE Emitente: {IE_EMPRESA}")
+        robo.processar([tarefa])
+        assert {p.name: p.read_bytes() for p in protegido.iterdir()} == antes
+        assert atualizacoes["A"]["status"] == espera, atualizacoes["A"]
+        assert len(chamadas) == len(caixa.consultas) == (1 if espera == "concluido" else 0)
+        pasta_atf = destino / escritorio / "sefaz_pb"
+        if espera == "concluido":
+            assert [p.read_bytes() for p in pasta_atf.rglob("*.xml")] == [nota]
+        assert [p.read_bytes() for p in pasta_atf.rglob("*.pdf")] == (
+            [danfe_ficticio] if pdf and espera == "concluido" else []
+        )
+
+
+def test_interrupcao_na_rodada_nao_remove_reserva_substituta(cfg, monkeypatch):
+    caixa = CaixaSimulada(cfg)
+    robo = robo_com_caixa(cfg, monkeypatch, caixa, {})
+    destino = cfg["pastas"]["destino"]
+    substituta = []
+
+    def interromper(trabalhos, marcador, envios):
+        # Simula a conferência manual seguida da entrada de outro processo.
+        marcador.unlink()
+        script = "from armazenamento import reservar_caixa_atf; import sys; reservar_caixa_atf(sys.argv[1], 'mesmo-login', sys.argv[2])"
+        subprocess.run([sys.executable, "-B", "-c", script, destino, ORG_B], cwd=Path(robo_xml.__file__).parent,
+                       timeout=10, check=True)
+        substituta.append(marcador)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(robo.executor, "_rodada_com_caixa", interromper)
+    with pytest.raises(KeyboardInterrupt):
+        robo.processar([linha("A", ORG_A, tipos=["nfe_saida"])])
+    assert substituta[0].read_text(encoding="ascii") == f"execucao={ORG_B}\n"
