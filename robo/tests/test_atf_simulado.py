@@ -759,7 +759,7 @@ def test_caixa_nao_abre_e_o_robo_para(ambiente):
 
 
 def test_extrato_em_popup(ambiente, monkeypatch):
-    cfg, pasta = ambiente
+    cfg, _ = ambiente
     cfg = copy.deepcopy(cfg)
     cfg["atf"]["segundos_documento"] = 8
     monkeypatch.setitem(ESTADO, "extrato_popup", True)
@@ -772,7 +772,7 @@ def test_extrato_em_popup(ambiente, monkeypatch):
     assert resultado.status == "concluido", resultado
     assert resultado.detalhes["extrato"]["arquivos"] == 1
     nome = arquivos_nome("extrato")
-    destino = pasta / "xml" / "Arquivos baixados" / "032-Padaria" / "092026" / nome
+    destino = _empresa(cfg, IE_EMPRESA) / "092026" / nome
     pdf = (destino / f"{nome} 2026-09.pdf").read_bytes()
     assert pdf.startswith(b"%PDF-")
     assert f"extrato {IE_EMPRESA} 01/09/2026 30/09/2026".encode() in pdf
