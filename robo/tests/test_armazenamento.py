@@ -392,7 +392,37 @@ def test_interrupcao_da_reserva_remove_so_o_marcador_proprio(destino, monkeypatc
         with pytest.raises(KeyboardInterrupt):
             armazenamento.reservar_caixa_atf(destino, "mesmo-login", ORG_A)
 
-    assert list(outro.parent.iterdir()) == [outro]
+    assert list(outro.parent.glob("*.lock")) == [outro]
+    assert not list(outro.parent.glob(".reserva-*"))
     assert outro.read_bytes() == dados_outro
     marcador = armazenamento.reservar_caixa_atf(destino, "mesmo-login", ORG_A)
     assert marcador.read_text(encoding="ascii") == f"execucao={ORG_A}\n"
+
+
+def test_outro_processo_nao_publica_durante_a_limpeza_do_marcador(destino, monkeypatch):
+    marcador = armazenamento.reservar_caixa_atf(destino, "mesmo-login", ORG_A)
+    remover = Path.unlink
+    script = """
+import sys
+from armazenamento import ArmazenamentoOcupado, reservar_caixa_atf
+try:
+    reservar_caixa_atf(sys.argv[1], "mesmo-login", sys.argv[2])
+except ArmazenamentoOcupado:
+    sys.exit(3)
+"""
+
+    def publicar():
+        return subprocess.run([sys.executable, "-B", "-c", script, str(destino), ORG_B],
+                              cwd=Path(armazenamento.__file__).parent, timeout=10, check=False).returncode
+
+    def remover_durante_conferencia(caminho, *args, **kwargs):
+        if caminho == marcador:
+            remover(caminho)
+            assert publicar() == 3
+        return remover(caminho, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", remover_durante_conferencia)
+        armazenamento.liberar_caixa_atf(marcador, ORG_A)
+    assert publicar() == 0
+    assert marcador.read_text(encoding="ascii") == f"execucao={ORG_B}\n"

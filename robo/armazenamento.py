@@ -377,11 +377,20 @@ def reservar_caixa_atf(destino: str | Path, login: str, execucao_id: str) -> Pat
     pasta = criar_subpasta_validada(Path(destino).resolve(), PASTA_CONTEXTOS, "_caixas_atf")
     chave = hashlib.sha256(login.strip().casefold().encode("utf-8")).hexdigest()
     marcador = arquivo_validado(pasta, f"{chave}.lock")
+    if marcador.exists():
+        raise _caixa_atf_ocupada(marcador)
+    with trava_exclusiva(marcador.with_suffix(".lck")):
+        _publicar_marcador_atf(marcador, execucao_id)
+    return marcador
+
+
+def _publicar_marcador_atf(marcador: Path, execucao_id: str):
     temporario = identidade = None
     try:
         try:
             # Até a publicação, uma interrupção só pode deixar um arquivo temporário.
-            with NamedTemporaryFile(mode="w", encoding="ascii", dir=pasta, prefix=".reserva-", delete=False) as arquivo:
+            with NamedTemporaryFile(mode="w", encoding="ascii", dir=marcador.parent,
+                                    prefix=".reserva-", delete=False) as arquivo:
                 temporario = Path(arquivo.name)
                 arquivo.write(f"execucao={execucao_id}\n")
             identidade = temporario.stat()
@@ -391,14 +400,10 @@ def reservar_caixa_atf(destino: str | Path, login: str, execucao_id: str) -> Pat
                 else:
                     os.link(temporario, marcador)  # publicação exclusiva em POSIX
             except FileExistsError as erro:
-                raise ArmazenamentoOcupado(
-                    "A caixa ATF deste login tem consulta pendente ou em conferência. "
-                    f"Aguarde a leitura final ou confira o marcador {marcador} antes de agendar novamente."
-                ) from erro
+                raise _caixa_atf_ocupada(marcador) from erro
         finally:
             if temporario is not None:
                 temporario.unlink(missing_ok=True)
-        return marcador
     except BaseException:
         # O sinal pode ter chegado logo depois da publicação. Só retire nosso próprio arquivo.
         if identidade and identidade.st_ino:
@@ -408,12 +413,26 @@ def reservar_caixa_atf(destino: str | Path, login: str, execucao_id: str) -> Pat
                 pass
             else:
                 if os.path.samestat(identidade, atual):
-                    liberar_caixa_atf(marcador, execucao_id)
+                    _retirar_marcador_atf(marcador, execucao_id)
         raise
+
+
+def _caixa_atf_ocupada(marcador: Path) -> ArmazenamentoOcupado:
+    return ArmazenamentoOcupado(
+        "A caixa ATF deste login tem consulta pendente ou em conferência. "
+        f"Aguarde a leitura final ou confira o marcador {marcador} antes de agendar novamente."
+    )
 
 
 def liberar_caixa_atf(marcador: Path, execucao_id: str):
     """Remove o marcador apenas se ele ainda pertence à execução que o publicou."""
+    # A conferência pode remover o marcador manualmente. Uma nova publicação
+    # usa a mesma trava e aguarda outra tentativa se a limpeza estiver em curso.
+    with trava_exclusiva(marcador.with_suffix(".lck")):
+        _retirar_marcador_atf(marcador, execucao_id)
+
+
+def _retirar_marcador_atf(marcador: Path, execucao_id: str):
     esperado = f"execucao={execucao_id}".encode("ascii")
     try:
         _validar_entrada(marcador, stat.S_ISREG)

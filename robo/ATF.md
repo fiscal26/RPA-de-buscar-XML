@@ -51,7 +51,9 @@ de uma raiz mais curta e preserva o histórico no local.
 `_travas` protege operações nos arquivos da mesma empresa. `_caixas_atf` reserva a
 caixa real pelo login, independentemente do escritório. São proteções diferentes:
 a primeira dura enquanto o arquivo está sendo trabalhado; a segunda permanece
-enquanto uma resposta puder estar pendente ou exigir conferência.
+enquanto uma resposta puder estar pendente ou exigir conferência. Na caixa,
+`.lock` é o marcador da consulta pendente. O arquivo `.lck` é reaproveitado para
+sincronizar a publicação e a remoção desse marcador.
 
 Antes das consultas XML, o robô reserva a caixa e lista as mensagens existentes.
 Essas mensagens ficam fora da coleta nova. Enquanto A aguarda resposta, outra
