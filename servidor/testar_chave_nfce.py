@@ -1,4 +1,6 @@
-"""Teste local: a SVRS devolve a chave verdadeira de uma NFC-e (rejeição 562) para o certificado do emitente?
+"""Teste local: a SVRS devolve a chave verdadeira de uma NFC-e (rejeições 562/613) para o certificado do emitente?
+
+Resultado de 30/11/2026 no RN: SIM. Com o cNF errado a SVRS responde 613 e traz a chave verdadeira entre colchetes.
 
 Uso (no computador do escritório, com o A1 da empresa EMITENTE):
     py -m pip install requests cryptography
@@ -9,6 +11,12 @@ A senha do .pfx é pedida na tela e não é gravada. Faz no máximo 3 consultas 
   2. cNF errado - a mesma nota com outro código numérico: aqui está a resposta que importa;
   3. próxima    - o número seguinte da mesma série, mês e tipo de emissão, com cNF inventado
                   (só roda com --proxima; mostra se dá para DESCOBRIR uma nota que ainda não conhecemos).
+
+Varredura (--varrer N): percorre até N números depois da nota de referência e mostra o que a SVRS responde
+em cada um. Antes, faz uma consulta da própria nota de referência com o MÊS errado, para saber se o mês da
+chave precisa ser acertado. Em cada número tenta o mês da referência e, se não achar, o mês seguinte. Para
+depois de 3 números seguidos sem nota. Uma consulta por segundo.
+    py testar_chave_nfce.py --pfx empresa.pfx --chave <chave> --varrer 30
 Grava as respostas da SEFAZ (sem nada do certificado) em respostas_<data>/ para conferirmos depois.
 """
 from __future__ import annotations
@@ -141,11 +149,73 @@ def consultar(s: requests.Session, chave: str, amb: str) -> tuple[str, str, str,
             achadas[0] if achadas else "", r.content)
 
 
+def mes_somar(aamm: str, n: int) -> str:
+    ano, mes = 2000 + int(aamm[:2]), int(aamm[2:]) + n
+    while mes > 12:
+        ano, mes = ano + 1, mes - 12
+    while mes < 1:
+        ano, mes = ano - 1, mes + 12
+    return f"{ano % 100:02d}{mes:02d}"
+
+
+def achar(s, p: dict, numero: int, aamm: str, amb: str, pasta: Path) -> tuple[str, str, str]:
+    """Consulta um número com cNF inventado. Devolve (cStat, motivo, chave verdadeira ou "")."""
+    q = {**p, "nNF": f"{numero:09d}", "AAMM": aamm, "cNF": cnf_diferente(p)}
+    ch = montar(q)
+    cstat, motivo, devolvida, bruto = consultar(s, ch, amb)
+    (pasta / f"{numero}_{aamm}.xml").write_bytes(bruto)
+    time.sleep(1)
+    if cstat in ("100", "101", "150", "151", "155"):  # acertou o cNF por acaso
+        devolvida = ch
+    if devolvida and (devolvida[6:20] != ch[6:20] or devolvida[20:34] != ch[20:34]):
+        devolvida = ""  # só vale a chave do mesmo CNPJ, modelo, série e número
+    return cstat, motivo, devolvida
+
+
+def varrer(s, p: dict, chave: str, amb: str, n: int, pasta: Path) -> int:
+    print(f"\nUF {p['cUF']} | CNPJ {p['CNPJ']} | série {p['serie']} | a partir do número {int(p['nNF'])} | "
+          f"mês {p['AAMM'][2:]}/20{p['AAMM'][:2]}\n")
+    errado = mes_somar(p["AAMM"], -1)
+    cstat, motivo, dev = achar(s, p, int(p["nNF"]), errado, amb, pasta)
+    mes_importa = dev != chave
+    print(f"Mês errado ({errado[2:]}/20{errado[:2]}) na nota de referência: cStat {cstat}: {motivo}")
+    print("  -> o mês da chave " + ("PRECISA ser acertado" if mes_importa else "NÃO importa: a chave volta mesmo assim") + "\n")
+
+    aamm, vazios, achadas, consultas = p["AAMM"], 0, [], 1
+    print(f"{'número':>8}  {'mês':>7}  cStat  resultado")
+    for numero in range(int(p["nNF"]) + 1, int(p["nNF"]) + 1 + n):
+        meses = [aamm] if not mes_importa else [aamm, mes_somar(aamm, 1)]
+        achou = False
+        for m in meses:
+            cstat, motivo, dev = achar(s, p, numero, m, amb, pasta)
+            consultas += 1
+            if dev:
+                aamm = dev[2:6]
+                achadas.append(dev)
+                print(f"{numero:>8}  {aamm[2:]}/20{aamm[:2]}  {cstat:>5}  {dev}")
+                achou = True
+                break
+        if achou:
+            vazios = 0
+            continue
+        vazios += 1
+        print(f"{numero:>8}  {'-':>7}  {cstat:>5}  sem nota ({motivo[:70]})")
+        if vazios >= 3:
+            print("\n3 números seguidos sem nota: fim da numeração conhecida (ou números inutilizados).")
+            break
+    print("=" * 70)
+    print(f"{len(achadas)} nota(s) descoberta(s) em {consultas} consultas. Respostas em {pasta}")
+    (pasta / "chaves.txt").write_text("\n".join(achadas) + ("\n" if achadas else ""), encoding="utf-8")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pfx", required=True, help="certificado A1 da empresa emitente (.pfx/.p12)")
     ap.add_argument("--chave", required=True, help="chave de uma NFC-e autorizada dessa empresa")
     ap.add_argument("--proxima", action="store_true", help="testa também o número seguinte (descoberta)")
+    ap.add_argument("--varrer", type=int, default=0, metavar="N",
+                    help="percorre até N números depois da referência (descoberta de uma competência)")
     ap.add_argument("--homologacao", action="store_true", help="usa o ambiente de homologação")
     a = ap.parse_args()
 
@@ -171,6 +241,8 @@ def main() -> int:
 
     pasta = AQUI / f"respostas_{datetime.now():%Y%m%d_%H%M%S}"
     pasta.mkdir()
+    if a.varrer:
+        return varrer(s, p, chave, amb, a.varrer, pasta)
     errada = montar({**p, "cNF": cnf_diferente(p)})
     testes = [("1-controle", chave, None), ("2-cnf_errado", errada, chave)]
     if a.proxima:
@@ -203,8 +275,8 @@ def main() -> int:
         print(f"INCONCLUSIVO: o controle não voltou autorizado/cancelado (cStat {c1}). Confira a chave e o certificado.")
     elif dev2 == chave:
         print("SIM: a SVRS devolve a chave verdadeira quando o cNF está errado. A descoberta por numeração é viável.")
-    elif c2 == "562":
-        print("PARCIAL: veio a rejeição 562, mas SEM a chave na resposta. Só dá para confirmar que o número existe.")
+    elif c2 in ("562", "613"):
+        print(f"PARCIAL: veio a rejeição {c2}, mas SEM a chave na resposta. Só dá para confirmar que o número existe.")
     else:
         print(f"NÃO: com o cNF errado a resposta foi cStat {c2}. Sem a chave, precisamos de outra fonte (Fluvi/emissor).")
     if "3-proxima" in resultado:
