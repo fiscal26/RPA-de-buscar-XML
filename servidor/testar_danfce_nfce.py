@@ -77,7 +77,10 @@ def qr_do_xml(caminho: str) -> tuple[str, str]:
     qr = re.search(r"<qrCode>\s*(?:<!\[CDATA\[)?\s*(.*?)\s*(?:\]\]>)?\s*</qrCode>", texto, re.S)
     chave = re.search(r'Id="NFe(\d{44})"', texto)
     if not qr or not chave:
-        raise SystemExit("Não achei o qrCode ou a chave nesse XML.")
+        if "retConsSitNFe" in texto:
+            raise SystemExit("Esse arquivo é a resposta da SEFAZ (gravada pelo testar_chave_nfce.py), não o XML da nota.\n"
+                             "Use o XML da NFC-e (nfeProc, ex.: NFCe_<chave>.xml) ou só --chave <44 dígitos>.")
+        raise SystemExit("Não achei o qrCode ou a chave nesse XML. Use o XML da NFC-e ou --chave <44 dígitos>.")
     return qr.group(1).replace("&amp;", "&").strip(), chave.group(1)
 
 
@@ -105,10 +108,12 @@ def parece_nota(html: str, chave: str) -> tuple[bool, str]:
     return False, "a página não mostra a chave da nota" + (" nem o valor" if not total else "")
 
 
-def testar_enderecos(xml: str) -> int:
-    import ssl
-    url, chave = qr_do_xml(xml)
-    v2 = url.split("?", 1)[1]
+def testar_enderecos(xml: str | None, chave: str | None) -> int:
+    if xml:
+        url, chave = qr_do_xml(xml)
+        v2 = url.split("?", 1)[1]
+    else:
+        v2 = ""  # sem o XML não há o hash da versão 2: testa só a versão 3
     v3 = f"p={chave}|3|1"
     pasta = AQUI / f"danfce_{datetime.now():%Y%m%d_%H%M%S}"
     pasta.mkdir()
@@ -118,6 +123,8 @@ def testar_enderecos(xml: str) -> int:
     print(f"\nNota nº {int(chave[25:34])}, chave {chave}\n")
     for i, base in enumerate(CANDIDATOS, 1):
         for versao, query in (("v2", v2), ("v3", v3)):
+            if not query:
+                continue
             alvo = f"{base}?{query}"
             rotulo = f"[{i}{versao}] {base}"
             try:
@@ -149,6 +156,7 @@ def testar_enderecos(xml: str) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--modo", choices=["qr3", "csc", "xml", "enderecos"], required=True)
+    ap.add_argument("--chave", help="uma chave só (modo enderecos, testa a versão 3 do QR Code)")
     ap.add_argument("--chaves", help="índice .json, CSV da competência ou .txt com chaves")
     ap.add_argument("--mes", metavar="MM/AAAA", help="só as chaves desse mês de emissão")
     ap.add_argument("--xml-referencia", help="XML de uma NFC-e da empresa (tem o QR Code verdadeiro)")
@@ -163,10 +171,11 @@ def main() -> int:
     amb = "1"
 
     if a.modo == "enderecos":
-        if not a.xml_referencia:
-            print("Informe --xml-referencia.")
+        chave = so_digitos(a.chave or "")
+        if not a.xml_referencia and len(chave) != 44:
+            print("Informe --xml-referencia (o XML da nota) ou --chave <44 dígitos>.")
             return 1
-        return testar_enderecos(a.xml_referencia)
+        return testar_enderecos(a.xml_referencia, chave or None)
     if a.modo == "xml":
         if not a.xml_referencia:
             print("Informe --xml-referencia.")
