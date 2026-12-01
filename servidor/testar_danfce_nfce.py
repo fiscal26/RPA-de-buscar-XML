@@ -36,15 +36,18 @@ from pathlib import Path
 import requests
 
 AQUI = Path(__file__).resolve().parent
-CONSULTA_QR = {"24": "http://nfce.set.rn.gov.br/consultarNFCe.aspx"}  # RN; outras UFs: --url
+# RN: a SET virou SEFAZ e o domínio mudou para sefaz.rn.gov.br (o antigo nfce.set.rn.gov.br responde com o
+# certificado do novo e o navegador recusa). A consulta por chave (portalDFE/NFCe/ConsultaNFCe.aspx) tem captcha;
+# a do QR Code (consultarNFCe.aspx?p=...) é a que o celular abre e não deveria ter.
+CONSULTA_QR = {"24": "https://nfce.sefaz.rn.gov.br/consultarNFCe.aspx"}  # outras UFs: --url
 # Endereços testados no modo "enderecos": o do XML (http), o mesmo em https e os da SVRS, que autoriza a NFC-e do RN.
 # O navegador força https no domínio da SET-RN (HSTS) e o certificado não vale para esse nome; o Python não força.
 CANDIDATOS = [
+    "https://nfce.sefaz.rn.gov.br/consultarNFCe.aspx",
+    "http://nfce.sefaz.rn.gov.br/consultarNFCe.aspx",
     "http://nfce.set.rn.gov.br/consultarNFCe.aspx",
     "https://nfce.set.rn.gov.br/consultarNFCe.aspx",
-    "https://dfe-portal.svrs.rs.gov.br/Nfce/QRCode",
-    "https://dfe-portal.svrs.rs.gov.br/NFCE/QRCode",
-    "https://www.sefaz.rs.gov.br/NFCE/NFCE-COM.aspx",
+    "https://www.sefaz.rs.gov.br/NFCE/NFCE-COM.aspx",  # SVRS: só notas do RS (responde 247 para o RN)
 ]
 
 
