@@ -23,6 +23,8 @@ Competência (--competencia MM/AAAA): levanta todas as NFC-e da série naquele m
 Guarda o que acha em indice_nfce/<CNPJ>_<série>.json: número já achado não é procurado de novo; número vago é
 conferido de novo em toda rodada, porque o emissor pode reaproveitá-lo (a nº 2566 foi emitida em 12/11/2026, no
 meio da 2577 e da 2578). Na primeira vez olha --historico números para trás (padrão 300).
+Cuidados com a SVRS: uma consulta a cada 2 s (--intervalo), no máximo 150 por rodada (--limite; a próxima
+rodada continua de onde parou) e parada imediata na rejeição 656 (consumo indevido) ou em HTTP 403/429/503.
 Resultados de 30/11/2026: o mês e o tpEmis da chave NÃO importam; a nota é achada pela série e pelo número.
     py testar_chave_nfce.py --pfx empresa.pfx --chave <chave> --competencia 11/2026
 Grava as respostas da SEFAZ (sem nada do certificado) em respostas_<data>/ para conferirmos depois.
@@ -140,6 +142,14 @@ def sessao(pfx: bytes, senha: str) -> tuple[requests.Session, str]:
 
 
 # --------------------------------------------------------------------- consulta
+INTERVALO = 2.0  # segundos entre uma consulta e outra (--intervalo)
+LIMITE = 150     # consultas por rodada (--limite); o resto fica para a próxima
+
+
+class Pausa(Exception):
+    """A SVRS pediu para parar (656 consumo indevido) ou a rodada chegou ao limite."""
+
+
 def consultar(s: requests.Session, chave: str, amb: str) -> tuple[str, str, str, bytes]:
     corpo = ('<?xml version="1.0" encoding="utf-8"?>'
              '<soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body>'
@@ -154,6 +164,10 @@ def consultar(s: requests.Session, chave: str, amb: str) -> tuple[str, str, str,
     motivo = re.search(r"<xMotivo>(.*?)</xMotivo>", texto, re.S)
     # chave devolvida: no xMotivo ("[chNFe:...]") ou num chNFe diferente do enviado
     achadas = [c for c in re.findall(r"(?<!\d)(\d{44})(?!\d)", texto) if c != chave]
+    if cstat and cstat.group(1) == "656":
+        raise Pausa("a SVRS respondeu 656 (consumo indevido): espere pelo menos 1 hora antes de rodar de novo")
+    if r.status_code in (403, 429, 503):
+        raise Pausa(f"a SVRS recusou a consulta (HTTP {r.status_code}): espere antes de rodar de novo")
     return (cstat.group(1) if cstat else f"HTTP {r.status_code}", motivo.group(1).strip() if motivo else "",
             achadas[0] if achadas else "", r.content)
 
@@ -173,7 +187,7 @@ def achar(s, p: dict, numero: int, aamm: str, amb: str, pasta: Path) -> tuple[st
     ch = montar(q)
     cstat, motivo, devolvida, bruto = consultar(s, ch, amb)
     (pasta / f"{numero}_{aamm}.xml").write_bytes(bruto)
-    time.sleep(1)
+    time.sleep(INTERVALO)
     if cstat in ("100", "101", "150", "151", "155"):  # acertou o cNF por acaso
         devolvida = ch
     if devolvida and (devolvida[6:20] != ch[6:20] or devolvida[20:34] != ch[20:34]):
@@ -222,11 +236,13 @@ SITUACAO = {"100": "autorizada", "150": "autorizada fora do prazo", "101": "canc
             "151": "cancelada fora do prazo", "155": "cancelada (extemporâneo)"}
 
 
-def situacao(s, chave: str, amb: str, pasta: Path) -> tuple[str, str, str, str]:
+def situacao(s, chave: str, amb: str, pasta: Path, contar=None) -> tuple[str, str, str, str]:
     """Consulta a chave verdadeira: (cStat, situação, protocolo, data da autorização)."""
+    if contar:
+        contar()
     cstat, motivo, _, bruto = consultar(s, chave, amb)
     (pasta / f"situacao_{chave[25:34].lstrip('0')}.xml").write_bytes(bruto)
-    time.sleep(1)
+    time.sleep(INTERVALO)
     texto = bruto.decode("utf-8", "replace")
     prot = re.search(r"<nProt>(\d+)</nProt>", texto)
     receb = re.findall(r"<dhRecbto>([^<]+)</dhRecbto>", texto)
@@ -278,6 +294,8 @@ def competencia(s, p: dict, chave: str, amb: str, mes_ano: str, tolerancia: int,
 
     def provar(numero: int) -> bool:
         nonlocal consultas
+        if consultas >= LIMITE:
+            raise Pausa(f"limite de {LIMITE} consultas desta rodada")
         cstat, motivo, dev = achar(s, p, numero, p["AAMM"], amb, pasta)
         consultas += 1
         nesta_rodada.add(numero)
@@ -302,6 +320,25 @@ def competencia(s, p: dict, chave: str, amb: str, mes_ano: str, tolerancia: int,
     print(f"\nUF {p['cUF']} | CNPJ {p['CNPJ']} | série {p['serie']} | competência {alvo[2:]}/20{alvo[:2]}")
     print(f"Índice: {len(notas)} nota(s) e {len(vagos)} número(s) vago(s) já conhecidos ({arq.name})\n")
 
+    def contar_mais() -> None:
+        nonlocal consultas
+        if consultas >= LIMITE:
+            raise Pausa(f"limite de {LIMITE} consultas desta rodada")
+        consultas += 1
+
+    try:
+        return _etapas(s, p, amb, alvo, ref, historico, tolerancia, reconsultar, pasta, arq, ind, provar,
+                       nesta_rodada, novas, hoje, lambda: consultas, contar_mais)
+    except Pausa as e:
+        gravar_indice(arq, ind)
+        print(f"\nPAROU: {e}.")
+        print(f"O que já foi achado ficou guardado em {arq.name}; rode o mesmo comando depois para continuar.")
+        return 3
+
+
+def _etapas(s, p, amb, alvo, ref, historico, tolerancia, reconsultar, pasta, arq, ind, provar,
+            nesta_rodada, novas, hoje, contar, contar_mais) -> int:
+    notas, vagos = ind["notas"], ind["vagos"]
     # 1. histórico para trás (só o que ainda não foi olhado)
     menor = ind["menor_consultado"] or ref
     ate = max(1, ref - historico)
@@ -310,7 +347,7 @@ def competencia(s, p: dict, chave: str, amb: str, mes_ano: str, tolerancia: int,
         for numero in range(menor - 1, ate - 1, -1):
             if str(numero) not in notas:
                 provar(numero)
-        ind["menor_consultado"] = ate
+            ind["menor_consultado"] = numero  # se a rodada parar no meio, a próxima continua daqui
         print()
 
     # 2. números vagos: o emissor pode ter usado depois
@@ -338,8 +375,7 @@ def competencia(s, p: dict, chave: str, amb: str, mes_ano: str, tolerancia: int,
         print(f"Situação de {len(pendentes)} nota(s):")
     for numero in pendentes:
         d = notas[str(numero)]
-        cstat, sit, prot, quando = situacao(s, d["chave"], amb, pasta)
-        consultas += 1
+        cstat, sit, prot, quando = situacao(s, d["chave"], amb, pasta, contar_mais)
         d.update(cstat=cstat, situacao=sit, protocolo=prot, autorizacao=quando, consultada_em=hoje)
         print(f"  nº {numero}: {sit} (cStat {cstat}) protocolo {prot or '-'} {quando}")
     gravar_indice(arq, ind)
@@ -371,11 +407,12 @@ def competencia(s, p: dict, chave: str, amb: str, mes_ano: str, tolerancia: int,
         print(f"Números reaproveitados (emitidos fora da sequência): {fora_de_ordem}")
     if vagos_faixa:
         print(f"Números vagos dentro da faixa do mês (confirmar inutilização): {vagos_faixa}")
-    print(f"{consultas} consultas nesta rodada. Planilha: {saida}")
+    print(f"{contar()} consultas nesta rodada. Planilha: {saida}")
     return 0
 
 
 def main() -> int:
+    global INTERVALO, LIMITE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pfx", required=True, help="certificado A1 da empresa emitente (.pfx/.p12)")
     ap.add_argument("--chave", required=True, help="chave de uma NFC-e autorizada dessa empresa")
@@ -385,6 +422,10 @@ def main() -> int:
     ap.add_argument("--competencia", metavar="MM/AAAA", help="levanta todas as notas da série nesse mês")
     ap.add_argument("--tolerancia", type=int, default=5, metavar="N",
                     help="números seguidos sem nota antes de parar (padrão 5: cobre inutilizações)")
+    ap.add_argument("--intervalo", type=float, default=INTERVALO, metavar="SEG",
+                    help=f"segundos entre consultas (padrão {INTERVALO:g})")
+    ap.add_argument("--limite", type=int, default=LIMITE, metavar="N",
+                    help=f"máximo de consultas por rodada (padrão {LIMITE}); o resto fica para a próxima")
     ap.add_argument("--historico", type=int, default=300, metavar="N",
                     help="na primeira vez, quantos números olhar para trás da referência (padrão 300)")
     ap.add_argument("--reconsultar", action="store_true",
@@ -414,10 +455,15 @@ def main() -> int:
 
     pasta = AQUI / f"respostas_{datetime.now():%Y%m%d_%H%M%S}"
     pasta.mkdir()
+    INTERVALO, LIMITE = max(1.0, a.intervalo), max(10, a.limite)
     if a.competencia:
         return competencia(s, p, chave, amb, a.competencia, a.tolerancia, a.historico, a.reconsultar, pasta)
     if a.varrer:
-        return varrer(s, p, chave, amb, a.varrer, pasta)
+        try:
+            return varrer(s, p, chave, amb, a.varrer, pasta)
+        except Pausa as e:
+            print(f"PAROU: {e}.")
+            return 3
     errada = montar({**p, "cNF": cnf_diferente(p)})
     testes = [("1-controle", chave, None), ("2-cnf_errado", errada, chave)]
     if a.proxima:
@@ -430,6 +476,9 @@ def main() -> int:
     for nome, ch, esperada in testes:
         try:
             cstat, motivo, devolvida, bruto = consultar(s, ch, amb)
+        except Pausa as e:
+            print(f"[{nome}] PAROU: {e}.")
+            return 3
         except requests.RequestException as e:
             print(f"[{nome}] sem resposta da SVRS: {e}")
             return 2
