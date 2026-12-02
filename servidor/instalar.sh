@@ -123,7 +123,8 @@ NAVEGADOR=/usr/bin/google-chrome-stable
 PORTA_CHROME=$PORTA_CHROME
 PORTA_VNC=5901
 LOG=$APP/robo/robo_xml.log
-CHROME_EXTRAS=
+# O ATF pode abrir o PDF em uma janela nova após responder ao formulário.
+CHROME_EXTRAS=--disable-popup-blocking
 EOF
   chmod 644 "$env_novo"
 fi
