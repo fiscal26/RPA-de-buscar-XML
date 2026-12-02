@@ -69,13 +69,33 @@ else {
        dados.xml_nfce_notas.push({org_id:'org-1',cnpj:l.e.cnpj,chave,serie,numero:n,emissao:d.toISOString(),valor,situacao:cancelada?'cancelada':'autorizada',
          protocolo:`2242604${String(n).padStart(8,'0')}`,autorizacao:d.toISOString(),consumidor_doc:k%4===1?`${String(11122233300+k*101).padStart(11,'0')}`:'',
          consumidor_nome:k%4===1?nomesConsumidor[k%4]:'',pdf_sefaz:!(i===2&&k>=qtd-2&&m===mesN),danfce:!(i===2&&k>=qtd-2&&m===mesN),
-         xml_importacao:!(i===2&&k>=qtd-2&&m===mesN)&&!cancelada,conferencia:conferir?'itens R$ 4.712,00 - descontos R$ 40,00 não fecham com o total R$ 4.800,00':'',reaproveitada:reap});}}
+         xml_pronto:!(i===2&&k>=qtd-2&&m===mesN)&&!cancelada&&!conferir,reler:false,conferencia:conferir?'itens R$ 4.712,00 - descontos R$ 40,00 não fecham com o total R$ 4.800,00':'',reaproveitada:reap});}}
    dados.xml_nfce_series.push({monitor_id:`nfce-${i+1}`,serie,maior_numero:numero,menor_consultado:numero-300,vagos,atualizado_em:agora.toISOString()});});});
  dados.xml_mei_acompanhamento=[];dados.xml_mei_sincronizacoes=[];dados.xml_mei_sincronizacao_itens=[];
  estadoGlobal.__meiInterface=dados;
 }
 export const interfaceDb={from:consulta,async rpc(nome:string,p:Record<string,any>) {
  const estado=estadoGlobal.__meiInterface!;
+ if (nome === 'xml_nfce_resumo') {
+   const porEmpresa = new Map<string, any>();
+   for (const n of estado.xml_nfce_notas ?? []) {
+     if (!(n.emissao >= p.p_inicio && n.emissao < p.p_fim)) continue;
+     const k = `${n.org_id}:${n.cnpj}`;
+     const r = porEmpresa.get(k) ?? { org_id: n.org_id, cnpj: n.cnpj, notas: 0, valor: 0, canceladas: 0, conferir: 0, ultima: null, series: [] };
+     r.notas++; if (n.situacao === 'autorizada') r.valor += n.valor; if (n.situacao === 'cancelada') r.canceladas++;
+     if (n.situacao === 'autorizada' && !n.xml_pronto) r.conferir++;
+     if (!r.ultima || n.emissao > r.ultima) r.ultima = n.emissao; if (!r.series.includes(n.serie)) r.series.push(n.serie);
+     porEmpresa.set(k, r);
+   }
+   return { data: [...porEmpresa.values()], error: null };
+ }
+ if (['xml_nfce_consultar_agora', 'xml_nfce_pedir_reconsulta', 'xml_nfce_pedir_releitura'].includes(nome)) {
+   const m = (estado.xml_nfce_monitor ?? []).find((x: any) => x.id === p.p_id);
+   if (m && nome === 'xml_nfce_pedir_reconsulta') m.reconsultar = true;
+   if (m && nome === 'xml_nfce_pedir_releitura') { const n = estado.xml_nfce_notas.find((x: any) => x.chave === p.p_chave); if (n) n.reler = true; }
+   if (m) { m.proxima_consulta = new Date().toISOString(); if (m.status !== 'processando') m.status = 'fila'; }
+   return { data: !!m, error: null };
+ }
  if (nome === 'xml_nfe_resumo_monitor') {
    const porEmpresa = new Map();
    for (const nota of estado.xml_nfe_notas) {

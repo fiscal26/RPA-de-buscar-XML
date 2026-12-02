@@ -1,10 +1,14 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import AutoRefresh from "@/components/AutoRefresh";
 import Icone from "@/components/Icones";
+import BotaoRemover from "../../../empresas/BotaoRemover";
 import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
 import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce } from "@/lib/nfce-dados";
 import { SITUACAO_EMPRESA_NFCE, competenciaBR, limitesMes, mesAnterior, mesDe, reais, resumir } from "@/lib/nfce";
+import { consultarAgoraNfce, reconsultarNfce, removerNfce } from "../actions";
+import AdicionarNfce from "../AdicionarNfce";
 import TabelaNotasNfce from "./TabelaNotasNfce";
 
 const dia = /^\d{4}-\d{2}-\d{2}$/;
@@ -16,7 +20,8 @@ export default async function NotasNfce({ params, searchParams }: {
 }) {
   const { id } = await params;
   const filtros = await searchParams;
-  const { supabase } = await contexto();
+  const { supabase, perfil, admin } = await contexto();
+  const gerencia = admin || perfil.papel === "gestor";
   const empresa = await carregarEmpresaNfce(supabase, id);
   if (!empresa) notFound();
 
@@ -31,8 +36,8 @@ export default async function NotasNfce({ params, searchParams }: {
   const [{ dados: empresas }, todas, series] = await Promise.all([
     carregarEmpresasNfce(supabase), carregarNotasNfce(supabase, de, ate, empresa), carregarSeriesNfce(supabase, empresa.id),
   ]);
-  const digitos = termo.replace(/\D/g, "");
   todas.sort((a, b) => (b.emissao ?? "").localeCompare(a.emissao ?? "") || b.numero - a.numero);
+  const digitos = termo.replace(/\D/g, "");
   const notas = todas.filter((n) => (!status || n.situacao === status) && (!serie || Number(n.serie) === Number(serie))
     && (!termo || (digitos && (n.chave.includes(digitos) || String(n.numero) === digitos || n.consumidor_doc.includes(digitos)))
       || n.consumidor_nome.toLowerCase().includes(termo.toLowerCase())));
@@ -40,15 +45,18 @@ export default async function NotasNfce({ params, searchParams }: {
   const s = SITUACAO_EMPRESA_NFCE[empresa.status] ?? SITUACAO_EMPRESA_NFCE.fila;
   const mesDoFiltro = de.slice(0, 7);
   const mesmoMes = mesDoFiltro === ate.slice(0, 7);
-  const doMes = todas.filter((n) => n.situacao === "autorizada");
-  const prontos = doMes.filter((n) => n.xml_importacao && !n.conferencia).length;
-  const aConferir = doMes.length - prontos;
+  const autorizadas = todas.filter((n) => n.situacao === "autorizada");
+  const prontos = autorizadas.filter((n) => n.xml_pronto).length;
+  const aConferir = autorizadas.length - prontos;
   const reaproveitadas = todas.filter((n) => n.reaproveitada);
   const filtrado = !!(filtros.de || filtros.ate || status || serie || termo);
   const anterior = mesAnterior(mesAtual);
+  const ocupado = empresa.status === "processando";
+  const pacote = `/painel/monitor/nfce/${empresa.id}/pacote?mes=${mesDoFiltro}`;
 
   return (
     <>
+      <AutoRefresh ativo={ocupado} segundos={10} />
       <p><Link href="/painel/monitor/nfce" className="link-discreto">← NFC-e (65)</Link></p>
 
       <div className="nfce-topo">
@@ -69,20 +77,36 @@ export default async function NotasNfce({ params, searchParams }: {
         <div className="nfce-topo-direita">
           <span className="suave">
             <span className={`status ${s.classe}`}>{s.nome}</span>{" "}
-            {empresa.ultima_consulta ? <>Última consulta {dataHoraBR(empresa.ultima_consulta)}</> : "Ainda não consultada"}
+            {ocupado ? "Consultando agora" : empresa.ultima_consulta ? <>Última consulta {dataHoraBR(empresa.ultima_consulta)}</> : "Ainda não consultada"}
+            {empresa.reconsultar && !ocupado && <> · reconsulta pedida</>}
           </span>
           <details className="menu-acoes">
             <summary className="botao"><Icone nome="atualizar" tamanho={18} /> Ações</summary>
             <ul className="menu-suspenso alinhar-direita">
-              <li><button type="button" className="item-menu"><Icone nome="atualizar" tamanho={18} /> Consultar agora</button></li>
-              <li><button type="button" className="item-menu"><Icone nome="pacote" tamanho={18} /> Baixar pacote da competência</button></li>
-              <li><button type="button" className="item-menu"><Icone nome="baixar" tamanho={18} /> Baixar os PDFs do período</button></li>
-              <li><button type="button" className="item-menu"><Icone nome="visto" tamanho={18} /> Reconsultar a situação das notas</button></li>
+              <li><form action={consultarAgoraNfce}><input type="hidden" name="id" value={empresa.id} />
+                <button type="submit" className="item-menu" disabled={ocupado}><Icone nome="atualizar" tamanho={18} /> Consultar agora</button></form></li>
+              <li><form action={reconsultarNfce}><input type="hidden" name="id" value={empresa.id} />
+                <button type="submit" className="item-menu" disabled={ocupado || empresa.reconsultar}>
+                  <Icone nome="visto" tamanho={18} /> Reconsultar a situação das notas</button></form></li>
+              <li>{mesmoMes && prontos ? <a className="item-menu" href={pacote} download><Icone nome="pacote" tamanho={18} /> Baixar pacote da competência</a>
+                : <button type="button" className="item-menu" disabled><Icone nome="pacote" tamanho={18} /> Baixar pacote da competência</button>}</li>
+              <li className="info-menu"><Icone nome="arquivo" tamanho={18} />
+                <span>PDFs da SEFAZ e DANFC-e: na pasta da empresa no Google Drive, em <code>MMAAAA/NFC-e Emitidas</code></span></li>
+              {gerencia && (
+                <li className="item-perigo"><form action={removerNfce}><input type="hidden" name="id" value={empresa.id} />
+                  <BotaoRemover apelido={empresa.nome} pergunta={`Tirar ${empresa.nome} do Monitor NFC-e? As notas já encontradas continuam no histórico.`} />
+                  <span className="suave">Tirar do monitoramento</span></form></li>
+              )}
             </ul>
           </details>
         </div>
       </div>
-      {empresa.mensagem && empresa.status !== "ok" && <div className="faixa alerta">{empresa.mensagem}</div>}
+      {empresa.mensagem && empresa.status !== "ok" && (
+        <div className="faixa alerta faixa-com-acao">
+          <span>{empresa.mensagem}</span>
+          {gerencia && empresa.status === "referencia" && <AdicionarNfce cnpj={empresa.cnpj} rotulo="Informar notas de referência" secundario />}
+        </div>
+      )}
 
       <div className="painel-numeros nfce-numeros">
         <div className="numero-cartao">
@@ -107,14 +131,22 @@ export default async function NotasNfce({ params, searchParams }: {
         </div>
       </div>
 
-      <section className="faixa-cobertura" aria-label="Cobertura da numeração">
+      <section className="faixa-cobertura" aria-label="Numeração conferida">
         <span className="cobertura-titulo"><span className="ponto-vivo" aria-hidden="true" /> Numeração conferida</span>
         {series.length ? series.map((x) => (
           <span key={x.serie} className="cobertura-serie">
             Série <strong>{x.serie}</strong>
-            {x.maior_numero ? <> até o nº <strong>{x.maior_numero}</strong></> : " ainda sem notas"}
-            {x.vagos.length > 0 && <span className="status st-alerta" title="Número sem nota no meio da sequência: confirme a inutilização no emissor">
-              {x.vagos.length === 1 ? `nº ${x.vagos[0]} vago` : `${x.vagos.length} números vagos`}</span>}
+            {x.maior_numero ? <> até o nº <strong>{x.maior_numero}</strong></> : " aguardando a primeira consulta"}
+            {x.vagos.length > 0 && (
+              <details className="detalhe-vago">
+                <summary className="status st-alerta">{x.vagos.length === 1 ? `nº ${x.vagos[0]} vago` : `${x.vagos.length} números vagos`}</summary>
+                <div className="menu-suspenso texto-vago">
+                  <p><strong>Série {x.serie}:</strong> {x.vagos.slice(0, 30).join(", ")}{x.vagos.length > 30 ? "…" : ""}</p>
+                  <p className="suave">A SEFAZ respondeu que estes números não existem. Costuma ser nota rejeitada e número pulado: o emitente deve
+                    inutilizar o número (confira no emissor ou na EFD, C100 com COD_SIT 05). O robô confere de novo a cada consulta.</p>
+                </div>
+              </details>
+            )}
           </span>
         )) : <span className="suave">As séries aparecem depois da primeira consulta.</span>}
         {reaproveitadas.length > 0 && (
@@ -151,7 +183,7 @@ export default async function NotasNfce({ params, searchParams }: {
       </form>
 
       <section className="cartao cartao-notas">
-        <TabelaNotasNfce notas={notas} />
+        <TabelaNotasNfce notas={notas} empresaId={empresa.id} />
       </section>
 
       {mesmoMes && (
@@ -165,9 +197,8 @@ export default async function NotasNfce({ params, searchParams }: {
               Os XML de importação levam os dados da consulta à SEFAZ e não substituem o XML autorizado.
             </p>
           </div>
-          <button type="button" className="secundario" disabled={!prontos}>
-            <Icone nome="baixar" tamanho={18} /> NFC-e {mesDoFiltro} importacao.zip
-          </button>
+          {prontos ? <a className="botao secundario" href={pacote} download><Icone nome="baixar" tamanho={18} /> NFC-e {mesDoFiltro} importacao.zip</a>
+            : <button type="button" className="secundario" disabled><Icone nome="baixar" tamanho={18} /> NFC-e {mesDoFiltro} importacao.zip</button>}
         </section>
       )}
     </>

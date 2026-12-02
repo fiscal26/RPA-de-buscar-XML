@@ -5,12 +5,24 @@ import Tabela from "@/components/ui/Tabela";
 import Paginacao from "@/components/ui/Paginacao";
 import Icone from "@/components/Icones";
 import { dataHoraBR } from "@/lib/documentos";
-import { SITUACAO_NFCE, chaveEmGrupos, consumidor, reais, type NotaNfce } from "@/lib/nfce";
+import { SITUACAO_NFCE, chaveEmGrupos, consumidor, pastaNfce, reais, type NotaNfce } from "@/lib/nfce";
+import { relerNfce } from "../actions";
 
 const TAMANHO = 50;
 
+function CopiarChave({ chave }: { chave: string }) {
+  const [copiada, setCopiada] = useState(false);
+  return (
+    <button type="button" className="item-menu" onClick={() => {
+      navigator.clipboard?.writeText(chave).then(() => { setCopiada(true); setTimeout(() => setCopiada(false), 2000); }, () => {});
+    }}>
+      <Icone nome="copiar" tamanho={18} /> {copiada ? "Chave copiada" : "Copiar chave"}
+    </button>
+  );
+}
+
 /** As NFC-e do filtro, com a situação, os arquivos de cada uma e o menu de ações. */
-export default function TabelaNotasNfce({ notas }: { notas: NotaNfce[] }) {
+export default function TabelaNotasNfce({ notas, empresaId }: { notas: NotaNfce[]; empresaId: string }) {
   const [pagina, setPagina] = useState(1);
   const atual = Math.min(pagina, Math.max(1, Math.ceil(notas.length / TAMANHO)));
   if (!notas.length) {
@@ -32,6 +44,7 @@ export default function TabelaNotasNfce({ notas }: { notas: NotaNfce[] }) {
             {notas.slice((atual - 1) * TAMANHO, atual * TAMANHO).map((n) => {
               const s = SITUACAO_NFCE[n.situacao] ?? SITUACAO_NFCE.autorizada;
               const doc = consumidor(n.consumidor_doc);
+              const pasta = pastaNfce(n.emissao);
               return (
                 <tr key={n.chave} className={n.situacao === "cancelada" ? "nota-cancelada" : ""}>
                   <td className="numero-nota">
@@ -45,25 +58,41 @@ export default function TabelaNotasNfce({ notas }: { notas: NotaNfce[] }) {
                   <td className="num"><strong>{n.valor === null ? "—" : reais(Number(n.valor))}</strong></td>
                   <td>
                     <span className={`status ${s.classe}`}>{s.nome}</span>
-                    {n.conferencia && <span className="status st-alerta" title={n.conferencia}>A conferir</span>}
+                    {n.situacao === "autorizada" && n.conferencia && (
+                      <details className="detalhe-vago">
+                        <summary className="status st-alerta">{n.reler ? "Leitura pedida" : "A conferir"}</summary>
+                        <div className="menu-suspenso texto-vago">
+                          <p>{n.conferencia}</p>
+                          <p className="suave">O XML de importação desta nota ficou fora do pacote. Ler o PDF da SEFAZ de novo resolve quando o
+                            problema foi de leitura.</p>
+                          <form action={relerNfce}>
+                            <input type="hidden" name="id" value={empresaId} /><input type="hidden" name="chave" value={n.chave} />
+                            <button type="submit" className="secundario pequeno" disabled={n.reler}>
+                              <Icone nome="atualizar" tamanho={16} /> {n.reler ? "Na fila do robô" : "Ler o PDF de novo"}</button>
+                          </form>
+                        </div>
+                      </details>
+                    )}
                   </td>
                   <td>
                     <span className="arquivos-nota">
-                      <span className={n.pdf_sefaz ? "arquivo-ok" : "arquivo-falta"} title={n.pdf_sefaz ? "PDF da SEFAZ baixado" : "PDF da SEFAZ ainda não baixado"}>PDF</span>
-                      <span className={n.danfce ? "arquivo-ok" : "arquivo-falta"} title={n.danfce ? "DANFC-e de bobina pronto" : "DANFC-e ainda não montado"}>DANFC-e</span>
-                      <span className={n.xml_importacao && !n.conferencia ? "arquivo-ok" : "arquivo-falta"}
-                        title={n.xml_importacao && !n.conferencia ? "XML de importação pronto" : "XML de importação pendente"}>XML</span>
+                      <span className={n.pdf_sefaz ? "arquivo-ok" : "arquivo-falta"} title={n.pdf_sefaz ? "PDF da SEFAZ salvo" : "PDF da SEFAZ ainda não baixado"}>PDF</span>
+                      <span className={n.danfce ? "arquivo-ok" : "arquivo-falta"} title={n.danfce ? "DANFC-e de bobina salvo" : "DANFC-e ainda não montado"}>DANFC-e</span>
+                      <span className={n.xml_pronto ? "arquivo-ok" : "arquivo-falta"} title={n.xml_pronto ? "XML de importação pronto" : "XML de importação pendente"}>XML</span>
                     </span>
                   </td>
                   <td>
                     <details className="menu-acoes">
                       <summary className="botao secundario pequeno" aria-label={`Ações da NFC-e ${n.numero}`}><Icone nome="mais" tamanho={16} /> Ações</summary>
                       <ul className="menu-suspenso alinhar-direita">
-                        <li><button type="button" className="item-menu" disabled={!n.xml_importacao}><Icone nome="baixar" tamanho={18} /> XML de importação</button></li>
-                        <li><button type="button" className="item-menu" disabled={!n.danfce}><Icone nome="cupom" tamanho={18} /> DANFC-e (bobina)</button></li>
-                        <li><button type="button" className="item-menu" disabled={!n.pdf_sefaz}><Icone nome="arquivo" tamanho={18} /> PDF da SEFAZ</button></li>
-                        <li><button type="button" className="item-menu" onClick={() => navigator.clipboard?.writeText(n.chave)}>
-                          <Icone nome="copiar" tamanho={18} /> Copiar chave</button></li>
+                        <li>{n.xml_pronto
+                          ? <a className="item-menu" href={`/painel/monitor/nfce/${empresaId}/xml?chave=${n.chave}`} download><Icone nome="baixar" tamanho={18} /> XML de importação</a>
+                          : <button type="button" className="item-menu" disabled><Icone nome="baixar" tamanho={18} /> XML de importação</button>}</li>
+                        <li><CopiarChave chave={n.chave} /></li>
+                        {(n.pdf_sefaz || n.danfce) && (
+                          <li className="info-menu"><Icone nome="arquivo" tamanho={18} />
+                            <span>PDF da SEFAZ e DANFC-e na pasta da empresa, em <code>{pasta}</code></span></li>
+                        )}
                         <li className="chave-menu doc">{chaveEmGrupos(n.chave)}</li>
                       </ul>
                     </details>

@@ -1,8 +1,9 @@
 import Link from "next/link";
+import AutoRefresh from "@/components/AutoRefresh";
 import Icone from "@/components/Icones";
 import { contexto } from "@/lib/sessao";
-import { carregarEmpresasNfce, carregarNotasNfce } from "@/lib/nfce-dados";
-import { competenciaBR, limitesMes, mesDe, reais, resumir } from "@/lib/nfce";
+import { carregarEmpresasNfce, carregarResumoNfce } from "@/lib/nfce-dados";
+import { competenciaBR, mesDe, reais } from "@/lib/nfce";
 import TabelaEmpresasNfce, { type LinhaEmpresaNfce } from "./TabelaEmpresasNfce";
 import AdicionarNfce from "./AdicionarNfce";
 
@@ -12,22 +13,25 @@ export default async function MonitorNfce() {
   const { supabase, perfil, admin } = await contexto();
   const gerencia = admin || perfil.papel === "gestor";
   const mes = mesDe();
-  const [de, ate] = limitesMes(mes);
-  const [{ dados: empresas, pendente }, notas] = await Promise.all([carregarEmpresasNfce(supabase), carregarNotasNfce(supabase, de, ate)]);
+  const [a, m] = mes.split("-").map(Number);
+  const inicio = new Date(Date.UTC(a, m - 1, 1, 3)).toISOString();
+  const fim = new Date(Date.UTC(a, m, 1, 3)).toISOString();
+  const [{ dados: empresas, pendente }, resumo, organizacoes] = await Promise.all([
+    carregarEmpresasNfce(supabase), carregarResumoNfce(supabase, inicio, fim),
+    admin ? supabase.from("organizacoes").select("id, nome").eq("ativo", true).order("nome").then((r) => r.data ?? []) : Promise.resolve([]),
+  ]);
 
-  const porEmpresa = new Map<string, typeof notas>();
-  for (const n of notas) {
-    const k = `${n.org_id}:${n.cnpj}`;
-    porEmpresa.set(k, [...(porEmpresa.get(k) ?? []), n]);
-  }
   const linhas: LinhaEmpresaNfce[] = empresas.map((e) => {
-    const doMes = porEmpresa.get(`${e.org_id}:${e.cnpj}`) ?? [];
-    return { ...e, organizacao: e.organizacoes?.nome ?? "", series: [...new Set(doMes.map((n) => n.serie))].sort(), ...resumir(doMes) };
+    const r = resumo.get(`${e.org_id}:${e.cnpj}`);
+    return { ...e, organizacao: e.organizacoes?.nome ?? "", series: (r?.series ?? []).filter(Boolean).sort(),
+      notas: r?.notas ?? 0, valor: r?.valor ?? 0, canceladas: r?.canceladas ?? 0, pendentes: r?.conferir ?? 0 };
   });
-  const total = resumir(notas.filter((n) => empresas.some((e) => e.org_id === n.org_id && e.cnpj === n.cnpj)));
+  const total = linhas.reduce((t, l) => ({ notas: t.notas + l.notas, valor: t.valor + l.valor, canceladas: t.canceladas + l.canceladas,
+    pendentes: t.pendentes + l.pendentes }), { notas: 0, valor: 0, canceladas: 0, pendentes: 0 });
 
   return (
     <>
+      <AutoRefresh ativo={empresas.some((e) => e.status === "processando")} segundos={10} />
       <div className="cabeca-pagina">
         <div>
           <p className="sobretitulo">Monitor Fiscal</p>
@@ -37,12 +41,12 @@ export default async function MonitorNfce() {
             na SEFAZ e entrega o PDF, o DANFC-e e o XML de importação da competência.
           </p>
         </div>
-        {gerencia && <AdicionarNfce />}
+        {gerencia && !pendente && <AdicionarNfce organizacoes={admin ? (organizacoes as { id: string; nome: string }[]) : undefined} />}
       </div>
 
       {pendente && (
         <div className="faixa alerta" role="status">
-          O Monitor NFC-e ainda não foi ativado neste banco. As telas já funcionam; as empresas aparecem aqui depois da ativação.
+          O Monitor NFC-e ainda não foi ativado neste banco: rode a migração <code>20261202120000_monitor_nfce.sql</code> no Supabase.
         </div>
       )}
 
@@ -67,7 +71,7 @@ export default async function MonitorNfce() {
           <span className="numero-icone"><Icone nome="alerta" /></span>
           <span className="nome">A conferir</span>
           <span className="valor">{numero(total.pendentes)}</span>
-          <span className="suave">notas sem XML de importação</span>
+          <span className="suave">notas sem XML de importação pronto</span>
         </div>
       </div>
 
@@ -77,9 +81,9 @@ export default async function MonitorNfce() {
             <span className="vazio-icone"><Icone nome="cupom" tamanho={28} /></span>
             <h2>Nenhuma empresa no Monitor NFC-e</h2>
             <p className="suave">
-              {gerencia ? "Use “Adicionar empresa”: escolha o CNPJ, informe uma NFC-e de cada série e envie um XML autorizado da empresa."
+              {gerencia ? "Use “Adicionar empresa”: informe o CNPJ, uma NFC-e de cada série e envie um XML autorizado da empresa."
                 : "Peça ao gestor do escritório para incluir as empresas."}{" "}
-              A empresa precisa do certificado A1 dela em <Link href="/painel/certificados">Certificados</Link>.
+              A empresa precisa do certificado A1 dela (ou da matriz) em <Link href="/painel/certificados">Certificados</Link>.
             </p>
           </div>
         } />

@@ -3,13 +3,13 @@
 // confere a situação, baixa o DANFE da consulta pública da SEFAZ e monta o XML de importação para o sistema contábil.
 
 export type EmpresaNfce = {
-  id: string; org_id: string; cnpj: string; nome: string; codigo: string; uf: string; ativo: boolean;
-  status: string; mensagem: string; ultima_consulta: string | null; proxima_consulta: string; ultima_nota_em: string | null;
-  organizacoes?: { nome: string } | null;
+  id: string; org_id: string; cnpj: string; nome: string; codigo: string; uf: string; ativo: boolean; danfe?: boolean;
+  reconsultar?: boolean; status: string; mensagem: string; ultima_consulta: string | null; proxima_consulta: string;
+  ultima_nota_em: string | null; organizacoes?: { nome: string } | null;
 };
 
 export type SerieNfce = {
-  monitor_id: string; serie: string; maior_numero: number | null; menor_consultado: number | null;
+  monitor_id: string; serie: string; chave_referencia?: string; maior_numero: number | null; menor_consultado: number | null;
   vagos: number[]; atualizado_em: string | null;
 };
 
@@ -17,8 +17,14 @@ export type NotaNfce = {
   org_id: string; cnpj: string; chave: string; serie: string; numero: number; emissao: string | null;
   valor: number | null; situacao: string; protocolo: string; autorizacao: string | null;
   consumidor_doc: string; consumidor_nome: string;
-  pdf_sefaz: boolean; danfce: boolean; xml_importacao: boolean; conferencia: string; reaproveitada: boolean;
+  pdf_sefaz: boolean; danfce: boolean; xml_pronto: boolean; conferencia: string; reaproveitada: boolean; reler?: boolean;
 };
+
+/** Colunas que o navegador pode ler (o XML de importação fica só com as rotas do servidor). */
+export const COLUNAS_NOTA = "org_id, chave, cnpj, serie, numero, emissao, valor, situacao, protocolo, autorizacao, consumidor_doc, "
+  + "consumidor_nome, pdf_sefaz, danfce, xml_pronto, conferencia, reaproveitada, reler";
+export const COLUNAS_EMPRESA = "id, org_id, cnpj, nome, codigo, uf, ativo, danfe, reconsultar, status, mensagem, ultima_consulta, "
+  + "proxima_consulta, ultima_nota_em, organizacoes(nome)";
 
 export type ResumoNfce = { notas: number; valor: number; canceladas: number; pendentes: number };
 
@@ -69,7 +75,7 @@ export function resumir(notas: NotaNfce[]): ResumoNfce {
     r.notas++;
     if (n.situacao === "autorizada") r.valor += Number(n.valor ?? 0);
     if (n.situacao === "cancelada") r.canceladas++;
-    if (n.situacao === "autorizada" && (!n.xml_importacao || !!n.conferencia)) r.pendentes++;
+    if (n.situacao === "autorizada" && !n.xml_pronto) r.pendentes++;
   }
   return r;
 }
@@ -84,3 +90,47 @@ export function consumidor(doc: string): string {
 
 /** Chave em grupos de 4 dígitos, como no DANFC-e. */
 export const chaveEmGrupos = (chave: string) => chave.replace(/(\d{4})(?=\d)/g, "$1 ");
+
+/** Pasta da competência na pasta da empresa (no Google Drive do escritório), onde o robô salva os arquivos. */
+export const pastaNfce = (emissao: string | null) => {
+  const d = emissao ? new Date(emissao).toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }) : "";
+  return d ? `${d.slice(5, 7)}${d.slice(0, 4)}/NFC-e Emitidas` : "NFC-e Emitidas";
+};
+
+// ---------------------------------------------------------------- conferência do cadastro
+export function dvChave(c43: string): string {
+  let soma = 0, peso = 2;
+  for (let i = 42; i >= 0; i--) { soma += Number(c43[i]) * peso; peso = peso === 9 ? 2 : peso + 1; }
+  const r = soma % 11;
+  return r < 2 ? "0" : String(11 - r);
+}
+
+export type ChaveReferencia = { chave: string; serie: string; numero: number; cuf: string };
+
+/** Confere uma chave de NFC-e da empresa: 44 dígitos, dígito verificador, modelo 65 e o mesmo CNPJ. */
+export function conferirChave(texto: string, cnpj: string): { ok?: ChaveReferencia; erro?: string } {
+  const chave = (texto || "").replace(/\D/g, "");
+  const curta = chave.slice(0, 8) + "…";
+  if (chave.length !== 44) return { erro: `A chave ${curta} tem ${chave.length} dígitos; precisa de 44.` };
+  if (dvChave(chave.slice(0, 43)) !== chave[43]) return { erro: `A chave ${curta} tem o dígito verificador errado. Confira a digitação.` };
+  if (chave.slice(20, 22) !== "65") return { erro: `A chave ${curta} é do modelo ${chave.slice(20, 22)}, não de NFC-e (65).` };
+  if (chave.slice(6, 20) !== cnpj) return { erro: `A chave ${curta} é de outro CNPJ (${chave.slice(6, 20)}), não da empresa.` };
+  return { ok: { chave, serie: chave.slice(22, 25), numero: Number(chave.slice(25, 34)), cuf: chave.slice(0, 2) } };
+}
+
+/** UF pelo código da chave (só as atendidas pela consulta da SVRS e pela consulta pública já testada). */
+export const UF_NFCE: Record<string, string> = { "24": "RN" };
+
+/** Lê do XML autorizado de referência o emitente e o modelo, sem interpretar o resto. */
+export function lerXmlReferencia(xml: string): { cnpj?: string; nome?: string; erro?: string } {
+  const texto = xml || "";
+  if (!/<(\w+:)?(nfeProc|NFe)[\s>/]/.test(texto)) return { erro: "O arquivo não é um XML de NF-e/NFC-e (nfeProc)." };
+  const emit = texto.match(/<(?:\w+:)?emit>([\s\S]*?)<\/(?:\w+:)?emit>/)?.[1] ?? "";
+  const cnpj = emit.match(/<(?:\w+:)?CNPJ>(\d{14})</)?.[1];
+  const nome = emit.match(/<(?:\w+:)?xNome>([^<]*)</)?.[1]?.trim();
+  const mod = texto.match(/<(?:\w+:)?mod>(\d{2})</)?.[1];
+  if (!cnpj) return { erro: "Não achei o CNPJ do emitente no XML." };
+  if (mod !== "65") return { erro: `O XML é do modelo ${mod ?? "?"}, não de NFC-e (65).` };
+  if (!/<(?:\w+:)?protNFe[\s>/]/.test(texto)) return { erro: "O XML não tem o protocolo de autorização (protNFe): envie o XML autorizado." };
+  return { cnpj, nome };
+}
