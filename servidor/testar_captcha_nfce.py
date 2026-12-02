@@ -377,6 +377,7 @@ def main() -> int:
     pasta.mkdir()
     captcha = Captcha(a.captcha, chave_api, pasta)
     importacao: dict[str, bytes] = {}
+    pendentes: list[str] = []
     linhas = ["numero;chave;resultado;itens;valor_pago;situacao;protocolo"]
     bons = 0
     print(f"\n{len(chaves)} nota(s), captcha {a.captcha}\n")
@@ -403,8 +404,12 @@ def main() -> int:
                     (pasta / f"{chave}_bobina.pdf").write_bytes(rn.danfce_bobina(completos))
                     if modelo:
                         xml_imp, avisos_xml = xi.montar_xml(completos, modelo)
-                        (pasta / f"{chave}_importacao.xml").write_bytes(xml_imp)
-                        importacao[chave] = xml_imp
+                        if completos["conferencia"]:  # contas que não fecham: o XML não vai para o pacote
+                            (pasta / f"{chave}_importacao_NAO_CONFERE.xml").write_bytes(xml_imp)
+                            pendentes.append(chave)
+                        else:
+                            (pasta / f"{chave}_importacao.xml").write_bytes(xml_imp)
+                            importacao[chave] = xml_imp
                         if avisos_xml:
                             (pasta / f"{chave}_importacao_avisos.txt").write_text("\n".join(avisos_xml) + "\n",
                                                                                    encoding="utf-8")
@@ -435,6 +440,9 @@ def main() -> int:
                 for ch in sorted(chs, key=lambda c: int(c[25:34])):
                     z.writestr(f"{ch}-nfce.xml", importacao[ch])
             print(f"Pacote para o sistema contábil: {arq.name} ({len(chs)} XML)")
+    if pendentes:
+        print("FORA DO PACOTE (as contas não fecham; veja o .json e o PDF da SEFAZ): "
+              + ", ".join(f"nº {int(c[25:34])}" for c in pendentes))
     print("=" * 70)
     print(f"{bons} de {len(chaves)} DANFE aberto(s)." + (f" Captchas enviados ao 2Captcha: {captcha.gasto}." if a.captcha == "2captcha" else ""))
     print(f"Arquivos em {pasta}")
