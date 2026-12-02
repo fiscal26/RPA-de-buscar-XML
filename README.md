@@ -4,7 +4,9 @@ Robô que entra no **ATF da SEFAZ-PB com o login do contador**, pesquisa cada em
 **inscrição estadual** e salva numa pasta do seu computador os XML da competência e os PDF de
 faturas, extrato de pagamentos, omissão e inadimplência e certidão de débitos. As **NFS-e** (emitidas
 e recebidas, com o relatório de retenções) vêm pela API oficial do **Portal Nacional**, com o certificado
-A1 da empresa: veja `robo/NFSE.md` e a seção 11 do `web/IMPLANTACAO.md`.
+A1 da empresa: veja `robo/NFSE.md` e a seção 11 do `web/IMPLANTACAO.md`. O **Monitor Fiscal** traz as NF-e destinadas
+(`robo/NFE.md`) e as **NFC-e emitidas** pela numeração das séries, com DANFE, DANFC-e e XML de importação
+(`robo/NFCE.md` e a seção 12 do `web/IMPLANTACAO.md`).
 
 **Na VPS (Hostinger, Ubuntu), ao lado do robô de certidões:** siga `servidor/LEIAME.md`. O robô roda com um
 Chrome próprio (tela virtual :11, porta 9223), religa sozinho e manda os arquivos ao Google Drive a cada 10 minutos.
