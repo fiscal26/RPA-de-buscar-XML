@@ -223,6 +223,17 @@ PADRAO = {
         "ambiente": "1",
         "pdf": True,
     },
+    "monitor_nfce": {
+        # Monitor Fiscal · NFC-e: ambiente (1 = produção, 2 = homologação) e o ritmo das consultas à SVRS
+        "ambiente": "1",
+        "intervalo": 2.0,             # segundos entre uma consulta e outra
+        "limite_consultas": 150,      # por empresa e por rodada; a próxima rodada continua de onde parou
+        "historico": 300,             # na primeira vez, quantos números olhar para trás da nota de referência
+        "tolerancia": 5,              # números seguidos sem nota antes de parar de procurar para a frente
+        "documentos_por_rodada": 30,  # DANFE da consulta pública (captcha) por empresa e por rodada
+        # chave da API do 2Captcha, para o captcha numérico da consulta pública (sem ela, só chaves e situação)
+        "doiscaptcha_chave": "",
+    },
     "mei": {
         # Dossiê MEI: na competência, o robô busca também os meses do ano que ainda não estão no
         # acompanhamento (de janeiro em diante). True = busca todos de novo (o mesmo que --mei-ano).
@@ -244,6 +255,9 @@ PADRAO = {
         # Quantas empresas ao mesmo tempo nas filas de API (NFS-e e Monitor Fiscal), em paralelo com o ATF
         "paralelo_nfse": 4,
         "paralelo_monitor": 4,
+        # Monitor Fiscal · NFC-e: notas emitidas pela numeração das séries (SVRS) e DANFE da consulta pública
+        "monitor_nfce": True,
+        "paralelo_nfce": 2,
         # Endereço do portal: o robô avisa quando grava o Dossiê MEI, e a equipe recebe o alerta de limite na hora
         "site": "https://xml.lotivisse.com.br",
     },

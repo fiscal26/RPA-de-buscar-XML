@@ -777,6 +777,21 @@ class Portal:
             "p_notas": r.get("notas") or [], "p_status": r["status"], "p_mensagem": r.get("mensagem", "")[:500],
             "p_espera_minutos": r.get("espera_minutos") or 0}).json() or 0
 
+    def pegar_nfce(self, robo: str, maximo: int) -> list[dict]:
+        """Monitor NFC-e: empresas cuja consulta venceu, com o A1 cifrado, as séries e o que falta em cada nota."""
+        r = self._r("POST", "/rest/v1/rpc/xml_nfce_pegar_monitor", json={"p_robo": robo, "p_max": maximo})
+        return r.json() or []
+
+    def devolver_nfce(self, mid: str):
+        self._r("PATCH", f"/rest/v1/xml_nfce_monitor?id=eq.{mid}&status=eq.processando",
+                json={"status": "fila", "iniciado_em": None, "robo": None}, headers={"Prefer": "return=minimal"})
+
+    def concluir_nfce(self, mid: str, r: dict) -> int:
+        return self._r("POST", "/rest/v1/rpc/xml_nfce_concluir", json={
+            "p_id": mid, "p_series": r.get("series") or [], "p_notas": r.get("notas") or [], "p_status": r["status"],
+            "p_mensagem": (r.get("mensagem") or "")[:500], "p_espera_minutos": r.get("espera_minutos") or 0,
+            "p_reconsultado": bool(r.get("reconsultado"))}).json() or 0
+
     def sinal(self, robo: str, info: dict):
         self._r("POST", "/rest/v1/xml_robos", json={"id": robo, "ultimo_sinal": agora(), "versao": VERSAO, "info": info},
                 headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
@@ -809,6 +824,7 @@ class Robo:
         self._trava = threading.Lock()
         self.em_paralelo: dict[tuple[str, str | None], dict] = {}  # (id, tentativa) -> NFS-e em andamento
         self.monitores_em_curso: dict[tuple[str, str | None], dict] = {}
+        self.nfce_em_curso: dict[tuple[str, str | None], dict] = {}
         self._travas_empresa: dict[tuple, threading.Lock] = {}
 
     def enviar_historico_mei(self):
@@ -848,6 +864,10 @@ class Robo:
             threading.Thread(target=self._fila_paralela, name="fila-monitor", daemon=True,
                              args=("Monitor Fiscal", self.portal.pegar_monitor, self._um_monitor, self.monitores_em_curso,
                                    int(p.get("paralelo_monitor", 4)))).start()
+        if p.get("monitor_nfce", True):
+            threading.Thread(target=self._fila_paralela, name="fila-nfce", daemon=True,
+                             args=("Monitor NFC-e", self.portal.pegar_nfce, self._um_nfce, self.nfce_em_curso,
+                                   int(p.get("paralelo_nfce", 2)))).start()
         while not self.parar:
             if "sefaz" not in filas:
                 time.sleep(p["intervalo_segundos"])
@@ -1062,6 +1082,21 @@ class Robo:
         log.info("   Monitor Fiscal %s -> %s: %s%s", m["nome"], r["status"], r.get("mensagem", ""),
                  f" ({novas} nova(s))" if novas else "")
 
+    def _um_nfce(self, m: dict):
+        try:
+            r = executar_nfce(self.cfg, m, self.privada)
+        except Exception:
+            log.exception("Erro inesperado no Monitor NFC-e de %s", m["nome"])
+            r = {"status": "erro", "mensagem": "Falha inesperada na consulta; o robô tenta de novo em 1 hora.",
+                 "series": [], "notas": [], "espera_minutos": 61}
+        try:
+            novas = self.portal.concluir_nfce(m["id"], r)
+        except Exception as e:  # os arquivos já estão salvos; as notas voltam na próxima consulta
+            log.warning("   Monitor NFC-e de %s não gravado no portal: %s", m["nome"], e)
+            novas = 0
+        log.info("   Monitor NFC-e %s -> %s: %s%s", m["nome"], r["status"], r.get("mensagem", ""),
+                 f" ({novas} gravada(s) agora)" if novas else "")
+
     def processar_nfse(self, lote: list[dict]):
         """Uma a uma (modo de teste); no robô ligado, a fila da NFS-e roda em paralelo (_fila_paralela)."""
         for t in lote:
@@ -1130,6 +1165,7 @@ class Robo:
         with self._trava:
             paralelas = list(self.em_paralelo.values())
             monitores = list(self.monitores_em_curso.values())
+            nfces = list(self.nfce_em_curso.values())
         for t in list(self.tarefas_atuais) + list(self.aguardando.values()):  # retomada do ATF será integrada na etapa própria
             try:
                 self.portal.atualizar_tarefa(t["id"], {"status": "pendente", "iniciado_em": None, "robo": None})
@@ -1140,6 +1176,11 @@ class Robo:
         for m in monitores:  # a consulta interrompida sai de novo na próxima volta do robô
             try:
                 self.portal.devolver_monitor(m["id"])
+            except Exception:
+                pass
+        for m in nfces:
+            try:
+                self.portal.devolver_nfce(m["id"])
             except Exception:
                 pass
         self.executor.fechar()
@@ -1305,6 +1346,53 @@ def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None) -> dict:
         partes.append(r.aviso)
     return {"status": "ok", "mensagem": ", ".join(partes), "ultimo_nsu": r.ult_nsu, "max_nsu": r.max_nsu,
             "notas": [n.para_portal() for n in r.notas.values()], "espera_minutos": r.espera_minutos}
+
+
+# ====================================================================== Monitor NFC-e
+def executar_nfce(cfg: dict, m: dict, privada, sessao_falsa=None, captcha_falso=None, sessao_web=None) -> dict:
+    """Uma empresa do Monitor NFC-e: abre o A1 (só na memória), procura as notas novas de cada série na SVRS,
+    consulta a situação, baixa os documentos da consulta pública e devolve o que gravar no portal."""
+    import nfce
+    import nfse
+
+    base = {"series": [], "notas": []}
+    if str(m.get("cuf") or "") not in nfce.UFS_ATENDIDAS:
+        return {**base, "status": "erro", "espera_minutos": 24 * 60,
+                "mensagem": f"A busca de NFC-e ainda não atende a UF de código {m.get('cuf') or '?'}."}
+    try:
+        pfx = cripto.decifrar_arquivo(m["pfx_cifrado"], privada)
+        senha = cripto.decifrar(m["senha_cifrada"], privada)
+    except cripto.SenhaIlegivel as e:
+        return {**base, "status": "certificado", "mensagem": f"Certificado não pôde ser aberto: {e}"}
+    opc = cfg.get("monitor_nfce") or {}
+    try:
+        info = nfse.dados_do_certificado(pfx, senha)
+        validade = info["validade"]
+        if validade and validade.replace(tzinfo=validade.tzinfo or timezone.utc) < datetime.now(timezone.utc):
+            return {**base, "status": "certificado",
+                    "mensagem": f"O certificado A1 venceu em {validade:%d/%m/%Y}. Envie o certificado novo em Certificados."}
+        with nfse.contexto_tls(pfx, senha) as ctx:
+            if sessao_falsa is None:  # a SVRS usa certificados da ICP-Brasil, que não vêm no sistema
+                import nfe
+                cadeia = nfe.cadeia_icp_brasil(Path(cfg["chaves"]["privada"]).parent)
+                if cadeia:
+                    ctx.load_verify_locations(str(cadeia))
+            sessao = sessao_falsa or nfse.sessao_com_certificado(ctx)
+            cliente = nfce.ClienteSvrs(sessao, ambiente=str(opc.get("ambiente", "1")), intervalo=float(opc.get("intervalo", 2.0)),
+                                       limite=int(opc.get("limite_consultas", 150)))
+            captcha = captcha_falso
+            if captcha is None and opc.get("doiscaptcha_chave"):
+                import nfce_rn_consulta
+                captcha = nfce_rn_consulta.DoisCaptcha(str(opc["doiscaptcha_chave"]))
+            r = nfce.monitorar(cliente, m, destino_da_tarefa(cfg, m), opc, captcha=captcha, sessao_web=sessao_web)
+    except (nfse.ErroADN, nfce.ErroNfce) as e:
+        texto = str(e)
+        if "certificado" in texto.lower():
+            return {**base, "status": "certificado", "mensagem": texto}
+        return {**base, "status": "erro", "mensagem": texto, "espera_minutos": 61}
+    finally:
+        del pfx, senha
+    return r.para_portal()
 
 
 # ====================================================================== modo local

@@ -52,47 +52,14 @@ from urllib.parse import urljoin
 import requests
 
 AQUI = Path(__file__).resolve().parent
+sys.path.insert(0, str(AQUI.parent / "robo"))
+from nfce_rn_consulta import POR_CHAVE, _Formulario, abrir_por_chave, baixar_pdf  # noqa: E402,F401
 CONSULTA = "https://nfce.sefaz.rn.gov.br/consultarNFCe.aspx"
 DOISCAPTCHA = "https://2captcha.com"
 INTERVALO = 5
 
 
 # --------------------------------------------------------------------- página
-class _Formulario(HTMLParser):
-    """Campos <input> do formulário, a ação dele, a imagem do captcha e os controles que imprimem o DANFE."""
-
-    def __init__(self):
-        super().__init__()
-        self.campos: dict[str, str] = {}
-        self.acao = ""
-        self.imagem = ""
-        self.imprimir: list[dict] = []  # botões, links e scripts com "Imprimir"
-        self._link: dict | None = None
-
-    def handle_starttag(self, tag, attrs):
-        a = {k: html.unescape(v or "") for k, v in attrs}
-        if tag == "form" and not self.acao:
-            self.acao = a.get("action") or ""
-        elif tag == "input" and a.get("name") and a.get("type", "text").lower() in ("hidden", "text"):
-            self.campos[a["name"]] = a.get("value") or ""
-        elif tag == "img" and a.get("id") == "img_captcha":
-            self.imagem = a.get("src") or ""
-        if tag in ("input", "button") and "imprimir" in (a.get("value", "") + a.get("id", "")).lower():
-            self.imprimir.append({"tipo": tag, **a})
-        elif tag == "a":
-            self._link = {"tipo": "a", **a, "texto": ""}
-
-    def handle_data(self, data):
-        if self._link is not None:
-            self._link["texto"] += data
-
-    def handle_endtag(self, tag):
-        if tag == "a" and self._link is not None:
-            if "imprimir" in (self._link["texto"] + self._link.get("id", "")).lower():
-                self.imprimir.append(self._link)
-            self._link = None
-
-
 class _Spans(HTMLParser):
     """Texto de cada elemento com id (os <span id="lbl..."> da página do DANFE) e o texto do bloco do destinatário."""
 
@@ -220,78 +187,6 @@ class Captcha:
                 pass
 
 
-POR_CHAVE = "https://nfce.sefaz.rn.gov.br/portalDFE/NFCe/ConsultaNFCe.aspx"
-UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
-
-
-def _alvo_postback(controle: dict) -> str:
-    js = controle.get("href", "") + " " + controle.get("onclick", "")
-    m = re.search(r"""(?:__doPostBack\(|PostBackOptions\()\s*['"]([^'"]+)['"]""", js)
-    return m.group(1) if m else ""
-
-
-def baixar_pdf(s: requests.Session, r: requests.Response, pasta: Path, chave: str) -> tuple[bytes, str]:
-    """Clica em "Imprimir DANFE NFC-e" na página do DANFE. (bytes do PDF ou b"", como foi)."""
-    f = _Formulario()
-    f.feed(r.text)
-    if not f.imprimir:
-        return b"", "a página do DANFE não tem o botão Imprimir"
-    tentou = []
-    for c in f.imprimir:
-        dados = dict(f.campos)
-        url = urljoin(r.url, f.acao or r.url)
-        js = c.get("onclick", "") + " " + c.get("href", "")
-        direto = re.search(r"""(?:window\.open|location(?:\.href)?\s*=)\s*\(?\s*['"]([^'"]+)['"]""", js)
-        if direto:
-            resp = s.get(urljoin(r.url, direto.group(1)), timeout=90)
-            tentou.append(f"abriu {direto.group(1)[:60]}")
-        elif c["tipo"] in ("input", "button") and c.get("name"):
-            dados.update({c["name"]: c.get("value", ""), "__EVENTTARGET": "", "__EVENTARGUMENT": ""})
-            resp = s.post(url, data=dados, timeout=90)
-            tentou.append(f"botão {c['name']}")
-        elif _alvo_postback(c):
-            dados.update({"__EVENTTARGET": _alvo_postback(c), "__EVENTARGUMENT": ""})
-            resp = s.post(url, data=dados, timeout=90)
-            tentou.append(f"postback {_alvo_postback(c)}")
-        elif c.get("href") and not c["href"].startswith("javascript"):
-            resp = s.get(urljoin(r.url, c["href"]), timeout=90)
-            tentou.append(f"link {c['href'][:60]}")
-        else:
-            continue
-        if resp.content[:5] == b"%PDF-":
-            return resp.content, " / ".join(tentou)
-        (pasta / f"{chave}_imprimir.html").write_bytes(resp.content)
-    return b"", "o Imprimir não devolveu PDF (" + " / ".join(tentou) + f"); resposta em {chave}_imprimir.html"
-
-
-def abrir_por_chave(chave: str, captcha: Captcha, pasta: Path, tentativas: int = 3):
-    """Consulta por chave + Imprimir. (html do DANFE, pdf da SEFAZ ou b"", situação)."""
-    s = requests.Session()
-    s.headers["User-Agent"] = UA
-    r = s.get(POR_CHAVE, timeout=60)
-    for tentativa in range(1, tentativas + 1):
-        f = _Formulario()
-        f.feed(r.text)
-        campo_chave = next((k for k in f.campos if k.endswith("txt_chave_acesso")), "")
-        if not f.imagem or not campo_chave:
-            (pasta / f"{chave}_inesperada.html").write_text(r.text, encoding="utf-8")
-            return "", b"", f"página inesperada (HTTP {r.status_code}), salva em {chave}_inesperada.html"
-        imagem = s.get(urljoin(r.url, f.imagem), timeout=60).content
-        codigo = captcha.resolver(imagem, f"{chave[25:34].lstrip('0')}_{tentativa}", numerico=True)
-        dados = dict(f.campos)
-        dados.update({campo_chave: chave, "txt_cod_antirobo": codigo, "btn_consulta_resumida": "Consulta DANFE NFC-e",
-                      "__EVENTTARGET": "", "__EVENTARGUMENT": "", "__LASTFOCUS": ""})
-        r = s.post(urljoin(r.url, f.acao or POR_CHAVE), data=dados, timeout=60)
-        if chave in re.sub(r"\D", "", re.sub(r"<input[^>]*>", "", r.text)) and "txt_cod_antirobo" not in r.text:
-            pdf, como = baixar_pdf(s, r, pasta, chave)
-            sit = "ok" if tentativa == 1 else f"ok na {tentativa}ª tentativa"
-            return r.text, pdf, sit + (f"; PDF: {como}" if not pdf else "")
-        captcha.errou()
-        print(f"      código não aceito ({tentativa}/{tentativas})")
-    (pasta / f"{chave}_ultima.html").write_text(r.text, encoding="utf-8")
-    return "", b"", "captcha não aceito (última página salva)"
-
-
 def abrir_danfe(chave: str, captcha: Captcha, pasta: Path, tentativas: int = 3) -> tuple[str, str]:
     """(html da página do DANFE, situação do teste). Uma sessão nova por nota."""
     s = requests.Session()
@@ -398,7 +293,7 @@ def main() -> int:
             if pdf:
                 (pasta / f"{chave}_sefaz.pdf").write_bytes(pdf)
                 try:
-                    import nfce_rn_consulta as rn
+                    import nfce_rn_consulta as rn  # noqa: E402
                     completos = rn.ler_pdf(pdf)
                     dados = {**completos, "pagina": dados}
                     (pasta / f"{chave}_bobina.pdf").write_bytes(rn.danfce_bobina(completos))
