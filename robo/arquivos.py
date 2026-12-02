@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import io
 import hashlib
+import lzma
 import re
 import unicodedata
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from armazenamento import (arquivo_validado, criar_subpasta_validada, pasta_da_competencia,
@@ -479,7 +481,7 @@ def inspecionar_anexo(dados: bytes, nome: str) -> tuple[list[tuple[str, bytes]],
     incompletos = []
     try:
         return extrair(dados, nome, incompletos=incompletos), bool(incompletos)
-    except (zipfile.BadZipFile, RuntimeError, NotImplementedError):
+    except (zipfile.BadZipFile, RuntimeError, EOFError, OSError, zlib.error, lzma.LZMAError):
         return [], True
 
 

@@ -284,7 +284,13 @@ class Executor:
         try:
             if any(tipo in TIPO_TELA for t in trabalhos for tipo in t.tipos):
                 # O login identifica a caixa real. Trocar de organização não cria outra caixa postal.
-                marcador = reservar_caixa_atf(self.cfg["pastas"]["destino"], t0.login, t0.execucao_id)
+                try:
+                    marcador = reservar_caixa_atf(self.cfg["pastas"]["destino"], t0.login, t0.execucao_id)
+                except ArmazenamentoOcupado as erro:
+                    log.warning("Consulta ATF não enviada: %s", erro)
+                    motivo = "A caixa ATF está ocupada para este login. A consulta não foi enviada."
+                    detalhe = {"situacao": "erro", "motivo": "caixa_ocupada", "mensagem": "Caixa ATF ocupada: consulta não enviada."}
+                    return [Resultado("erro", motivo, detalhes={tipo: detalhe for tipo in t.tipos}) for t in trabalhos]
             resultados, liberar = self._rodada_com_caixa(trabalhos, marcador, envios_xml)
         except BaseException:
             # Inclui a interrupção do robô antes do primeiro envio.

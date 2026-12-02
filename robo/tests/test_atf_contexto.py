@@ -303,6 +303,9 @@ def test_motor_nao_confunde_respostas_de_escritorios_com_mesma_caixa(cfg, monkey
     novo_robo.processar([b])
     assert caixa.consultas == [IE_EMPRESA]
     assert atualizacoes["B"]["status"] == "erro" and "caixa ATF" in atualizacoes["B"]["mensagem"]
+    detalhe_b = atualizacoes["B"]["detalhes"]["nfe_saida"]
+    assert detalhe_b["situacao"] == "erro" and detalhe_b["motivo"] == "caixa_ocupada"
+    assert "consulta não enviada" in detalhe_b["mensagem"]
     assert not list(destino.rglob("*.xml"))
 
     caixa.ao_consultar = None
@@ -512,7 +515,7 @@ def test_nova_sessao_na_leitura_final_nao_conta_a_mesma_ausencia_duas_vezes(cfg,
     assert atualizacoes["A"]["status"] == atualizacoes["B"]["status"] == "erro"
 
 
-@pytest.mark.parametrize("caso", ["truncado", "parcial", "faltou_anexo", "sem_notas"])
+@pytest.mark.parametrize("caso", ["truncado", "parcial", "deflate", "crc", "faltou_anexo", "sem_notas"])
 def test_motor_publica_resultado_conforme_evidencia_do_atf(cfg, monkeypatch, caso):
     caixa = CaixaSimulada(cfg)
     atualizacoes = {}
@@ -522,6 +525,19 @@ def test_motor_publica_resultado_conforme_evidencia_do_atf(cfg, monkeypatch, cas
         anexos = [("ruim.zip", b"PK\x03\x04truncado")]
     elif caso == "parcial":
         anexos = [("parcial.zip", zip_notas(nfe(DONO, CLIENTE, ie_emit=IE_EMPRESA), b"arquivo ilegivel"))]
+    elif caso in ("deflate", "crc"):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as arquivo:
+            arquivo.writestr("nota.xml", nfe(DONO, CLIENTE, ie_emit=IE_EMPRESA))
+            arquivo.writestr("outra.xml", nfe(DONO, CLIENTE, numero=2, ie_emit=IE_EMPRESA))
+            segundo = arquivo.getinfo("outra.xml").header_offset
+        pacote = bytearray(buffer.getvalue())
+        if caso == "deflate":
+            pacote[segundo + 30 + len("outra.xml")] = 7  # BTYPE=3 no primeiro bloco DEFLATE
+        else:
+            central = pacote.index(b"PK\x01\x02")
+            pacote[central + 16] ^= 1  # CRC armazenado no diretório central
+        anexos = [("danificado.zip", bytes(pacote))]
     elif caso == "faltou_anexo":
         faltou_anexo = True
     caixa.ao_consultar = lambda: caixa.publicar("resposta", anexos, texto=texto, faltou_anexo=faltou_anexo)

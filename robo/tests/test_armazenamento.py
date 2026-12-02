@@ -28,6 +28,28 @@ def destino(tmp_path_factory):
     return tmp_path_factory.mktemp("v2")
 
 
+def test_primeiro_escritorio_nfse_reserva_apenas_artefatos_da_origem(tmp_path_factory):
+    contexto = replace(EMPRESA, origem="nfse_nacional", tipo_documento="cnpj", documento="11222333000181")
+    base = tmp_path_factory.getbasetemp().resolve()
+    raiz_62 = base / ("n" * (61 - armazenamento._unidades_windows(str(base))))
+    assert armazenamento._unidades_windows(str(raiz_62)) == 62
+    sufixo = f"/{PASTA_CONTEXTOS}/portal/org_{ORG_A}/nfse_nacional/cnpj_{contexto.documento}"
+    maximo = armazenamento.LIMITE_CAMINHO - len(sufixo) - armazenamento.RESERVA_ARQUIVOS
+    raiz_limite = base / ("a" * (maximo - 1 - armazenamento._unidades_windows(str(base))))
+
+    for raiz in (raiz_62, raiz_limite):
+        with abrir_empresa(raiz, contexto) as empresa:
+            pasta = armazenamento.pasta_da_competencia(empresa, "2026-09")
+            pdf = armazenamento.arquivo_validado(pasta, "NFS-e Emitidas 092026.pdf")
+            pdf.write_bytes(b"%PDF-1.4 teste")
+        with abrir_empresa(raiz, contexto) as repetida:
+            assert repetida == empresa and pdf.read_bytes().startswith(b"%PDF-")
+    com_excesso = raiz_limite.with_name(raiz_limite.name + "a")
+    with pytest.raises(IdentidadeArmazenamentoInvalida, match="longo demais"):
+        with abrir_empresa(com_excesso, contexto):
+            pytest.fail("Raiz sem folga aceita")
+
+
 def test_identidades_separadas_e_legado_preservado(destino):
     legado = destino / "Arquivos baixados" / "007-Empresa_A"
     legado.mkdir(parents=True)

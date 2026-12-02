@@ -21,7 +21,7 @@ PASTA_CONTEXTOS = "Arquivos por empresa v2"
 LIMITE_CAMINHO = 259
 RESERVA_ARQUIVOS = 80  # separadores, competência/serviço e nome do arquivo
 RESERVA_ARQUIVOS_ATF = 104  # competência, pasta com total, PDF e chave de acesso completa
-# A mesma pasta de escritório atende as duas origens, independentemente de qual chegar primeiro.
+# Em raízes com espaço, encurta o rótulo do escritório para caberem ambas as origens.
 _RESERVA_CONTEXTO = max(
     len("/sefaz_pb/ie_") + 9 + RESERVA_ARQUIVOS_ATF,
     len("/nfse_nacional/cnpj_") + 14 + RESERVA_ARQUIVOS,
@@ -296,8 +296,11 @@ def abrir_empresa(destino: str | Path, contexto: ContextoArmazenamento, *, somen
     id_contexto = f"{prefixo_contexto}_{contexto.contexto_id}"
     id_empresa = f"{contexto.tipo_documento}_{contexto.documento}"
     reserva_empresa = RESERVA_ARQUIVOS_ATF if contexto.origem == "sefaz_pb" and gera_danfe_atf else RESERVA_ARQUIVOS
+    reserva_contexto = len(f"/{contexto.origem}/{id_empresa}") + reserva_empresa
+    if _unidades_windows(str(tipo / id_contexto)) + _RESERVA_CONTEXTO <= LIMITE_CAMINHO:
+        reserva_contexto = max(reserva_contexto, _RESERVA_CONTEXTO)
     if not somente_leitura and not tipo.exists():
-        _verificar_tamanho(tipo / id_contexto, _RESERVA_CONTEXTO)
+        _verificar_tamanho(tipo / id_contexto, reserva_contexto)
     if somente_leitura:
         subpasta_existente_validada(destino, PASTA_CONTEXTOS, contexto.tipo_contexto)
         travas = subpasta_existente_validada(raiz, "_travas")
@@ -315,7 +318,7 @@ def abrir_empresa(destino: str | Path, contexto: ContextoArmazenamento, *, somen
             if somente_leitura:
                 raise FileNotFoundError(tipo / id_contexto)
             pasta_contexto = _diretorio(
-                _nome_pasta(tipo, id_contexto, contexto.nome_contexto, 20, _RESERVA_CONTEXTO)
+                _nome_pasta(tipo, id_contexto, contexto.nome_contexto, 20, reserva_contexto)
             )
 
     trava_empresa = travas / f"{id_contexto}-{contexto.origem}-{id_empresa}.lock"
