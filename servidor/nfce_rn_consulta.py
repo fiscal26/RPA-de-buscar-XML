@@ -23,6 +23,13 @@ _ITEM = re.compile(
     rf"^\s*(?P<item>\d+)\s+(?P<codigo>\S+)\s+(?P<descricao>.+?)\s+(?P<cfop>\d{{4}})\s+(?P<ncm>\d{{8}}|\d{{2}}|-)\s+"
     rf"(?P<cst>\d{{2,4}})\s+(?P<qtde>{_NUM})\s+(?P<un>\S+)\s+(?P<vunit>{_NUM})\s+(?P<bc>{_NUM})\s+"
     rf"(?P<aliq>{_NUM})\s+(?P<icms>{_NUM})\s+(?P<total>{_NUM})\s*$")
+# descrição longa: a SEFAZ quebra a linha do item (nº, código e começo da descrição / resto / CFOP e valores)
+_CABECA = re.compile(r"^\s*(?P<item>\d+)\s+(?P<codigo>\S+)\s+(?P<descricao>.+?)\s*$")
+_CAUDA = re.compile(
+    rf"^\s*(?P<resto>.*?)\s*(?P<cfop>\d{{4}})\s+(?P<ncm>\d{{8}}|\d{{2}}|-)\s+"
+    rf"(?P<cst>\d{{2,4}})\s+(?P<qtde>{_NUM})\s+(?P<un>\S+)\s+(?P<vunit>{_NUM})\s+(?P<bc>{_NUM})\s+"
+    rf"(?P<aliq>{_NUM})\s+(?P<icms>{_NUM})\s+(?P<total>{_NUM})\s*$")
+_PAG = re.compile(r"^\s*(?:-\s*\d+\s*[-–]?\s*)?(?P<forma>.*?)\s*(?:R\$\s*)?(?P<valor>" + _NUM + r")?\s*$")
 
 
 def valor(t: str) -> float | None:
@@ -69,32 +76,53 @@ def ler_pdf(pdf: bytes) -> dict:
     emit = "\n".join(bloco("Emitente:", "Destinat"))
     dest = "\n".join(bloco("Destinat[áa]rio:", "Item\\s+C[óo]digo"))
     itens, nao_lidas = [], []
+    def fechar(cab: dict, c: dict) -> dict:
+        return {"item": int(cab["item"]), "codigo": cab["codigo"], "descricao": re.sub(r"\s+", " ", cab["descricao"]).strip(),
+                "cfop": c["cfop"], "ncm": c["ncm"], "cst_csosn": c["cst"], "quantidade": valor(c["qtde"]),
+                "unidade": c["un"], "valor_unitario": valor(c["vunit"]), "bc_icms": valor(c["bc"]),
+                "aliquota_icms": valor(c["aliq"]), "valor_icms": valor(c["icms"]), "valor_total": valor(c["total"])}
+
+    pendente: dict | None = None  # item cuja linha veio quebrada, esperando o CFOP e os valores
     for l in bloco("Item\\s+C[óo]digo", "Valor Total BC ICMS|CHAVE DE ACESSO"):
         m = _ITEM.match(l)
-        if m:
-            d = m.groupdict()
-            itens.append({"item": int(d["item"]), "codigo": d["codigo"], "descricao": d["descricao"].strip(),
-                          "cfop": d["cfop"], "ncm": d["ncm"], "cst_csosn": d["cst"], "quantidade": valor(d["qtde"]),
-                          "unidade": d["un"], "valor_unitario": valor(d["vunit"]), "bc_icms": valor(d["bc"]),
-                          "aliquota_icms": valor(d["aliq"]), "valor_icms": valor(d["icms"]),
-                          "valor_total": valor(d["total"])})
+        cab = _CABECA.match(l)
+        novo_item = cab and int(cab["item"]) == len(itens) + 1 + (1 if pendente else 0)
+        if m and int(m["item"]) == len(itens) + 1 and not pendente:
+            itens.append(fechar(m.groupdict(), m.groupdict()))
+            continue
+        cauda = _CAUDA.match(l)
+        if pendente and cauda:
+            pendente["descricao"] += " " + cauda["resto"]
+            itens.append(fechar(pendente, cauda.groupdict()))
+            pendente = None
+        elif not pendente and novo_item and not re.search(rf"{_NUM}\s*$", l.split(cab["codigo"], 1)[1]):
+            pendente = cab.groupdict()
+        elif pendente:
+            pendente["descricao"] += " " + l.strip()
         elif itens and not re.search(r"\d+,\d{2}\s*$", l):
-            itens[-1]["descricao"] += " " + l.strip()  # descrição quebrada em duas linhas
+            itens[-1]["descricao"] += " " + l.strip()  # resto da descrição depois da linha completa
         else:
             nao_lidas.append(l)
+    if pendente:
+        nao_lidas.append(f"item {pendente['item']} sem CFOP e valores: {pendente['descricao']}")
 
     def total(rotulo: str) -> float | None:
         m = re.search(rf"{rotulo}\s*\(R\$\)\s*R?\$?\s*({_NUM})", texto, re.I)
         return valor(m.group(1)) if m else None
 
-    # formas de pagamento: entre "Forma Pagamento" e "Valor Pago"
+    # formas de pagamento: da linha "Forma Pagamento" até a chave, menos a linha "Valor Pago". Com mais de uma,
+    # a SEFAZ numera ("- 1 Cartão de Crédito R$ 1.397,98", "- 2 Não catalogado R$ 82,02").
     pagamentos = []
-    m = re.search(r"Forma Pagamento\s*(.*?)\s*Valor Pago", texto, re.S | re.I)
+    m = re.search(r"Forma Pagamento(.*?)(?:CHAVE DE ACESSO|$)", texto, re.S | re.I)
     if m:
-        for parte in [p.strip() for p in m.group(1).splitlines() if p.strip()]:
-            v = re.search(rf"(.*?)\s*R?\$?\s*({_NUM})\s*$", parte)
-            pagamentos.append({"forma": v.group(1).strip(), "valor": valor(v.group(2))} if v
-                              else {"forma": parte, "valor": None})
+        for parte in m.group(1).splitlines():
+            parte = parte.strip()
+            if not parte or re.match(r"Valor Pago", parte, re.I):
+                continue
+            v = _PAG.match(parte)
+            forma = (v["forma"] if v else parte).strip(" -")
+            if forma:
+                pagamentos.append({"forma": forma, "valor": valor(v["valor"]) if v and v["valor"] else None})
     if len(pagamentos) == 1 and pagamentos[0]["valor"] is None:
         pagamentos[0]["valor"] = total("Valor Pago")
 
