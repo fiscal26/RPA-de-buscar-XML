@@ -44,7 +44,8 @@ export default async function MonitorFiscal() {
     <>
       <div className="cabeca-pagina">
         <div>
-          <h1>Monitor Fiscal</h1>
+          <p className="sobretitulo">Monitor Fiscal</p>
+          <h1>NF-e (55) <span className="titulo-detalhe">· Notas de entrada</span></h1>
           <p className="suave">
             Todo dia, às {hora}, o robô consulta o Ambiente Nacional da NF-e
             e traz as notas destinadas a cada empresa monitorada, de qualquer estado, com o XML e o PDF (DANFE).

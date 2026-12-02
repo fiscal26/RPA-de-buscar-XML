@@ -14,7 +14,10 @@ const ITENS = [
   { href: "/painel/agendar", nome: "Agendar", icone: "agendar" },
   { href: "/painel/agendamentos", nome: "Agendamentos", icone: "agendamentos" },
   { href: "/painel/empresas", nome: "Empresas", icone: "empresas" },
-  { href: "/painel/monitor", nome: "Monitor Fiscal", icone: "monitor" },
+  { href: "/painel/monitor", nome: "Monitor Fiscal", icone: "monitor", filhos: [
+    { href: "/painel/monitor", nome: "NF-e (55)", detalhe: "Notas de entrada" },
+    { href: "/painel/monitor/nfce", nome: "NFC-e (65)", detalhe: "Cupons de venda" },
+  ] },
   { href: "/painel/certificados", nome: "Certificados", icone: "certificado" },
   { href: "/painel/mei", nome: "Monitoramento MEI", icone: "mei" },
 ];

@@ -1,0 +1,175 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import Icone from "@/components/Icones";
+import { contexto } from "@/lib/sessao";
+import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
+import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce } from "@/lib/nfce-dados";
+import { SITUACAO_EMPRESA_NFCE, competenciaBR, limitesMes, mesAnterior, mesDe, reais, resumir } from "@/lib/nfce";
+import TabelaNotasNfce from "./TabelaNotasNfce";
+
+const dia = /^\d{4}-\d{2}-\d{2}$/;
+const numero = (n: number) => n.toLocaleString("pt-BR");
+
+export default async function NotasNfce({ params, searchParams }: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ de?: string; ate?: string; status?: string; serie?: string; q?: string }>;
+}) {
+  const { id } = await params;
+  const filtros = await searchParams;
+  const { supabase } = await contexto();
+  const empresa = await carregarEmpresaNfce(supabase, id);
+  if (!empresa) notFound();
+
+  const mesAtual = mesDe();
+  const [padraoDe, padraoAte] = limitesMes(mesAtual);
+  const de = filtros.de && dia.test(filtros.de) ? filtros.de : padraoDe;
+  const ate = filtros.ate && dia.test(filtros.ate) && filtros.ate >= de ? filtros.ate : padraoAte;
+  const status = ["autorizada", "cancelada"].includes(filtros.status ?? "") ? filtros.status! : "";
+  const serie = (filtros.serie ?? "").replace(/\D/g, "").slice(0, 3);
+  const termo = (filtros.q ?? "").trim().slice(0, 60);
+
+  const [{ dados: empresas }, todas, series] = await Promise.all([
+    carregarEmpresasNfce(supabase), carregarNotasNfce(supabase, de, ate, empresa), carregarSeriesNfce(supabase, empresa.id),
+  ]);
+  const digitos = termo.replace(/\D/g, "");
+  todas.sort((a, b) => (b.emissao ?? "").localeCompare(a.emissao ?? "") || b.numero - a.numero);
+  const notas = todas.filter((n) => (!status || n.situacao === status) && (!serie || Number(n.serie) === Number(serie))
+    && (!termo || (digitos && (n.chave.includes(digitos) || String(n.numero) === digitos || n.consumidor_doc.includes(digitos)))
+      || n.consumidor_nome.toLowerCase().includes(termo.toLowerCase())));
+  const r = resumir(notas);
+  const s = SITUACAO_EMPRESA_NFCE[empresa.status] ?? SITUACAO_EMPRESA_NFCE.fila;
+  const mesDoFiltro = de.slice(0, 7);
+  const mesmoMes = mesDoFiltro === ate.slice(0, 7);
+  const doMes = todas.filter((n) => n.situacao === "autorizada");
+  const prontos = doMes.filter((n) => n.xml_importacao && !n.conferencia).length;
+  const aConferir = doMes.length - prontos;
+  const reaproveitadas = todas.filter((n) => n.reaproveitada);
+  const filtrado = !!(filtros.de || filtros.ate || status || serie || termo);
+  const anterior = mesAnterior(mesAtual);
+
+  return (
+    <>
+      <p><Link href="/painel/monitor/nfce" className="link-discreto">← NFC-e (65)</Link></p>
+
+      <div className="nfce-topo">
+        <details className="seletor-empresa">
+          <summary>
+            <span className="numero-icone"><Icone nome="empresas" tamanho={18} /></span>
+            <span className="seletor-texto"><strong>{empresa.nome}</strong>
+              <small className="suave doc">{formatarDocumento(empresa.cnpj)}{empresa.uf && ` · ${empresa.uf}`}</small></span>
+            <Icone nome="abaixo" tamanho={16} />
+          </summary>
+          <ul className="menu-suspenso" aria-label="Trocar de empresa">
+            {empresas.map((e) => (
+              <li key={e.id}><Link href={`/painel/monitor/nfce/${e.id}`} aria-current={e.id === empresa.id ? "page" : undefined}>
+                {e.nome}<small className="suave doc">{formatarDocumento(e.cnpj)}</small></Link></li>
+            ))}
+          </ul>
+        </details>
+        <div className="nfce-topo-direita">
+          <span className="suave">
+            <span className={`status ${s.classe}`}>{s.nome}</span>{" "}
+            {empresa.ultima_consulta ? <>Última consulta {dataHoraBR(empresa.ultima_consulta)}</> : "Ainda não consultada"}
+          </span>
+          <details className="menu-acoes">
+            <summary className="botao"><Icone nome="atualizar" tamanho={18} /> Ações</summary>
+            <ul className="menu-suspenso alinhar-direita">
+              <li><button type="button" className="item-menu"><Icone nome="atualizar" tamanho={18} /> Consultar agora</button></li>
+              <li><button type="button" className="item-menu"><Icone nome="pacote" tamanho={18} /> Baixar pacote da competência</button></li>
+              <li><button type="button" className="item-menu"><Icone nome="baixar" tamanho={18} /> Baixar os PDFs do período</button></li>
+              <li><button type="button" className="item-menu"><Icone nome="visto" tamanho={18} /> Reconsultar a situação das notas</button></li>
+            </ul>
+          </details>
+        </div>
+      </div>
+      {empresa.mensagem && empresa.status !== "ok" && <div className="faixa alerta">{empresa.mensagem}</div>}
+
+      <div className="painel-numeros nfce-numeros">
+        <div className="numero-cartao">
+          <span className="numero-icone"><Icone nome="cupom" /></span>
+          <span className="nome">NFC-e emitidas</span>
+          <span className="valor">{numero(r.notas)}</span>
+        </div>
+        <div className="numero-cartao">
+          <span className="numero-icone"><Icone nome="mei" /></span>
+          <span className="nome">Valores autorizados</span>
+          <span className="valor valor-moeda">{reais(r.valor)}</span>
+        </div>
+        <div className="numero-cartao">
+          <span className="numero-icone icone-erro"><Icone nome="fechar" /></span>
+          <span className="nome">Canceladas</span>
+          <span className="valor">{numero(r.canceladas)}</span>
+        </div>
+        <div className="numero-cartao">
+          <span className="numero-icone"><Icone nome="agendar" /></span>
+          <span className="nome">Período (emissão)</span>
+          <span className="valor valor-periodo">{dataBR(de)} a {dataBR(ate)}</span>
+        </div>
+      </div>
+
+      <section className="faixa-cobertura" aria-label="Cobertura da numeração">
+        <span className="cobertura-titulo"><span className="ponto-vivo" aria-hidden="true" /> Numeração conferida</span>
+        {series.length ? series.map((x) => (
+          <span key={x.serie} className="cobertura-serie">
+            Série <strong>{x.serie}</strong>
+            {x.maior_numero ? <> até o nº <strong>{x.maior_numero}</strong></> : " ainda sem notas"}
+            {x.vagos.length > 0 && <span className="status st-alerta" title="Número sem nota no meio da sequência: confirme a inutilização no emissor">
+              {x.vagos.length === 1 ? `nº ${x.vagos[0]} vago` : `${x.vagos.length} números vagos`}</span>}
+          </span>
+        )) : <span className="suave">As séries aparecem depois da primeira consulta.</span>}
+        {reaproveitadas.length > 0 && (
+          <span className="cobertura-serie suave">
+            {reaproveitadas.length === 1 ? `nº ${reaproveitadas[0].numero} emitido fora da sequência` : `${reaproveitadas.length} números emitidos fora da sequência`}
+          </span>
+        )}
+      </section>
+
+      <form className="filtros-nfce" role="search" aria-label="Filtrar notas">
+        <div className="periodo-nfce">
+          <label className="sr" htmlFor="de">De</label>
+          <input id="de" name="de" type="date" defaultValue={de} />
+          <Icone nome="seta" tamanho={16} />
+          <label className="sr" htmlFor="ate">Até</label>
+          <input id="ate" name="ate" type="date" defaultValue={ate} />
+        </div>
+        <label className="sr" htmlFor="status">Situação</label>
+        <select id="status" name="status" defaultValue={status}>
+          <option value="">Todas as situações</option>
+          <option value="autorizada">Autorizadas</option>
+          <option value="cancelada">Canceladas</option>
+        </select>
+        <label className="sr" htmlFor="serie">Série</label>
+        <input id="serie" name="serie" type="text" placeholder="Série" inputMode="numeric" defaultValue={serie} className="campo-serie" />
+        <label className="sr" htmlFor="q">Buscar</label>
+        <input id="q" name="q" type="search" placeholder="Buscar por chave, número, CPF/CNPJ ou nome" defaultValue={termo} className="campo-busca" />
+        <button type="submit"><Icone nome="busca" tamanho={18} /> Filtrar</button>
+        {filtrado && <Link href={`/painel/monitor/nfce/${empresa.id}`} className="botao secundario"><Icone nome="fechar" tamanho={18} /> Limpar</Link>}
+        <span className="atalhos-mes">
+          <Link href={`/painel/monitor/nfce/${empresa.id}?de=${limitesMes(mesAtual)[0]}&ate=${limitesMes(mesAtual)[1]}`}>Mês atual</Link>
+          <Link href={`/painel/monitor/nfce/${empresa.id}?de=${limitesMes(anterior)[0]}&ate=${limitesMes(anterior)[1]}`}>{competenciaBR(anterior)}</Link>
+        </span>
+      </form>
+
+      <section className="cartao cartao-notas">
+        <TabelaNotasNfce notas={notas} />
+      </section>
+
+      {mesmoMes && (
+        <section className="cartao pacote-competencia">
+          <span className="numero-icone"><Icone nome="pacote" /></span>
+          <div>
+            <h2 className="titulo-cartao">Pacote da competência {competenciaBR(mesDoFiltro)}</h2>
+            <p className="suave">
+              {numero(prontos)} XML de importação {prontos === 1 ? "pronto" : "prontos"} para o sistema contábil
+              {aConferir > 0 && <> · <strong className="texto-alerta">{numero(aConferir)} a conferir</strong> (ficam fora do pacote até fechar as contas)</>}.
+              Os XML de importação levam os dados da consulta à SEFAZ e não substituem o XML autorizado.
+            </p>
+          </div>
+          <button type="button" className="secundario" disabled={!prontos}>
+            <Icone nome="baixar" tamanho={18} /> NFC-e {mesDoFiltro} importacao.zip
+          </button>
+        </section>
+      )}
+    </>
+  );
+}
