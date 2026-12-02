@@ -169,6 +169,20 @@ normal nas versões compatíveis.
 Para ver a tela do Chrome do robô de XML, siga a seção *Ver a tela do Chrome de um robô* do guia das certidões,
 trocando a porta 5900 por **5901**: `ssh -L 5901:localhost:5901 root@IP-DA-VPS` e o VNC em `localhost:5901`.
 
+## Levar os ZIPs antigos para a pasta da competência
+Desde esta versão, o ZIP baixado do ATF fica solto na pasta da competência
+(`015-Padaria Central/112026/NF-e Saida 2026-11.zip`), e a pasta do tipo (`NF-e Saida - R$ ...`) guarda
+só os PDFs. Para levar de uma vez os ZIPs que já estavam dentro da pasta do tipo (o nome do arquivo não muda):
+
+1. Primeiro só veja o que seria feito (nada é mexido):
+   `sudo -u lotivisse /home/lotivisse/xml/venv/bin/python /home/lotivisse/xml/app/robo/mover_zips_antigos.py /home/lotivisse/xml/arquivos --drive`
+2. Se a lista estiver certa, repita com `--mover` no fim. Com `--drive`, a mesma mudança é feita dentro do
+   Google Drive (o arquivo é movido lá, sem ficar a cópia antiga no lugar errado).
+
+O envio automático ao Drive só copia (nunca apaga nem move); por isso, sem `--drive`, a cópia antiga
+continuaria no Drive no lugar errado. Se o robô rodar de novo a mesma competência antes disso, ele mesmo
+move os ZIPs daquela empresa na VPS.
+
 ## Memória
 A VPS tem 4 GB e 4 GB de reserva (swap), e cada robô usa um Chrome. Confira de vez em quando com
 `lotivisse status` (linha "Memória"). Se ficar acima de 3,5 GB com frequência, vale aumentar o plano da VPS.

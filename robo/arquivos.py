@@ -1,6 +1,7 @@
 """Arquivos baixados do ATF: guardados como vieram (ZIP continua ZIP) na pasta da empresa.
 
-Pasta final:  <destino>/Arquivos baixados/<ID>-<Nome>/<MMAAAA>/<NF-e Saida | NF-e Entrada | NFC-e> - R$ <total>/
+Pasta final:  <destino>/Arquivos baixados/<ID>-<Nome>/<MMAAAA>/, com o ZIP baixado do ATF solto nela
+("NF-e Saida 2026-11.zip") e, ao lado, a pasta <NF-e Saida | NF-e Entrada | NFC-e> - R$ <total>/ com os PDFs
 (faturas, extrato, omissão e certidão: <MMAAAA>/<Serviço>/, com o PDF como veio do ATF)
 (ex.: ID 5 e nome "joao" -> "5-joao"; sem ID na planilha, só o nome). O conteúdo de cada arquivo é
 lido só para saber de qual empresa e tipo ele é (IE/CNPJ do emitente ou destinatário dentro das
@@ -475,17 +476,66 @@ def _pasta_do_tipo(pasta_mes: Path, nome_tipo: str) -> Path:
     return pasta_mes / nome_tipo
 
 
+def _originais_do_tipo(pasta_mes: Path, nome_tipo: str, competencia: str) -> list[Path]:
+    """Os arquivos baixados do ATF (ZIP/XML/GZ) deste tipo, guardados soltos na pasta da competência:
+    "NF-e Saida 2026-11.zip", "NF-e Saida 2026-11 (2).zip"..."""
+    if not pasta_mes.is_dir():
+        return []
+    padrao = re.compile(re.escape(f"{nome_tipo} {competencia}") + r"( \(\d+\))?\.(zip|xml|gz)", re.IGNORECASE)
+    return [a for a in sorted(pasta_mes.iterdir()) if a.is_file() and padrao.fullmatch(a.name)]
+
+
+def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False) -> list[tuple[Path, Path | None]]:
+    """Versões anteriores guardavam o ZIP dentro da pasta do tipo ("NF-e Saida - R$ .../"). Leva esses
+    arquivos para a pasta da competência, com o mesmo nome (se já existir um igual lá, fica um só).
+    Devolve [(de onde, para onde)]; "para onde" None = cópia repetida, apagada. simular=True só lista."""
+    import hashlib
+
+    movidos: list[tuple[Path, Path | None]] = []
+    if not pasta_tipo.is_dir():
+        return movidos
+    def sha(arq: Path) -> str:
+        return hashlib.sha1(arq.read_bytes()).hexdigest()
+
+    vistos = {sha(a) for a in pasta_mes.iterdir() if a.is_file() and a.suffix.lower() in (".zip", ".xml", ".gz")}
+    planejados: set[Path] = set()
+    for a in sorted(pasta_tipo.iterdir()):
+        if not a.is_file() or a.suffix.lower() not in (".zip", ".xml", ".gz"):
+            continue
+        assinatura = sha(a)
+        if assinatura in vistos:  # já existe igual na pasta da competência: fica um só
+            alvo = None
+        else:
+            vistos.add(assinatura)
+            alvo, n = pasta_mes / a.name, 1
+            while alvo.exists() or alvo in planejados:
+                n += 1
+                alvo = pasta_mes / f"{a.stem} ({n}){a.suffix}"
+        movidos.append((a, alvo))
+        if alvo is not None:
+            planejados.add(alvo)
+        if simular:
+            continue
+        if alvo is None:
+            a.unlink()
+        else:
+            a.rename(alvo)
+    return movidos
+
+
 def salvar_originais(brutos: list[tuple[str, bytes]], destino: str | Path, nome: str, ie: str, tipo: str,
                      competencia: str, codigo: str = "") -> dict:
-    """Guarda os arquivos baixados como vieram (ZIP continua ZIP) em
-    Arquivos baixados/<ID>-<Nome>/<MMAAAA>/<tipo - R$ total>/ e devolve
-    {novos, repetidos, notas, valor, pasta}. Rodar de novo não duplica (compara o conteúdo)."""
+    """Guarda os arquivos baixados como vieram (ZIP continua ZIP) na pasta da competência,
+    Arquivos baixados/<ID>-<Nome>/<MMAAAA>/<tipo> <AAAA-MM>.zip, e mantém ao lado a pasta
+    <tipo - R$ total>/ com o total no nome e os PDFs das notas. Devolve
+    {novos, repetidos, notas, valor, pasta, pasta_zip, pdfs}. Rodar de novo não duplica (compara o conteúdo)."""
     import hashlib
 
     nome_tipo = TIPOS.get(tipo, tipo)
     pasta_mes = pasta_empresa(destino, nome, ie, codigo) / pasta_competencia(competencia)
     pasta = _pasta_do_tipo(pasta_mes, nome_tipo)
-    existentes = {hashlib.sha1(a.read_bytes()).hexdigest() for a in pasta.iterdir() if a.is_file()} if pasta.is_dir() else set()
+    _mover_antigos(pasta, pasta_mes)
+    existentes = {hashlib.sha1(a.read_bytes()).hexdigest() for a in _originais_do_tipo(pasta_mes, nome_tipo, competencia)}
     novos = repetidos = 0
     for nome_arq, dados in brutos:
         assinatura = hashlib.sha1(dados).hexdigest()
@@ -494,24 +544,29 @@ def salvar_originais(brutos: list[tuple[str, bytes]], destino: str | Path, nome:
             continue
         existentes.add(assinatura)
         ext = ".zip" if dados[:4] == b"PK\x03\x04" else ".gz" if dados[:2] == b"\x1f\x8b" else ".xml"
-        pasta.mkdir(parents=True, exist_ok=True)
+        pasta_mes.mkdir(parents=True, exist_ok=True)
         base = f"{nome_tipo} {competencia}"
-        arquivo, n = pasta / f"{base}{ext}", 1
+        arquivo, n = pasta_mes / f"{base}{ext}", 1
         while arquivo.exists():
             n += 1
-            arquivo = pasta / f"{base} ({n}){ext}"
+            arquivo = pasta_mes / f"{base} ({n}){ext}"
         arquivo.write_bytes(dados)
         novos += 1
-    if not pasta.is_dir():
-        return {"novos": 0, "repetidos": repetidos, "notas": 0, "valor": 0.0, "pasta": ""}
-    # valor de tudo o que está na pasta (inclusive de rodadas anteriores) e nome da pasta com o total
-    todos = [x for a in sorted(pasta.iterdir()) if a.is_file() for x in extrair(a.read_bytes(), a.name)]
+    originais = _originais_do_tipo(pasta_mes, nome_tipo, competencia)
+    if not originais:
+        return {"novos": 0, "repetidos": repetidos, "notas": 0, "valor": 0.0, "pasta": "", "pasta_zip": "", "pdfs": 0}
+    # valor de tudo o que já foi baixado (inclusive em rodadas anteriores) e nome da pasta do tipo com o total
+    todos = [x for a in originais for x in extrair(a.read_bytes(), a.name)]
     notas, valor = valor_total(todos)
     novo_nome = f"{nome_tipo} - {reais(valor)}" if notas else nome_tipo
-    if pasta.name != novo_nome and not (pasta_mes / novo_nome).exists():
+    if pasta.is_dir() and pasta.name != novo_nome and not (pasta_mes / novo_nome).exists():
         pasta = pasta.rename(pasta_mes / novo_nome)
+    elif not pasta.is_dir():
+        pasta = pasta_mes / novo_nome
+        pasta.mkdir(parents=True, exist_ok=True)
     pdfs = gerar_pdfs(todos, pasta / PASTA_PDF) if GERAR_PDF else 0
-    return {"novos": novos, "repetidos": repetidos, "notas": notas, "valor": valor, "pasta": str(pasta), "pdfs": pdfs}
+    return {"novos": novos, "repetidos": repetidos, "notas": notas, "valor": valor, "pasta": str(pasta),
+            "pasta_zip": str(pasta_mes), "pdfs": pdfs}
 
 
 def gerar_pdfs(xmls: list[tuple[str, bytes]], pasta: Path) -> int:
