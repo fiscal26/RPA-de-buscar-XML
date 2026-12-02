@@ -1165,7 +1165,6 @@ class Robo:
         with self._trava:
             paralelas = list(self.em_paralelo.values())
             monitores = list(self.monitores_em_curso.values())
-            nfces = list(self.nfce_em_curso.values())
         for t in list(self.tarefas_atuais) + list(self.aguardando.values()):  # retomada do ATF será integrada na etapa própria
             try:
                 self.portal.atualizar_tarefa(t["id"], {"status": "pendente", "iniciado_em": None, "robo": None})
@@ -1178,6 +1177,8 @@ class Robo:
                 self.portal.devolver_monitor(m["id"])
             except Exception:
                 pass
+        with self._trava:  # Monitor NFC-e: a consulta interrompida sai de novo na próxima volta do robô
+            nfces = list(self.nfce_em_curso.values())
         for m in nfces:
             try:
                 self.portal.devolver_nfce(m["id"])
