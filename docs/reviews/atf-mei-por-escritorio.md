@@ -136,3 +136,75 @@ e consultas manuais exigem coordenação operacional.
 
 Procedimento e comandos oficiais: `robo/ATF.md`. Monitor Fiscal e retirada dos
 contratos antigos não integram esta entrega.
+
+## Rodada de correções após a revisão de `05861e7` (03/12/2026)
+
+Parecer de JaozinDoTI em `05861e7`: correções necessárias em dois pontos. Esta rodada
+resolve as causas sem refazer o que já estava aprovado.
+
+### P1 — ZIP legado ilegível na recomposição dos totais
+
+- **Observado:** com um ZIP antigo truncado e um ZIP novo válido na mesma competência,
+  `salvar_originais` levantava `BadZipFile` (ou `Bad CRC-32`) e não devolvia os totais.
+- **Causa:** a recomposição lia todos os originais numa só expressão com `extrair`,
+  sem tratar o arquivo que não abre.
+- **Correção (`robo/arquivos.py`, `salvar_originais`):** cada original é lido à parte com
+  `inspecionar_anexo`. O que não rende nenhum XML e acusa defeito vai para `ilegiveis`, fica
+  intacto na pasta e não entra no total; os demais continuam somando. Um ZIP danificado
+  fica inteiro fora do total: notas soltas de um arquivo com defeito não viram total parcial
+  apresentado como confiável.
+- **Correção (`robo/robo_xml.py`, `_resultado`):** com `ilegiveis`, o serviço termina em
+  `erro` com o aviso "arquivo(s) da competência ilegível(is) … Confira", o detalhe guarda
+  `ilegiveis` e a rodada exige conferência. A competência não aparece como conciliada.
+- **Regressão:** `test_zip_legado_truncado_nao_impede_os_totais_dos_validos`,
+  `test_zip_com_item_corrompido_fica_inteiro_para_conferencia` (em `test_arquivos.py`) e
+  `test_zip_legado_ilegivel_na_competencia_nao_fica_como_conciliado` (ponta a ponta no
+  Executor, em `test_atf_contexto.py`). Conferem também que reprocessar não perde nem
+  duplica arquivos.
+
+### P2 — Migração do Drive sem recuperação de falhas
+
+- **Observado:** em `mover_zips_antigos.py --mover --drive`, uma falha do `rclone` depois
+  do movimento local terminava com código 0; a execução seguinte não achava mais o
+  caminho antigo e a pendência se perdia.
+- **Correção:**
+  - `_mover_antigos` ganhou o gancho `antes_de_mexer(de, para, igual_a)`, chamado antes
+    de cada mudança no disco (para cópia repetida, `igual_a` é o arquivo que fica).
+  - O script anota cada mudança em `.mover_zips_pendentes_drive.json`, **ao lado** da raiz
+    (o envio automático copia a raiz inteira para o Drive do escritório), antes de mexer
+    no arquivo local. A anotação guarda origem, destino e MD5.
+  - `aplicar` é idempotente: confere o destino no Drive (`rclone lsjson --hash`); sem
+    destino, faz `moveto` da origem conferida ou, sem origem (fora da janela de 35 dias
+    do envio automático), `copyto` do arquivo local; confere o MD5 do destino; só então
+    apaga a origem, e só se ela for igual. Destino divergente ou arquivo local alterado
+    deixam a pendência e não apagam nada.
+  - Com pendência, o script sai com código 1 e a linha `ATENÇÃO`; a próxima execução com
+    `--mover --drive` retoma. Sem `--drive`, ela lista as pendências e também sai com 1.
+- **Regressão (rclone simulado sobre pasta local, em `test_arquivos.py`):** falha no
+  `moveto` com retomada e terceira execução sem chamadas; falha na consulta e na remoção;
+  arquivo fora da janela enviado da VPS; duplicata não apagada com destino divergente;
+  aviso de pendência sem `--drive`.
+- **Compatibilidade com o #68 (já na main):** nomes e pasta de destino iguais aos do #68;
+  a busca de competências em qualquer nível cobre o layout antigo e o v2. Pendências de
+  execuções do #68 feitas antes desta versão não ficaram registradas: se houve falha do
+  Drive naquela época, a conferência é manual.
+- Passo a passo atualizado em `servidor/LEIAME.md`.
+
+### Simulador do ATF com navegador
+
+`test_faturas_extrato_omissao_certidao` ainda procurava o ZIP dentro da pasta do tipo.
+Desde o #68 ele fica solto na competência; o teste foi ajustado (só o teste). Ele passava
+despercebido porque os cenários com navegador eram pulados sem Chromium.
+
+### Validação desta rodada (Linux, Chromium 1243, dados fictícios)
+
+```bash
+cd robo
+python -m pytest -q                       # 246 passed, 20 skipped, 2 errors (test_gravador, já existiam)
+CHROME_TESTE=/opt/pw-browsers/chromium python -m pytest -q tests/test_atf_simulado.py   # 19 cenários
+```
+
+- Os 8 testes novos falham no código de `05861e7` e passam no corrigido.
+- Simulador: 18 de 19 na primeira rodada; o 19º passou após o ajuste do teste acima.
+- Ficam pendentes: caminhos longos e aquisição de ZIP no Windows nativo; fluxo RPA →
+  Drive da LotiVisse → cliente → importação no sistema contábil em ambiente de teste.
