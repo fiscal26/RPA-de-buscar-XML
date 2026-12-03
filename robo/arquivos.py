@@ -2,6 +2,8 @@
 
 O chamador fornece a pasta validada e mantém a trava da identidade durante a escrita.
 ZIPs mistos são separados pelo conteúdo; totais e PDFs usam apenas notas do alvo.
+O ZIP do ATF fica solto na pasta da competência (<MMAAAA>/NF-e Saida 2026-11.zip); ao lado,
+a pasta <tipo> - R$ <total>/ guarda os PDFs das notas.
 A resolução anterior de pasta/competência continua somente para o Monitor Fiscal,
 que será integrado em sua própria etapa.
 """
@@ -372,13 +374,62 @@ def _pasta_do_tipo(pasta_mes: Path, nome_tipo: str) -> Path:
     return pasta_mes / nome_tipo
 
 
+_EXT_ORIGINAIS = (".zip", ".xml", ".gz")
+
+
+def _originais_do_tipo(pasta_mes: Path, nome_tipo: str, competencia: str) -> list[Path]:
+    """Os arquivos baixados do ATF (ZIP/XML/GZ) deste tipo, guardados soltos na pasta da competência:
+    "NF-e Saida 2026-11.zip", "NF-e Saida 2026-11 (2).zip"..."""
+    padrao = re.compile(re.escape(f"{nome_tipo} {competencia}") + r"( \(\d+\))?\.(zip|xml|gz)", re.IGNORECASE)
+    return [a for a in _arquivos_salvos(pasta_mes) if padrao.fullmatch(a.name)]
+
+
+def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False) -> list[tuple[Path, Path | None]]:
+    """Versões anteriores guardavam o ZIP dentro da pasta do tipo ("NF-e Saida - R$ .../"). Leva esses
+    arquivos para a pasta da competência, com o mesmo nome (se já existir um igual lá, fica um só).
+    Devolve [(de onde, para onde)]; "para onde" None = cópia repetida, apagada. simular=True só lista."""
+    movidos: list[tuple[Path, Path | None]] = []
+    if not pasta_tipo.is_dir() or pasta_tipo.is_symlink():
+        return movidos
+
+    def sha(arq: Path) -> str:
+        return hashlib.sha1(arq.read_bytes()).hexdigest()
+
+    vistos = {sha(a) for a in _arquivos_salvos(pasta_mes) if a.suffix.lower() in _EXT_ORIGINAIS}
+    planejados: set[Path] = set()
+    for a in _arquivos_salvos(pasta_tipo):
+        if a.suffix.lower() not in _EXT_ORIGINAIS:
+            continue
+        assinatura = sha(a)
+        if assinatura in vistos:  # já existe igual na pasta da competência: fica um só
+            alvo = None
+        else:
+            vistos.add(assinatura)
+            alvo, n = arquivo_validado(pasta_mes, a.name), 1
+            while alvo.exists() or alvo in planejados:
+                n += 1
+                alvo = arquivo_validado(pasta_mes, f"{a.stem} ({n}){a.suffix}")
+        movidos.append((a, alvo))
+        if alvo is not None:
+            planejados.add(alvo)
+        if simular:
+            continue
+        if alvo is None:
+            a.unlink()
+        else:
+            a.rename(alvo)
+    return movidos
+
+
 def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo: Alvo, tipo: str,
                      competencia: str) -> dict:
-    """Guarda os anexos atribuídos à empresa e calcula os totais pelo conteúdo."""
+    """Guarda os anexos atribuídos à empresa como vieram (ZIP continua ZIP) soltos na pasta da competência
+    ("<MMAAAA>/NF-e Saida 2026-11.zip") e mantém ao lado a pasta "<tipo> - R$ total" com os PDFs.
+    Os totais são calculados pelo conteúdo, só com as notas do alvo."""
     nome_tipo = TIPOS.get(tipo, tipo)
     pasta_mes = pasta_da_competencia(pasta_validada, competencia)
-    pasta = criar_subpasta_validada(pasta_mes, _pasta_do_tipo(pasta_mes, nome_tipo).name)
-    existentes = {hashlib.sha1(a.read_bytes()).hexdigest() for a in _arquivos_salvos(pasta)}
+    _mover_antigos(_pasta_do_tipo(pasta_mes, nome_tipo), pasta_mes)
+    existentes = {hashlib.sha1(a.read_bytes()).hexdigest() for a in _originais_do_tipo(pasta_mes, nome_tipo, competencia)}
     novos = repetidos = 0
     for _, dados in brutos:
         assinatura = hashlib.sha1(dados).hexdigest()
@@ -388,21 +439,24 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         existentes.add(assinatura)
         ext = ".zip" if dados[:4] == b"PK\x03\x04" else ".gz" if dados[:2] == b"\x1f\x8b" else ".xml"
         base = f"{nome_tipo} {competencia}"
-        arquivo, n = pasta / f"{base}{ext}", 1
+        arquivo, n = pasta_mes / f"{base}{ext}", 1
         while arquivo.exists():
             n += 1
-            arquivo = pasta / f"{base} ({n}){ext}"
-        arquivo = arquivo_validado(pasta, arquivo.name)
+            arquivo = pasta_mes / f"{base} ({n}){ext}"
+        arquivo = arquivo_validado(pasta_mes, arquivo.name)
         publicar_arquivo(arquivo, lambda temporario: temporario.write_bytes(dados))
         novos += 1
-    todos = [x for a in _arquivos_salvos(pasta) for x in extrair(a.read_bytes(), a.name)]
+    originais = _originais_do_tipo(pasta_mes, nome_tipo, competencia)
+    todos = [x for a in originais for x in extrair(a.read_bytes(), a.name)]
     todos = distribuir(todos, [alvo])[0].get((alvo.ie, tipo), [])
     notas, valor = valor_total(todos)
     novo_nome = f"{nome_tipo} - {reais(valor)}" if notas else nome_tipo
+    pasta = criar_subpasta_validada(pasta_mes, _pasta_do_tipo(pasta_mes, nome_tipo).name)
     if pasta.name != novo_nome:
         pasta = renomear_subpasta_validada(pasta, novo_nome)
     pdfs = gerar_pdfs(todos, pasta / PASTA_PDF) if GERAR_PDF else 0
-    return {"novos": novos, "repetidos": repetidos, "notas": notas, "valor": valor, "pasta": str(pasta), "pdfs": pdfs}
+    return {"novos": novos, "repetidos": repetidos, "notas": notas, "valor": valor, "pasta": str(pasta),
+            "pasta_zip": str(pasta_mes), "pdfs": pdfs}
 
 
 def gerar_pdfs(xmls: list[tuple[str, bytes]], pasta: Path) -> int:

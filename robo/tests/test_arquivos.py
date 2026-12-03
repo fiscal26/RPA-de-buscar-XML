@@ -59,7 +59,7 @@ def test_saida_organizada_e_separa_outra_empresa(pasta_validada):
     assert fora == [xmls[2]] and conferir == [xmls[3]]
     r = arquivos.salvar_originais(por[(IE_EMPRESA, "nfe_saida")], pasta_validada, alvo, "nfe_saida", "2026-09")
     assert r["novos"] == 2 and r["notas"] == 2
-    assert len(list(Path(r["pasta"]).glob("*.xml"))) == 2
+    assert len(list(Path(r["pasta_zip"]).glob("*.xml"))) == 2
     r2 = arquivos.salvar_originais(por[(IE_EMPRESA, "nfe_saida")], pasta_validada, alvo, "nfe_saida", "2026-09")
     assert r2["novos"] == 0 and r2["repetidos"] == 2
 
@@ -69,7 +69,7 @@ def test_entrada_confere_destinatario_pela_ie_sem_cnpj(pasta_validada):
     r = arquivos.salvar_originais([("x.xml", nfe(OUTRA, EMPRESA, 9, ie_dest=IE_EMPRESA))],
                                   pasta_validada, alvo, "nfe_entrada", "2026-09")
     assert r["novos"] == 1 and r["notas"] == 1
-    assert list(Path(r["pasta"]).glob("*.xml"))
+    assert list(Path(r["pasta_zip"]).glob("*.xml"))
 
 
 def test_nfce(pasta_validada):
@@ -77,7 +77,7 @@ def test_nfce(pasta_validada):
     r = arquivos.salvar_originais([("c.xml", nfe(EMPRESA, "", 4, modelo="65", ie_emit=IE_EMPRESA))],
                                   pasta_validada, alvo, "nfce", "2026-09")
     assert r["novos"] == 1 and r["notas"] == 1
-    assert list(Path(r["pasta"]).glob("*.xml"))
+    assert list(Path(r["pasta_zip"]).glob("*.xml"))
 
 
 def test_evento_posterior_preservado_e_descontado_do_total(pasta_validada):
@@ -87,7 +87,7 @@ def test_evento_posterior_preservado_e_descontado_do_total(pasta_validada):
     cancelamento = evento(EMPRESA, chave(EMPRESA, numero=1))
     r = arquivos.salvar_originais([("evento.xml", cancelamento)], pasta_validada, alvo, "nfe_saida", "2026-09")
     assert r["novos"] == 1 and r["notas"] == 0 and r["valor"] == 0
-    assert {p.read_bytes() for p in Path(r["pasta"]).glob("*.xml")} == {nota, cancelamento}
+    assert {p.read_bytes() for p in Path(r["pasta_zip"]).glob("*.xml")} == {nota, cancelamento}
 
 
 def test_distribuir_pelo_conteudo():
@@ -118,6 +118,9 @@ def test_arquivo_que_nao_e_xml_nao_se_perde(tmp_path):
     assert arquivos.tipo_de_arquivo(b"%PDF-1.4") == "PDF"
 
 
+ALVO_SAIDA = arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_saida"])
+
+
 def test_gzip(tmp_path):
     import gzip
     assert [n for n, _ in arquivos.extrair(gzip.compress(nfe(EMPRESA, OUTRA, 1)), "nota.xml.gz")] == ["nota.xml"]
@@ -131,14 +134,45 @@ def test_zip_guardado_como_veio_e_total_no_nome_da_pasta(pasta_validada):
     r = arquivos.salvar_originais([("Dados 2026.zip", zip1)], pasta_validada, arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_saida"]), "nfe_saida", "2026-09")
     pasta = pasta_validada / "092026" / "NF-e Saida - R$ 1.234,56"
     assert r["pasta"] == str(pasta) and (r["notas"], r["valor"]) == (2, 1234.56)  # a nota 3 foi cancelada
-    (arquivo,) = list(pasta.iterdir())
-    assert arquivo.name == "NF-e Saida 2026-09.zip" and arquivo.read_bytes() == zip1  # o ZIP intacto
+    arquivo = pasta.parent / "NF-e Saida 2026-09.zip"  # o ZIP fica solto na pasta da competência
+    assert r["pasta_zip"] == str(pasta.parent) and arquivo.read_bytes() == zip1  # o ZIP intacto
+    assert not [a for a in pasta.iterdir() if a.is_file()]  # dentro da pasta do tipo, só os PDFs
 
     # rodar de novo não duplica; um ZIP novo soma no total e a pasta é renomeada
     assert arquivos.salvar_originais([("x.zip", zip1)], pasta_validada, arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_saida"]), "nfe_saida", "2026-09")["repetidos"] == 1
     zip2 = _zip({"d.xml": nfe(EMPRESA, OUTRA, 4, ie_emit=IE_EMPRESA, valor=10)})
     r = arquivos.salvar_originais([("y.zip", zip2)], pasta_validada, arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_saida"]), "nfe_saida", "2026-09")
-    assert r["pasta"].endswith("NF-e Saida - R$ 1.244,56") and len(list(Path(r["pasta"]).iterdir())) == 2
+    assert r["pasta"].endswith("NF-e Saida - R$ 1.244,56")
+    assert sorted(a.name for a in pasta.parent.iterdir() if a.is_file()) == ["NF-e Saida 2026-09 (2).zip", "NF-e Saida 2026-09.zip"]
+
+
+def test_zip_antigo_dentro_da_pasta_do_tipo_vai_para_a_competencia(pasta_validada):
+    zip1 = _zip({"a.xml": nfe(EMPRESA, OUTRA, 1, ie_emit=IE_EMPRESA, valor=10)})
+    mes = pasta_validada / "112026"
+    antiga = mes / "NF-e Saida - R$ 10,00"
+    antiga.mkdir(parents=True)
+    (antiga / "NF-e Saida 2026-11.zip").write_bytes(zip1)
+    (antiga / "NF-e Saida 2026-11 (2).zip").write_bytes(zip1)  # cópia repetida
+    r = arquivos.salvar_originais([("x.zip", zip1)], pasta_validada, ALVO_SAIDA, "nfe_saida", "2026-11")
+    assert r["repetidos"] == 1 and r["novos"] == 0 and (r["notas"], r["valor"]) == (1, 10.0)
+    assert len([a for a in mes.iterdir() if a.is_file()]) == 1  # a cópia repetida não fica
+    assert not [a for a in antiga.iterdir() if a.is_file()]
+
+
+def test_script_de_migracao_simula_e_depois_move(tmp_path, capsys):
+    import mover_zips_antigos as m
+    zip1 = _zip({"a.xml": nfe(EMPRESA, OUTRA, 1, ie_emit=IE_EMPRESA, valor=10)})
+    mes = tmp_path / "Escritorio" / "Arquivos baixados" / "015-Padaria Central" / "112026"
+    saida = mes / "NF-e Saida - R$ 48.213,90"
+    (saida / "PDF").mkdir(parents=True)
+    (saida / "NF-e Saida 2026-11.zip").write_bytes(zip1)
+    (mes / "Faturas").mkdir()
+    (mes / "Faturas" / "Faturas 2026-11.zip").write_bytes(b"PK\x03\x04")  # documentos não mudam
+    assert m.main([str(tmp_path)]) == 0
+    assert (saida / "NF-e Saida 2026-11.zip").exists() and "1 arquivo(s) a mover" in capsys.readouterr().out
+    assert m.main([str(tmp_path), "--mover"]) == 0
+    assert (mes / "NF-e Saida 2026-11.zip").read_bytes() == zip1 and not (saida / "NF-e Saida 2026-11.zip").exists()
+    assert (mes / "Faturas" / "Faturas 2026-11.zip").exists() and (saida / "PDF").is_dir()
 
 
 def test_distribuir_arquivos_inteiros():

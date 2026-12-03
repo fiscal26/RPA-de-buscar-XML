@@ -694,14 +694,14 @@ def test_rodada_um_login_xml_pelas_mensagens(ambiente):
     assert r3.status == "erro" and "não encontrou a IE" in r3.mensagem, r3
     base = pasta / "xml"
     # o ZIP do ATF guardado como veio, na pasta com o total (2 notas de R$ 100,00); a antiga (nº 99) não entrou
-    zips_saida = list(_empresa(cfg, IE_EMPRESA).glob("092026/NF-e Saida - R$ 200,00/*.zip"))
+    zips_saida = list(_empresa(cfg, IE_EMPRESA).glob("092026/NF-e Saida *.zip"))
     assert any(len(zipfile.ZipFile(arquivo).namelist()) == 2 for arquivo in zips_saida)
     import arquivos
     notas_saida = [xml for arquivo in zips_saida for _, xml in arquivos.extrair(arquivo.read_bytes(), arquivo.name)]
     assert {arquivos.ler_xml(xml).chave for xml in notas_saida} == {chave(EMPRESA, numero=n) for n in (1, 2)}
     assert not list(_empresa(cfg, IE_EMPRESA).glob("082026"))  # resposta de outra competência não entrou
-    assert len(list(_empresa(cfg, IE_OUTRA).glob("092026/NF-e Entrada - R$ 100,00/*.zip"))) == 1
-    assert len(list(_empresa(cfg, IE_OUTRA).glob("092026/NFC-e - R$ 100,00/*.zip"))) == 1
+    assert len(list(_empresa(cfg, IE_OUTRA).glob("092026/NF-e Entrada *.zip"))) == 1
+    assert len(list(_empresa(cfg, IE_OUTRA).glob("092026/NFC-e *.zip"))) == 1
     assert len(list((Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS / "_sem_empresa").rglob("*.zip"))) == 2  # a consulta manual e a de agosto
     assert ESTADO["lista_cedo"] == 0  # respeitou o intervalo da caixa de mensagens
     # só abre o necessário: com anexo, só a filha do clipe; sem anexo, para no "Nenhum registro satisfaz"
@@ -742,7 +742,7 @@ def test_caixa_lenta_tenta_de_novo(ambiente):
         executor.fechar()
     assert ESTADO["caixa_fora"] == 0
     assert r.status == "concluido", r
-    assert list(_empresa(cfg, IE_EMPRESA).glob("092026/NF-e Saida - R$ */*.zip"))
+    assert list(_empresa(cfg, IE_EMPRESA).glob("092026/NF-e Saida *.zip"))
 
 
 def test_caixa_nao_abre_e_o_robo_para(ambiente):
@@ -850,7 +850,7 @@ def test_mensagem_atrasada_fica_para_o_final(ambiente):
     assert tudo, repescados
     ((_, (r,)),) = repescados
     assert r.status == "concluido" and not r.pendente and r.detalhes["nfe_saida"]["notas"] == 2, r
-    assert list(_empresa(cfg, IE_EMPRESA).glob("092026/NF-e Saida - R$ 200,00/*.zip"))
+    assert list(_empresa(cfg, IE_EMPRESA).glob("092026/NF-e Saida *.zip"))
 
 
 def test_mensagem_que_nunca_chega_para_de_vez(ambiente):
@@ -894,9 +894,9 @@ def test_cte_e_conferencia_de_cartao(ambiente):
     assert r1.detalhes["cte_dest"]["notas"] == 1 and r1.detalhes["cte_rem"]["notas"] == 1, r1
     assert r1.detalhes["cartao"]["arquivos"] == 1, r1
     base = _empresa(cfg, IE_EMPRESA)
-    (zip_cte,) = list(base.glob("092026/CT-e Destinatario - R$ 150,00/*.zip"))
+    (zip_cte,) = list(base.glob("092026/CT-e Destinatario *.zip"))
     assert zip_cte.read_bytes()[:2] == b"PK"
-    assert list(base.glob("092026/CT-e Remetente - R$ 70,00/*.zip"))
+    assert list(base.glob("092026/CT-e Remetente *.zip"))
     (pdf,) = list(base.glob("092026/Conferência Cartão de Crédito/*.pdf"))
     assert pdf.read_bytes()[:5] == b"%PDF-" and pdf.name == "Conferência Cartão de Crédito 2026-09.pdf"
     assert ESTADO["cartao"][-1]["refIni"] == "09/2026" and ESTADO["cartao"][-1]["ie"] == IE_EMPRESA
