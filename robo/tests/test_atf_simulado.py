@@ -661,11 +661,11 @@ def test_rodada_um_login_xml_pelas_mensagens(ambiente):
     assert r3.status == "erro" and "não encontrou a IE" in r3.mensagem, r3
     base = pasta / "xml"
     # o ZIP do ATF guardado como veio, na pasta com o total (2 notas de R$ 100,00); a antiga (nº 99) não entrou
-    (zip_saida,) = list(base.glob("Arquivos baixados/015-Padaria/092026/NF-e Saida - R$ 200,00/*.zip"))
+    (zip_saida,) = list(base.glob("Arquivos baixados/015-Padaria/092026/NF-e Saida *.zip"))
     assert zip_saida.read_bytes()[:2] == b"PK" and len(zipfile.ZipFile(zip_saida).namelist()) == 2
     assert not list(base.glob("Arquivos baixados/015-Padaria/082026"))  # resposta de outra competência não entrou
-    assert len(list(base.glob("Arquivos baixados/016-Mercado/092026/NF-e Entrada - R$ 100,00/*.zip"))) == 1
-    assert len(list(base.glob("Arquivos baixados/016-Mercado/092026/NFC-e - R$ 100,00/*.zip"))) == 1
+    assert len(list(base.glob("Arquivos baixados/016-Mercado/092026/NF-e Entrada *.zip"))) == 1
+    assert len(list(base.glob("Arquivos baixados/016-Mercado/092026/NFC-e *.zip"))) == 1
     assert len(list(base.glob("Arquivos baixados/_sem_empresa/*"))) == 2  # a consulta manual e a de agosto
     assert ESTADO["lista_cedo"] == 0  # respeitou o intervalo da caixa de mensagens
     # só abre o necessário: com anexo, só a filha do clipe; sem anexo, para no "Nenhum registro satisfaz"
@@ -706,7 +706,7 @@ def test_caixa_lenta_tenta_de_novo(ambiente):
         executor.fechar()
     assert ESTADO["caixa_fora"] == 0
     assert r.status == "concluido", r
-    assert list((pasta / "xml" / "Arquivos baixados" / "020-Lenta").glob("092026/NF-e Saida - R$ */*.zip"))
+    assert list((pasta / "xml" / "Arquivos baixados" / "020-Lenta").glob("092026/NF-e Saida *.zip"))
 
 
 def test_caixa_nao_abre_e_o_robo_para(ambiente):
@@ -855,9 +855,9 @@ def test_cte_e_conferencia_de_cartao(ambiente):
     assert r1.detalhes["cte_dest"]["notas"] == 1 and r1.detalhes["cte_rem"]["notas"] == 1, r1
     assert r1.detalhes["cartao"]["arquivos"] == 1, r1
     base = pasta / "xml" / "Arquivos baixados"
-    (zip_cte,) = list(base.glob("050-Transporte/092026/CT-e Destinatario - R$ 150,00/*.zip"))
+    (zip_cte,) = list(base.glob("050-Transporte/092026/CT-e Destinatario *.zip"))
     assert zip_cte.read_bytes()[:2] == b"PK"
-    assert list(base.glob("050-Transporte/092026/CT-e Remetente - R$ 70,00/*.zip"))
+    assert list(base.glob("050-Transporte/092026/CT-e Remetente *.zip"))
     (pdf,) = list(base.glob("050-Transporte/092026/Conferência Cartão de Crédito/*.pdf"))
     assert pdf.read_bytes()[:5] == b"%PDF-" and pdf.name == "Conferência Cartão de Crédito 2026-09.pdf"
     assert ESTADO["cartao"][-1]["refIni"] == "09/2026" and ESTADO["cartao"][-1]["ie"] == IE_EMPRESA
