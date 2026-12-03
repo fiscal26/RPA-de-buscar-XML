@@ -1005,3 +1005,32 @@ def test_interrupcao_na_rodada_nao_remove_reserva_substituta(cfg, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         robo.processar([linha("A", ORG_A, tipos=["nfe_saida"])])
     assert substituta[0].read_text(encoding="ascii") == f"execucao={ORG_B}\n"
+
+
+def test_zip_legado_ilegivel_na_competencia_nao_fica_como_conciliado(cfg, monkeypatch):
+    """Revisão do PR 63 (P1): reprocessar com um ZIP antigo truncado conta os válidos, preserva o ilegível
+    e não dá a competência como concluída."""
+    nota = nfe(DONO, CLIENTE, ie_emit=IE_EMPRESA, valor=100)
+    atf = AtfFalso(cfg, [Recolha(respostas={(IE_EMPRESA, "nfe_saida"): [("nota.zip", zip_notas(nota))]})
+                         for _ in range(2)])
+    monkeypatch.setattr(robo_xml.cripto, "carregar_privada", lambda _: object())
+    monkeypatch.setattr(robo_xml.cripto, "decifrar", lambda *_: "falsa")
+    robo = robo_xml.Robo(cfg)
+    monkeypatch.setattr(robo.executor, "_garantir_chrome", lambda _: setattr(robo.executor, "atf", atf))
+    atualizacoes = {}
+    monkeypatch.setattr(robo.portal, "atualizar_tarefa_reservada",
+                        lambda tarefa, dados: registrar_atualizacao(atualizacoes, tarefa, dados))
+    t = linha("A", ORG_A, tipos=["nfe_saida"])
+    robo.processar([t])
+    assert atualizacoes["A"]["status"] == "concluido"
+    mes = next((Path(cfg["pastas"]["destino"]) / atualizacoes["A"]["pasta"]).rglob("092026"))
+    truncado = zip_notas(nfe(DONO, CLIENTE, 2, ie_emit=IE_EMPRESA, valor=900))[:70]
+    (mes / "NF-e Saida 2026-09 (2).zip").write_bytes(truncado)  # legado danificado
+    antes = sorted((a.name, a.read_bytes()) for a in mes.iterdir() if a.is_file())
+
+    robo.processar([t])
+    final = atualizacoes["A"]
+    assert final["status"] == "erro" and "ilegível" in final["mensagem"]
+    d = final["detalhes"]["nfe_saida"]
+    assert (d["situacao"], d["valor"], d["ilegiveis"]) == ("erro", 100, ["NF-e Saida 2026-09 (2).zip"])
+    assert sorted((a.name, a.read_bytes()) for a in mes.iterdir() if a.is_file()) == antes  # nada perdido nem duplicado

@@ -685,6 +685,13 @@ class Executor:
                 detalhes[tipo].update(situacao="erro", mensagem=aviso)
                 if ausencia_inconsistente:
                     falhas.append(f"{nome}: {aviso}")
+            if r and r.get("ilegiveis"):  # os válidos contam; o original ilegível fica para conferência
+                aviso = (f"{len(r['ilegiveis'])} arquivo(s) da competência ilegível(is) ({', '.join(r['ilegiveis'])}), "
+                         "preservado(s) na pasta. O total considera só os arquivos legíveis. Confira.")
+                detalhes[tipo].update(situacao="erro", mensagem=f"{r['notas']} nota(s), {arquivos.reais(r['valor'])}; {aviso}",
+                                      ilegiveis=list(r["ilegiveis"]))
+                falhas.append(f"{nome}: {aviso}")
+                exige_conferencia = True
             if r:
                 total_notas += r["notas"]
                 partes.append(f"{nome}: {r['notas']} nota(s), {arquivos.reais(r['valor'])}")

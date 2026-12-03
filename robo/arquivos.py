@@ -384,10 +384,13 @@ def _originais_do_tipo(pasta_mes: Path, nome_tipo: str, competencia: str) -> lis
     return [a for a in _arquivos_salvos(pasta_mes) if padrao.fullmatch(a.name)]
 
 
-def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False) -> list[tuple[Path, Path | None]]:
+def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False,
+                   antes_de_mexer=None) -> list[tuple[Path, Path | None]]:
     """Versões anteriores guardavam o ZIP dentro da pasta do tipo ("NF-e Saida - R$ .../"). Leva esses
     arquivos para a pasta da competência, com o mesmo nome (se já existir um igual lá, fica um só).
-    Devolve [(de onde, para onde)]; "para onde" None = cópia repetida, apagada. simular=True só lista."""
+    Devolve [(de onde, para onde)]; "para onde" None = cópia repetida, apagada. simular=True só lista.
+    antes_de_mexer(de, para, igual_a) é chamado antes de cada mudança no disco (igual_a = o arquivo que fica,
+    quando a cópia é repetida); se ele falhar, nada daquele arquivo é mexido."""
     movidos: list[tuple[Path, Path | None]] = []
     if not pasta_tipo.is_dir() or pasta_tipo.is_symlink():
         return movidos
@@ -395,25 +398,28 @@ def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False) -> 
     def sha(arq: Path) -> str:
         return hashlib.sha1(arq.read_bytes()).hexdigest()
 
-    vistos = {sha(a) for a in _arquivos_salvos(pasta_mes) if a.suffix.lower() in _EXT_ORIGINAIS}
+    vistos = {sha(a): a for a in _arquivos_salvos(pasta_mes) if a.suffix.lower() in _EXT_ORIGINAIS}
     planejados: set[Path] = set()
     for a in _arquivos_salvos(pasta_tipo):
         if a.suffix.lower() not in _EXT_ORIGINAIS:
             continue
         assinatura = sha(a)
-        if assinatura in vistos:  # já existe igual na pasta da competência: fica um só
+        igual_a = vistos.get(assinatura)
+        if igual_a is not None:  # já existe igual na pasta da competência: fica um só
             alvo = None
         else:
-            vistos.add(assinatura)
             alvo, n = arquivo_validado(pasta_mes, a.name), 1
             while alvo.exists() or alvo in planejados:
                 n += 1
                 alvo = arquivo_validado(pasta_mes, f"{a.stem} ({n}){a.suffix}")
+            vistos[assinatura] = alvo
         movidos.append((a, alvo))
         if alvo is not None:
             planejados.add(alvo)
         if simular:
             continue
+        if antes_de_mexer is not None:
+            antes_de_mexer(a, alvo, igual_a)
         if alvo is None:
             a.unlink()
         else:
@@ -425,7 +431,8 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
                      competencia: str) -> dict:
     """Guarda os anexos atribuídos à empresa como vieram (ZIP continua ZIP) soltos na pasta da competência
     ("<MMAAAA>/NF-e Saida 2026-11.zip") e mantém ao lado a pasta "<tipo> - R$ total" com os PDFs.
-    Os totais são calculados pelo conteúdo, só com as notas do alvo."""
+    Os totais são calculados pelo conteúdo, só com as notas do alvo. Um original ilegível (ZIP truncado, por
+    exemplo) não é apagado nem conta no total: sai em "ilegiveis", e a competência não fica conciliada."""
     nome_tipo = TIPOS.get(tipo, tipo)
     pasta_mes = pasta_da_competencia(pasta_validada, competencia)
     _mover_antigos(_pasta_do_tipo(pasta_mes, nome_tipo), pasta_mes)
@@ -446,8 +453,13 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         arquivo = arquivo_validado(pasta_mes, arquivo.name)
         publicar_arquivo(arquivo, lambda temporario: temporario.write_bytes(dados))
         novos += 1
-    originais = _originais_do_tipo(pasta_mes, nome_tipo, competencia)
-    todos = [x for a in originais for x in extrair(a.read_bytes(), a.name)]
+    todos, ilegiveis = [], []
+    for a in _originais_do_tipo(pasta_mes, nome_tipo, competencia):
+        lidos, incompleto = inspecionar_anexo(a.read_bytes(), a.name)
+        if incompleto and not lidos:  # ZIP/GZ truncado ou danificado: fica onde está, para conferência
+            ilegiveis.append(a.name)
+            continue
+        todos.extend(lidos)
     todos = distribuir(todos, [alvo])[0].get((alvo.ie, tipo), [])
     notas, valor = valor_total(todos)
     novo_nome = f"{nome_tipo} - {reais(valor)}" if notas else nome_tipo
@@ -456,7 +468,7 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         pasta = renomear_subpasta_validada(pasta, novo_nome)
     pdfs = gerar_pdfs(todos, pasta / PASTA_PDF) if GERAR_PDF else 0
     return {"novos": novos, "repetidos": repetidos, "notas": notas, "valor": valor, "pasta": str(pasta),
-            "pasta_zip": str(pasta_mes), "pdfs": pdfs}
+            "pasta_zip": str(pasta_mes), "pdfs": pdfs, "ilegiveis": ilegiveis}
 
 
 def gerar_pdfs(xmls: list[tuple[str, bytes]], pasta: Path) -> int:
