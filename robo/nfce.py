@@ -323,9 +323,9 @@ def baixar_documentos(nota: NotaNfce, captcha, destino, contexto: ContextoArmaze
         if avisos:
             log.info("   XML de importação da nº %d: %s", nota.numero, "; ".join(avisos))
     mes = (nota.emissao or datetime.now(_FUSO).isoformat())[:7]
+    if confirmar_reserva is not None:
+        confirmar_reserva()
     with abrir_empresa(destino, contexto) as empresa:
-        if confirmar_reserva is not None:
-            confirmar_reserva()
         pasta = criar_subpasta_validada(pasta_da_competencia(empresa, mes), PASTA_EMITIDAS)
         publicar_arquivo(arquivo_validado(pasta, f"{nota.chave}_sefaz.pdf"), lambda tmp: tmp.write_bytes(pdf))
         if bobina:

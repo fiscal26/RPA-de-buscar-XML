@@ -241,9 +241,10 @@ def test_documentos_isolam_identidades_e_rejeitam_publicacao_de_reserva_vencida(
         raise nfce.ReservaNfcePerdida
 
     nota = nfce.NotaNfce(chave(2582), situacao="autorizada")
+    raiz_vencida = tmp_path / "tentativa-vencida"
     with pytest.raises(nfce.ReservaNfcePerdida):
-        nfce.baixar_documentos(nota, object(), tmp_path, destinos[0], None, confirmar_reserva=vencida)
-    assert not list(tmp_path.rglob(f"{nota.chave}_*.pdf"))
+        nfce.baixar_documentos(nota, object(), raiz_vencida, destinos[0], None, confirmar_reserva=vencida)
+    assert not raiz_vencida.exists()
     assert not nota.pdf_sefaz
 
 
