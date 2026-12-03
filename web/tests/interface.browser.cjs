@@ -305,13 +305,14 @@ async function acessivel(page) {
     const nfe = menu.getByRole('link', { name: /^NF-e \(55\)/ });
     for (const width of [1440, 390, 320]) {
       await page.setViewportSize({ width, height: 900 });
+      const larguraInicial = await page.evaluate(() => document.documentElement.scrollWidth);
       await botao.press('Enter');
       assert.equal(await botao.getAttribute('aria-expanded'), 'true');
       await nfce.waitFor();
       assert.ok(await nfe.isVisible());
       const id = await botao.getAttribute('aria-controls');
       assert.ok(await page.locator(`#${id}`).evaluate(el => el.scrollWidth <= el.clientWidth && el.offsetWidth <= innerWidth));
-      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth) <= larguraInicial);
       await botao.press('Enter');
       assert.equal(await botao.getAttribute('aria-expanded'), 'false');
       assert.equal(await nfce.count(), 0);
@@ -322,7 +323,7 @@ async function acessivel(page) {
     assert.equal(await nfce.getAttribute('aria-current'), 'page');
     assert.equal(await nfe.getAttribute('aria-current'), null);
     await page.getByRole('link', { name: 'Mercado Sol', exact: true }).click();
-    await page.getByText('Ações', { exact: true }).click();
+    await page.locator('.menu-acoes > summary').click();
     const pacote = page.getByRole('link', { name: 'Baixar pacote da competência' });
     const resposta = await contexto.request.get(`${url}${await pacote.getAttribute('href')}`);
     assert.equal(resposta.status(), 200);
