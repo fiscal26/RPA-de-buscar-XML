@@ -129,7 +129,6 @@ class CapturadorArquivos:
         self._downloads = []
         self._respostas = []
         self._vistos: set[Path] = set()
-        self._assinaturas: set[int] = set()
         self.ultimo_novo = 0.0
         self.log = log or (lambda texto: None)
         self.documentos = documentos
@@ -206,10 +205,10 @@ class CapturadorArquivos:
             return False
         if not download and not eh_xml_ou_zip(dados) and not (self.documentos and eh_pdf(dados)):
             return False
-        assinatura = hash(dados)
-        if assinatura in self._assinaturas:
-            return False  # o mesmo arquivo pode chegar como download e como resposta
-        self._assinaturas.add(assinatura)
+        # O download e a resposta podem trazer o mesmo arquivo. Depois de consumido,
+        # os mesmos bytes podem ter sido baixados de outra mensagem do ATF.
+        if any(dados == recebido for _, recebido in self.recebidos):
+            return False
         self.recebidos.append((nome, dados))
         self.log(f"Arquivo recebido: {nome} ({len(dados):,} bytes)".replace(",", "."))
         return True

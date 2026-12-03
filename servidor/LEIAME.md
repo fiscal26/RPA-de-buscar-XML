@@ -183,6 +183,13 @@ O envio automático ao Drive só copia (nunca apaga nem move); por isso, sem `--
 continuaria no Drive no lugar errado. Se o robô rodar de novo a mesma competência antes disso, ele mesmo
 move os ZIPs daquela empresa na VPS.
 
+Com `--mover --drive`, cada mudança do Drive é anotada em `/home/lotivisse/xml/.mover_zips_pendentes_drive.json` (fora da pasta que vai para o Drive)
+antes de o arquivo da VPS ser mexido, e só sai dessa lista quando o Drive confirma o destino com o mesmo
+conteúdo (MD5). A cópia antiga do Drive só é apagada depois dessa conferência. Se o Drive falhar, o script
+termina com **código 1** e a linha `ATENÇÃO: ... pendente(s)`: rode o mesmo comando de novo (quantas vezes
+precisar; o que já foi feito não se repete). Se o Drive não tiver o arquivo em lugar nenhum (competência
+fora da janela de 35 dias do envio automático), o script envia o arquivo da VPS para o lugar novo.
+
 ## Memória
 A VPS tem 4 GB e 4 GB de reserva (swap), e cada robô usa um Chrome. Confira de vez em quando com
 `lotivisse status` (linha "Memória"). Se ficar acima de 3,5 GB com frequência, vale aumentar o plano da VPS.
