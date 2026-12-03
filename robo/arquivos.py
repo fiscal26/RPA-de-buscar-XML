@@ -488,25 +488,38 @@ def _originais_do_tipo(pasta_mes: Path, nome_tipo: str, competencia: str) -> lis
 def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False) -> list[tuple[Path, Path | None]]:
     """Versões anteriores guardavam o ZIP dentro da pasta do tipo ("NF-e Saida - R$ .../"). Leva esses
     arquivos para a pasta da competência, com o mesmo nome (se já existir um igual lá, fica um só).
-    Devolve [(de onde, para onde)]; "para onde" None = cópia repetida, apagada. simular=True só lista."""
+    Devolve [(de onde, para onde)]; "para onde" None = cópia repetida, apagada. simular=True só lista.
+    O conteúdo só é lido quando há outro arquivo do mesmo tamanho (é o que deixa a migração rápida)."""
     import hashlib
 
     movidos: list[tuple[Path, Path | None]] = []
     if not pasta_tipo.is_dir():
         return movidos
-    def sha(arq: Path) -> str:
-        return hashlib.sha1(arq.read_bytes()).hexdigest()
+    candidatos = [a for a in sorted(pasta_tipo.iterdir())
+                  if a.is_file() and a.suffix.lower() in (".zip", ".xml", ".gz")]
+    if not candidatos:
+        return movidos
+    hashes: dict[Path, str] = {}
 
-    vistos = {sha(a) for a in pasta_mes.iterdir() if a.is_file() and a.suffix.lower() in (".zip", ".xml", ".gz")}
+    def sha(arq: Path) -> str:
+        if arq not in hashes:
+            hashes[arq] = hashlib.sha1(arq.read_bytes()).hexdigest()
+        return hashes[arq]
+
+    por_tamanho: dict[int, list[Path]] = {}
+    for a in pasta_mes.iterdir():
+        if a.is_file() and a.suffix.lower() in (".zip", ".xml", ".gz"):
+            por_tamanho.setdefault(a.stat().st_size, []).append(a)
+    tamanhos = [a.stat().st_size for a in candidatos]
     planejados: set[Path] = set()
-    for a in sorted(pasta_tipo.iterdir()):
-        if not a.is_file() or a.suffix.lower() not in (".zip", ".xml", ".gz"):
-            continue
-        assinatura = sha(a)
-        if assinatura in vistos:  # já existe igual na pasta da competência: fica um só
+    for a, tamanho in zip(candidatos, tamanhos):
+        mesmos = por_tamanho.setdefault(tamanho, [])
+        if any(sha(b) == sha(a) for b in mesmos):  # já existe igual na pasta da competência: fica um só
             alvo = None
         else:
-            vistos.add(assinatura)
+            if tamanhos.count(tamanho) > 1:
+                sha(a)  # lido antes de mover: outro arquivo do mesmo tamanho ainda vai ser comparado com ele
+            mesmos.append(a)
             alvo, n = pasta_mes / a.name, 1
             while alvo.exists() or alvo in planejados:
                 n += 1
