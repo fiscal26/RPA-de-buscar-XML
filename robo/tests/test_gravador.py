@@ -9,7 +9,7 @@ import zipfile
 
 import gravador
 from gravador import Gravador
-from test_atf_simulado import ESTADO, _nova_mensagem, _zip, ambiente  # noqa: F401  (mesmo ATF simulado)
+from test_atf_simulado import ESTADO, _nova_mensagem, _zip, ambiente, servidor_atf  # noqa: F401
 from util import IE_EMPRESA, nfe
 
 

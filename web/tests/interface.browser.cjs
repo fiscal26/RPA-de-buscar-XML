@@ -323,7 +323,7 @@ async function acessivel(page) {
     assert.equal(await nfce.getAttribute('aria-current'), 'page');
     assert.equal(await nfe.getAttribute('aria-current'), null);
     await page.getByRole('link', { name: 'Mercado Sol', exact: true }).click();
-    await page.locator('.menu-acoes > summary').click();
+    await page.locator('.nfce-topo .menu-acoes > summary').click();
     const pacote = page.getByRole('link', { name: 'Baixar pacote da competência' });
     const resposta = await contexto.request.get(`${url}${await pacote.getAttribute('href')}`);
     assert.equal(resposta.status(), 200);
