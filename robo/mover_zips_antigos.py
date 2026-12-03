@@ -9,7 +9,8 @@ Na VPS (primeiro só mostra o que faria, sem mexer em nada):
 Para mover de verdade, acrescente --mover. Com --drive, faz a mesma mudança no Google Drive
 (move lá dentro, sem baixar nem subir de novo), para não ficar arquivo repetido no lugar antigo.
 As mudanças no Drive vão várias ao mesmo tempo (--paralelo, padrão 8). --so-drive repete no Drive
-o que já foi movido na VPS numa rodada anterior (lê a lista salva em --lista).
+o que já foi movido na VPS numa rodada anterior (lê a lista salva em --lista). --arrumar-drive confere o
+próprio Drive e move o que ficou para trás (útil se a conexão caiu no meio).
 """
 from __future__ import annotations
 
@@ -104,6 +105,66 @@ def aplicar_no_drive(remoto: str, mudancas: list[tuple[str, str | None]], parale
     print("Drive: " + ", ".join(f"{v} {k}" for k, v in contagem.items()), flush=True)
 
 
+def eh_pasta_do_tipo(nome: str) -> bool:
+    return any(nome == n or nome.startswith(n + " - R$") for n in (arquivos.TIPOS[t] for t in TIPOS_XML))
+
+
+def planejar_drive(linhas: list[str]) -> list[tuple[str, str | None]]:
+    """A partir da listagem do Drive ("caminho<TAB>md5"), o que ainda está dentro da pasta do tipo e para onde vai.
+    Se já existe arquivo igual (mesmo md5) na pasta da competência, a cópia antiga é apagada (None)."""
+    hashes: dict[str, str] = {}
+    for linha in linhas:
+        caminho, _, md5 = linha.partition("\t")
+        if caminho:
+            hashes[caminho] = md5.strip()
+    ocupados = set(hashes)
+    plano: list[tuple[str, str | None]] = []
+    for caminho in sorted(hashes):
+        partes = caminho.split("/")
+        if len(partes) < 3 or not eh_pasta_do_tipo(partes[-2]) or not _MES.fullmatch(partes[-3]):
+            continue
+        nome = partes[-1]
+        if Path(nome).suffix.lower() not in (".zip", ".xml", ".gz"):
+            continue
+        mes = "/".join(partes[:-2])
+        iguais = [c for c in ocupados if c.rsplit("/", 1)[0] == mes and hashes.get(c) and hashes.get(c) == hashes[caminho]]
+        if iguais:
+            plano.append((caminho, None))
+            continue
+        stem, ext = Path(nome).stem, Path(nome).suffix
+        destino, n = f"{mes}/{nome}", 1
+        while destino in ocupados:
+            n += 1
+            destino = f"{mes}/{stem} ({n}){ext}"
+        ocupados.add(destino)
+        hashes[destino] = hashes[caminho]
+        plano.append((caminho, destino))
+    return plano
+
+
+def arrumar_drive(remoto: str, mover: bool, paralelo: int) -> int:
+    """Confere o próprio Drive (uma listagem só) e leva para a pasta da competência o que ficou para trás."""
+    print(f"Listando {remoto} (pode levar alguns minutos)...", flush=True)
+    cmd = ["rclone", "lsf", "-R", "--files-only", "--format", "ph", "--hash", "MD5", "--separator", "\t",
+           "--filter", "- _diagnostico/**", "--filter", "- PDF/**", "--filter", "+ *.zip", "--filter", "+ *.xml",
+           "--filter", "+ *.gz", "--filter", "- *", remoto]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("Não consegui listar o Drive: " + ((r.stderr or "").strip().splitlines() or [f"código {r.returncode}"])[-1])
+        return 1
+    plano = planejar_drive(r.stdout.splitlines())
+    mover_n = sum(1 for _, d in plano if d)
+    print(f"No Drive: {mover_n} arquivo(s) ainda dentro da pasta do tipo; {len(plano) - mover_n} cópia(s) repetida(s).",
+          flush=True)
+    for de, para in plano:
+        print(f"  {de}\n    -> {para or 'cópia repetida: ' + ('apagada' if mover else 'será apagada')}", flush=True)
+    if mover:
+        aplicar_no_drive(remoto, plano, paralelo)
+    elif plano:
+        print("SIMULAÇÃO: nada foi mexido no Drive (use --mover para valer)")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("raiz", type=Path, help="pasta dos arquivos do robô (na VPS: /home/lotivisse/xml/arquivos)")
@@ -114,13 +175,18 @@ def main(argv=None) -> int:
     ap.add_argument("--lista", type=Path, default=None,
                     help="arquivo onde guardar a lista do que foi movido na VPS (padrão: <raiz>/../zips_movidos.txt)")
     ap.add_argument("--so-drive", action="store_true", help="só repete no Drive a lista salva numa rodada anterior")
+    ap.add_argument("--arrumar-drive", action="store_true",
+                    help="confere o Drive e move o que ainda está dentro da pasta do tipo (não depende da lista)")
     a = ap.parse_args(argv)
     raiz = a.raiz.resolve()
     if not raiz.is_dir():
         print(f"Não achei a pasta {raiz}")
         return 1
-    remoto = None if a.drive is None and not a.so_drive else (a.drive or f"gdrive:{pasta_drive()}")
+    remoto = None if a.drive is None and not (a.so_drive or a.arrumar_drive) else (a.drive or f"gdrive:{pasta_drive()}")
     lista = a.lista or raiz.parent / "zips_movidos.txt"
+
+    if a.arrumar_drive:
+        return arrumar_drive(remoto, a.mover, a.paralelo)
 
     if a.so_drive:
         if not lista.is_file():
@@ -140,6 +206,7 @@ def main(argv=None) -> int:
     print("MOVENDO" if a.mover else "SIMULAÇÃO (nada é mexido; use --mover para valer)", "em", raiz, flush=True)
     total = repetidos = pastas = 0
     mudancas: list[tuple[str, str | None]] = []
+    registro = lista.open("a", encoding="utf-8") if a.mover else None  # gravada a cada arquivo: sobrevive a queda
     for tipo, mes in pastas_do_tipo(raiz):
         pastas += 1
         if pastas % 50 == 0:
@@ -148,6 +215,9 @@ def main(argv=None) -> int:
             de_rel = de.relative_to(raiz).as_posix()
             para_rel = None if para is None else para.relative_to(raiz).as_posix()
             mudancas.append((de_rel, para_rel))
+            if registro:
+                registro.write(f"{de_rel}\t{para_rel or ''}\n")
+                registro.flush()
             if para is None:
                 repetidos += 1
                 print(f"  {de_rel}\n    -> cópia repetida: " + ("apagada" if a.mover else "será apagada"), flush=True)
@@ -156,11 +226,10 @@ def main(argv=None) -> int:
                 print(f"  {de_rel}\n    -> {para_rel}", flush=True)
     verbo = "movido(s)" if a.mover else "a mover"
     print(f"\n{total} arquivo(s) {verbo}; {repetidos} cópia(s) repetida(s); {pastas} pasta(s) conferida(s).", flush=True)
-    if a.mover and mudancas:
-        with lista.open("a", encoding="utf-8") as f:
-            for de, para in mudancas:
-                f.write(f"{de}\t{para or ''}\n")
-        print(f"Lista salva em {lista}", flush=True)
+    if registro:
+        registro.close()
+        if mudancas:
+            print(f"Lista salva em {lista}", flush=True)
     if remoto is not None:
         if a.mover:
             aplicar_no_drive(remoto, mudancas, a.paralelo)

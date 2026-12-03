@@ -317,3 +317,15 @@ def test_danfe_com_rodape_da_lotivisse():
     sem = pdf_fiscal.gerar(xc.nfe("55", 1), rodape="")
     assert pdf.startswith(b"%PDF") and len(pdf) > len(sem)  # o rodapé (texto e símbolo) entra no PDF
     assert pdf_fiscal.simbolo_png().startswith(b"\x89PNG")
+
+
+def test_arrumar_drive_planeja_pela_listagem():
+    import mover_zips_antigos as m
+    base = "E/Arquivos baixados/015-P/112026"
+    plano = m.planejar_drive([f"{base}/NF-e Saida - R$ 1,00/NF-e Saida 2026-11.zip\taaa",
+                              f"{base}/NF-e Saida 2026-11.zip\tbbb",
+                              f"{base}/NF-e Entrada - R$ 2,00/NF-e Entrada 2026-11.zip\tccc",
+                              f"{base}/NF-e Entrada 2026-11.zip\tccc",
+                              f"{base}/Faturas/Faturas 2026-11.zip\tddd"])
+    assert plano == [(f"{base}/NF-e Entrada - R$ 2,00/NF-e Entrada 2026-11.zip", None),
+                     (f"{base}/NF-e Saida - R$ 1,00/NF-e Saida 2026-11.zip", f"{base}/NF-e Saida 2026-11 (2).zip")]
