@@ -50,7 +50,7 @@ export default async function Agendamentos() {
             : `Robô desligado${robos?.[0] ? `; último sinal em ${dataHoraBR(robos[0].ultimo_sinal)}` : ""}. Os agendamentos ficam na fila até ele ligar.`}
         </div>
       )}
-      <div className="cartao">
+      <div className={agendamentos.length ? "cartao cartao-solto" : "cartao"}>
         {!agendamentos.length ? (
           <p className="suave">Nenhum agendamento ainda. <Link href="/painel/agendar">Agendar agora</Link>.</p>
         ) : (

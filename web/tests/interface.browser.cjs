@@ -62,7 +62,7 @@ async function acessivel(page, seletor = 'main') {
     const pendencias = page.getByRole('region', { name: 'Pendências', exact: true });
     assert.ok(await pendencias.getByText('Mercado Sol', { exact: true }).isVisible());
     assert.equal(await pendencias.getByRole('link', { name: 'Agendar de novo para Mercado Sol' }).getAttribute('href'), '/painel/agendar');
-    const taxa = page.getByRole('region', { name: 'Indicadores de processamento' }).locator('.visao-taxa');
+    const taxa = page.getByRole('region', { name: 'Indicadores de processamento' }).locator('div', { has: page.getByText('Taxa de sucesso', { exact: true }) });
     assert.match(await taxa.innerText(), /159 de 160 finalizadas sem erro/);
     assert.match(await taxa.innerText(), /99%/);
     const tabela = page.getByRole('region', { name: 'Agendamentos recentes' });
@@ -73,6 +73,17 @@ async function acessivel(page, seletor = 'main') {
       if (width > 390) assert.ok(y < height, `A tabela começa abaixo da primeira dobra em ${width}px`);
     }
     assert.equal(await tabela.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    // Revisão do PR 64 (P3): em tela estreita, Origem e Agendado em seguem a própria célula, não a posição da coluna.
+    const celulas = await tabela.evaluate((el) => {
+      const linha = el.querySelector('tbody tr');
+      const origem = [...linha.cells].find((c) => c.dataset.label === 'Origem');
+      const agendado = [...linha.cells].find((c) => c.dataset.label === 'Agendado em');
+      return { origemRotulo: getComputedStyle(origem, '::before').content, agendadoColuna: getComputedStyle(agendado).gridColumnStart,
+        agendadoLargura: Math.round(agendado.getBoundingClientRect().width), linhaLargura: Math.round(linha.getBoundingClientRect().width) };
+    });
+    assert.equal(celulas.origemRotulo, 'none');
+    assert.equal(celulas.agendadoColuna, '1');
+    assert.ok(celulas.agendadoLargura > celulas.linhaLargura * 0.7, JSON.stringify(celulas));
     await tabela.getByRole('link', { name: /Ver execução de 10\/2026 · SEFAZ/ }).waitFor();
     await tabela.getByRole('link', { name: /Ver execução de 10\/2026 · NFS-e/ }).waitFor();
     const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
@@ -92,7 +103,7 @@ async function acessivel(page, seletor = 'main') {
     await tabela.focus();
     await page.keyboard.press('End');
     assert.ok(await tabela.evaluate(el => el === document.activeElement));
-    const passos = page.locator('.visao-configuracao');
+    const passos = page.locator('details', { has: page.getByText('Primeiros passos', { exact: true }) });
     assert.equal(await passos.getAttribute('open'), null);
     await passos.locator('summary').press('Enter');
     assert.equal(await passos.getAttribute('open'), '');
@@ -120,7 +131,7 @@ async function acessivel(page, seletor = 'main') {
           assert.equal(await menu.getByRole('link', { name: 'Equipe', exact: true }).count(), 0);
         }
         if (estado === 'Offline') {
-          await p.locator('.visao-configuracao summary').click();
+          await p.locator('details', { has: p.getByText('Primeiros passos', { exact: true }) }).locator('summary').click();
           assert.equal(await p.getByRole('link', { name: 'Ligar o robô', exact: true }).locator('../..').locator('span').first().innerText(), 'Concluído');
         }
       } finally { await sessao.close(); }

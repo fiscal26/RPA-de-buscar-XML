@@ -76,7 +76,7 @@ export default async function MonitoramentoMei({ searchParams }: { searchParams:
         })}
       </div>
 
-      <section className="cartao">
+      <section className={meis.length ? "cartao cartao-solto" : "cartao"}>
         <div className="cartao-topo">
           <h2 className="titulo-cartao">Faturamento acumulado no ano, do maior para o menor</h2>
           {filtro && (

@@ -57,7 +57,7 @@ export default async function HistoricoMonitor({ params, searchParams }: {
         </div>
       </div>
 
-      <section className="cartao">
+      <section className={notas.length ? "cartao cartao-solto" : "cartao"}>
         <div className="cartao-topo">
           <h2 className="titulo-cartao">NF-e destinadas</h2>
           <form className="filtro-mes">
