@@ -813,7 +813,9 @@ def test_faturas_extrato_omissao_certidao(ambiente):
         assert len(achados) == 1 and achados[0].read_bytes()[:5] == b"%PDF-", (s, achados)
         assert achados[0].name == f"{arquivos_nome(s)} 2026-09.pdf"
     assert b"omissos" in pdfs["omissao"][0].read_bytes()
-    assert list((_empresa(cfg, IE_EMPRESA) / "092026").glob("NF-e Saida - R$ 200,00/*.zip"))
+    competencia = _empresa(cfg, IE_EMPRESA) / "092026"  # desde o #68 o ZIP fica solto na competência
+    assert list(competencia.glob("NF-e Saida 2026-09*.zip")) and (competencia / "NF-e Saida - R$ 200,00").is_dir()
+    assert not list(competencia.glob("NF-e Saida - R$ 200,00/*.zip"))  # na pasta do tipo, só os PDFs
 
     assert r2.status == "concluido", r2
     assert r2.detalhes["faturas"]["sem_notas"] and r2.detalhes["faturas"]["arquivos"] == 0, r2
