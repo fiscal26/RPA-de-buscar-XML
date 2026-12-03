@@ -169,6 +169,27 @@ normal nas versões compatíveis.
 Para ver a tela do Chrome do robô de XML, siga a seção *Ver a tela do Chrome de um robô* do guia das certidões,
 trocando a porta 5900 por **5901**: `ssh -L 5901:localhost:5901 root@IP-DA-VPS` e o VNC em `localhost:5901`.
 
+## Levar os ZIPs antigos para a pasta da competência
+Desde esta versão, o ZIP baixado do ATF fica solto na pasta da competência
+(`015-Padaria Central/112026/NF-e Saida 2026-11.zip`), e a pasta do tipo (`NF-e Saida - R$ ...`) guarda
+só os PDFs. Para levar de uma vez os ZIPs que já estavam dentro da pasta do tipo (o nome do arquivo não muda):
+
+1. Primeiro só veja o que seria feito (nada é mexido):
+   `sudo -u lotivisse /home/lotivisse/xml/venv/bin/python /home/lotivisse/xml/app/robo/mover_zips_antigos.py /home/lotivisse/xml/arquivos --drive`
+2. Se a lista estiver certa, repita com `--mover` no fim. Com `--drive`, a mesma mudança é feita dentro do
+   Google Drive (o arquivo é movido lá, sem ficar a cópia antiga no lugar errado).
+
+O envio automático ao Drive só copia (nunca apaga nem move); por isso, sem `--drive`, a cópia antiga
+continuaria no Drive no lugar errado. Se o robô rodar de novo a mesma competência antes disso, ele mesmo
+move os ZIPs daquela empresa na VPS.
+
+Com `--mover --drive`, cada mudança do Drive é anotada em `/home/lotivisse/xml/.mover_zips_pendentes_drive.json` (fora da pasta que vai para o Drive)
+antes de o arquivo da VPS ser mexido, e só sai dessa lista quando o Drive confirma o destino com o mesmo
+conteúdo (MD5). A cópia antiga do Drive só é apagada depois dessa conferência. Se o Drive falhar, o script
+termina com **código 1** e a linha `ATENÇÃO: ... pendente(s)`: rode o mesmo comando de novo (quantas vezes
+precisar; o que já foi feito não se repete). Se o Drive não tiver o arquivo em lugar nenhum (competência
+fora da janela de 35 dias do envio automático), o script envia o arquivo da VPS para o lugar novo.
+
 ## Memória
 A VPS tem 4 GB e 4 GB de reserva (swap), e cada robô usa um Chrome. Confira de vez em quando com
 `lotivisse status` (linha "Memória"). Se ficar acima de 3,5 GB com frequência, vale aumentar o plano da VPS.
@@ -179,6 +200,12 @@ A VPS tem 4 GB e 4 GB de reserva (swap), e cada robô usa um Chrome. Confira de 
 - **O robô não aparece no portal:** `sudo lotivisse configurar xml` e confira o endereço e a chave do Supabase do portal de XML.
 - **"Senha não pôde ser lida" ou "certificado não pôde ser aberto" nas tarefas:** a chave privada não é a do
   computador do escritório (passo 4).
+- **O extrato de pagamentos abre em pop-up no computador e expira no robô:** em uma instalação existente,
+  abra `/etc/lotivisse/xml.env` com `sudoedit` e inclua `--disable-popup-blocking` em `CHROME_EXTRAS`.
+  Se estiver vazio, deixe `CHROME_EXTRAS=--disable-popup-blocking`. Se já houver opções, mantenha-as e acrescente
+  a nova opção à lista. Rode `sudo lotivisse reiniciar xml` quando a fila estiver ociosa e reprocese o extrato.
+  O instalador já inclui essa opção em instalações novas. `sudo lotivisse atualizar xml` preserva o conteúdo
+  de `/etc/lotivisse/xml.env`, por isso a mudança em uma instalação existente é feita uma vez nesse arquivo.
 - **O ATF não abre ou recusa a conexão:** alguns portais de governo barram IPs de datacenter. Abra a tela do
   Chrome (`sudo lotivisse ver-tela xml`) e tente entrar no ATF à mão. Se o ATF não abrir pela VPS, divida as filas:
   - na VPS: `sudo lotivisse configurar xml` e responda `nfse` na pergunta das filas;
