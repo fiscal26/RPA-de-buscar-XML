@@ -50,7 +50,8 @@ export default async function PainelMei({ params, searchParams }: {
   }
   const a = mei.ano;
   const nivel = NIVEIS[a.nivel];
-  const classeFaixa = a.conferirFontes ? "alerta" : nivel.classe === "st-erro" ? "erro" : nivel.classe === "st-alerta" ? "alerta" : "ok";
+  // sem consulta ainda é informação neutra, não sucesso
+  const classeFaixa = a.conferirFontes ? "alerta" : nivel.classe === "st-erro" ? "erro" : nivel.classe === "st-alerta" ? "alerta" : a.nivel === "sem_dados" ? "neutra" : "ok";
   const consultado = mei.meses.map((m) => m.consultado_em).filter(Boolean).sort().at(-1);
   const docs = new Map<string, { entradas: number; saidas: number; qtdE: number; qtdS: number }>();
   for (const m of mei.meses) for (const i of m.itens ?? []) {
@@ -125,8 +126,8 @@ export default async function PainelMei({ params, searchParams }: {
             <dt>Receitas manuais</dt><dd>{reais(a.receitaManual)}</dd>
             <dt>Notas de entrada</dt><dd>{reais(a.entradas)}</dd>
             <dt>Compras manuais</dt><dd>{reais(a.compraManual)}</dd>
-            <dt>Disponível no ano</dt>
-            <dd className={a.faturamento.limite - a.faturamento.total < 0 ? "negativo" : ""}>{reais(a.faturamento.limite - a.faturamento.total, 0)}</dd>
+            <dt className="total">Disponível no ano</dt>
+            <dd className={a.faturamento.limite - a.faturamento.total < 0 ? "total negativo" : "total"}>{reais(a.faturamento.limite - a.faturamento.total, 0)}</dd>
           </dl>
         </section>
       </div>

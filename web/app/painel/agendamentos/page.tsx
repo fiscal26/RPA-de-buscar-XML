@@ -75,12 +75,12 @@ export default async function Agendamentos() {
                   const c = contagem.get(a.id)!;
                   return (
                     <tr key={a.id}>
-                      <td>{dataHoraBR(a.criado_em)}</td>
+                      <td><time dateTime={a.criado_em}>{dataHoraBR(a.criado_em)}</time></td>
                       {admin && <td>{a.organizacoes?.nome}</td>}
                       <td>{competenciaBR(a.competencia)}</td>
                       <td title={a.origem === "nfse" ? "Portal Nacional da NFS-e" : "SEFAZ do estado"}>{a.origem === "nfse" ? "NFS-e" : "SEFAZ"}</td>
                       <td className="suave">{a.nome_arquivo}</td>
-                      <td>{dataHoraBR(a.executar_em)}</td>
+                      <td><time dateTime={a.executar_em}>{dataHoraBR(a.executar_em)}</time></td>
                       <td>
                         {c.prontas}/{a.total} prontas
                         {c.fila > 0 && <span className="status st-fila" style={{ marginLeft: 6 }}>{c.fila} na fila</span>}

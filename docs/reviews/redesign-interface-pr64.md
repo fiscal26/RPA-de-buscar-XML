@@ -98,3 +98,56 @@ PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/opt/pw-browsers/chromium npm run test:inter
   depois, preservando os módulos NF-e e NFC-e.
 - As telas novas do #67 que põem uma tabela direto num `.cartao` devem usar `cartao cartao-solto`,
   pois a regra por `:has()` deixou de existir.
+
+## Revisão visual com o Impeccable (03/12/2026)
+
+A Dra. Marcella pediu, depois de olhar o preview, uma revisão completa das telas: quebras de linha
+erradas, tabelas sem acabamento e o ponto do menu lateral. A revisão rodou numa cópia local do portal
+com os dados fictícios dos testes, cobrindo 16 telas em 1440 e 390 px, nos temas claro e escuro.
+
+### Defeitos encontrados e correções
+
+- **Palavras cortadas no meio nas tabelas** ("SEFA / Z", "empresas_outubr / o.xlsx"):
+  - `.tabela-painel td` usava `overflow-wrap: anywhere`, que permite quebrar em qualquer letra e
+    reduz a largura mínima das colunas.
+  - Agora usa `break-word`, que só quebra uma palavra que sozinha não cabe.
+  - Datas (`time`), selos (`.status`) e números (`.num`) não quebram.
+  - As datas de Agendamentos passaram a ser `<time>`.
+  - No modo cartão do celular, `anywhere` continua.
+- **Cabeçalho das tabelas sem cor até a borda:** `scrollbar-gutter: stable` reservava a faixa da barra
+  de rolagem mesmo sem barra. Foi retirado.
+- **Certificados:**
+  - o texto do seletor de arquivo era cortado com reticências e agora quebra em linhas;
+  - o rótulo "CNPJ (só se o portal não achar no certificado)" quebrava e desalinhava os campos. Virou
+    "CNPJ (opcional)", com a explicação numa dica ligada ao campo por `aria-describedby`.
+- **Textos de apoio estreitos demais:** `.introducao` passou para 86ch e `.nota-rodape` para 92ch, com
+  `text-wrap: pretty`.
+- **Empresas:**
+  - as larguras das colunas saíram de `th:nth-child()` para classes (`col-empresa`, `col-origem`,
+    `col-acesso`, `col-mei`, `col-acoes`), e "Acesso do robô" ganhou espaço;
+  - as regras do celular também deixaram de usar a posição.
+- **Rolagem horizontal na Equipe (celular):** a dica dos botões (`[data-dica]::after`) ficava
+  invisível, mas ocupava espaço e vazava pela borda. Agora só é gerada no hover ou no foco.
+- **Monitor Fiscal:**
+  - "Ver detalhe +" não quebra mais;
+  - o valor "Compras no mês" se ajusta à largura em telas estreitas;
+  - o link de voltar segue o padrão `.voltar` das outras telas.
+- **Detalhe do MEI:**
+  - "Reprocessar período" saiu de ao lado do texto de ajuda e fica abaixo dos meses;
+  - a linha do total em "No ano" ficou contínua, com a classe `.total` no lugar de `:nth-last-of-type`;
+  - o campo Tipo dos lançamentos não corta mais o texto;
+  - "Sem consulta ainda" usa a faixa neutra (`.faixa.neutra`) em vez da verde de sucesso.
+- **Menu lateral no celular (ponto 1):**
+  - `.lateral-grupo:first-child`, `:nth-child(2):last-child` e `:nth-child(3)` foram substituídos pela
+    variável `--itens`, que o `MenuLateral` define com a quantidade de itens de cada grupo;
+  - os grupos ficam lado a lado enquanto couberem, com largura proporcional aos itens, e as colunas de
+    cada grupo seguem `repeat(var(--itens), …)`;
+  - o layout atual se manteve (Operação 4; Empresas 3 com Administração 1) e se ajusta sozinho se o #67
+    mudar os itens.
+
+### Validação
+
+- Detector do Impeccable (`detect --changed`): nenhum achado.
+- `npm run typecheck` ok; `node --test tests/*.test.cjs` 123/123; `npm run build` ok;
+  `npm run test:interface` 16/16.
+- Medição de rolagem horizontal em 390 px: nenhuma tela com a página mais larga que a janela.

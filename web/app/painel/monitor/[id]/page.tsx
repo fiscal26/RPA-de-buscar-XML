@@ -38,7 +38,7 @@ export default async function HistoricoMonitor({ params, searchParams }: {
 
   return (
     <>
-      <p><Link href="/painel/monitor" className="link-discreto">← Monitor Fiscal</Link></p>
+      <p className="voltar"><Link href="/painel/monitor">Monitor Fiscal</Link></p>
       <div className="cabeca-pagina">
         <div>
           <h1>{m.codigo ? `${m.codigo} · ` : ""}{m.nome}</h1>

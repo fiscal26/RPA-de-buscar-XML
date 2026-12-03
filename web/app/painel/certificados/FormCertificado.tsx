@@ -34,8 +34,9 @@ export default function FormCertificado({ organizacoes }: { organizacoes?: Org[]
           <input id="c-senha" name="senha" type="password" required autoComplete="off" />
         </div>
         <div>
-          <label htmlFor="c-cnpj">CNPJ (só se o portal não achar no certificado)</label>
-          <input id="c-cnpj" name="cnpj" type="text" inputMode="numeric" autoComplete="off" />
+          <label htmlFor="c-cnpj">CNPJ (opcional)</label>
+          <input id="c-cnpj" name="cnpj" type="text" inputMode="numeric" autoComplete="off" aria-describedby="c-cnpj-dica" />
+          <p id="c-cnpj-dica" className="suave campo-dica">Só se o portal não achar o CNPJ no certificado.</p>
         </div>
       </div>
       <label className="caixa-opcao">
