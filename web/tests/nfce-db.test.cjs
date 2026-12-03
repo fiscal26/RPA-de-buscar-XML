@@ -37,15 +37,23 @@ async function banco() {
   return db;
 }
 const ID = "00000000-0000-4000-8000-0000000000a1";
-const concluir = (db, series, notas, status = "ok", extra = {}) => db.query(
-  "select xml_nfce_concluir($1, $2, $3, $4, '', $5, $6) as n",
-  [ID, JSON.stringify(series), JSON.stringify(notas), status, extra.espera ?? 0, extra.reconsultado ?? false]);
+const concluir = (db, tentativa, series, notas, status = "ok", extra = {}) => db.query(
+  "select xml_nfce_concluir($1, $2, $3, $4, $5, '', $6, $7) as n",
+  [ID, tentativa, JSON.stringify(series), JSON.stringify(notas), status, extra.espera ?? 0, extra.reconsultado ?? false]);
+async function reservar(db, robo = "robo-1") {
+  return (await db.query("select * from xml_nfce_pegar_monitor($1, 1)", [robo])).rows[0];
+}
+async function tornarDisponivel(db) {
+  await db.exec("update xml_nfce_monitor set proxima_consulta = now() - interval '1 minute'");
+}
 
 test("fila entrega a empresa com o A1 da matriz, a série e nada a refazer; concluir grava notas e série", async () => {
   const db = await banco();
   try {
     const lote = (await db.query("select * from xml_nfce_pegar_monitor('robo-1', 4)")).rows;
     assert.equal(lote.length, 1);
+    assert.equal(lote[0].org_id, org);
+    assert.ok(lote[0].tentativa_id);
     assert.equal(lote[0].certificado_cnpj, "11222333000100");
     assert.deepEqual(lote[0].series, [{ serie: "001", chave_referencia: chave(2581), maior_numero: null, menor_consultado: null, vagos: [] }]);
     assert.deepEqual(lote[0].conhecidos, {});
@@ -62,7 +70,7 @@ test("fila entrega a empresa com o A1 da matriz, a série e nada a refazer; conc
         danfce: true, xml_importacao: "<nfeProc>2574</nfeProc>", conferencia: "itens não fecham com o total", documentos: true },
       { chave: chave(9, "001", "2611", "99999999000191"), numero: 9, valor: 1 }, // de outro CNPJ: ignorada
     ];
-    const r = await concluir(db, [{ serie: "001", maior_numero: 2583, menor_consultado: 2281, vagos: [2579] }], notas);
+    const r = await concluir(db, lote[0].tentativa_id, [{ serie: "001", maior_numero: 2583, menor_consultado: 2281, vagos: [2579] }], notas);
     assert.equal(r.rows[0].n, 3);
     const m = (await db.query("select status, ultima_consulta is not null as consultada, proxima_consulta > now() as depois from xml_nfce_monitor")).rows[0];
     assert.deepEqual(m, { status: "ok", consultada: true, depois: true });
@@ -72,24 +80,27 @@ test("fila entrega a empresa com o A1 da matriz, a série e nada a refazer; conc
     assert.deepEqual(pronto, [{ numero: 2566, xml_pronto: false }, { numero: 2574, xml_pronto: false }, { numero: 2581, xml_pronto: true }]);
 
     // próxima rodada: números conhecidos e notas que esperam documentos
-    await db.exec("update xml_nfce_monitor set proxima_consulta = now() - interval '1 minute'");
-    const l2 = (await db.query("select conhecidos, documentos from xml_nfce_pegar_monitor('robo-1', 4)")).rows[0];
+    await tornarDisponivel(db);
+    const l2 = await reservar(db);
     assert.deepEqual(l2.conhecidos, { "001": [2566, 2574, 2581] });
     assert.deepEqual(l2.documentos.map((d) => d.numero).sort(), [2566]);
 
     // situação nova sem documentos não apaga o XML; cancelamento vale mais
-    await concluir(db, [], [{ chave: chave(2581), situacao: "cancelada", situacao_consultada: true }]);
+    await concluir(db, l2.tentativa_id, [], [{ chave: chave(2581), situacao: "cancelada", situacao_consultada: true }]);
     const n = (await db.query(`select situacao, xml_importacao from xml_nfce_notas where chave='${chave(2581)}'`)).rows[0];
     assert.deepEqual(n, { situacao: "cancelada", xml_importacao: "<nfeProc>2581</nfeProc>" });
-    await concluir(db, [], [{ chave: chave(2581), situacao: "autorizada", situacao_consultada: true }]);
+    await tornarDisponivel(db);
+    await concluir(db, (await reservar(db)).tentativa_id, [], [{ chave: chave(2581), situacao: "autorizada", situacao_consultada: true }]);
     assert.equal((await db.query(`select situacao from xml_nfce_notas where chave='${chave(2581)}'`)).rows[0].situacao, "cancelada");
 
     // leitura nova do PDF corrige a conferência
-    await concluir(db, [], [{ chave: chave(2574), pdf_sefaz: true, danfce: true, xml_importacao: "<nfeProc>2574 ok</nfeProc>", conferencia: "", documentos: true }]);
+    await tornarDisponivel(db);
+    await concluir(db, (await reservar(db)).tentativa_id, [], [{ chave: chave(2574), situacao: "autorizada", pdf_sefaz: true, danfce: true, xml_importacao: "<nfeProc>2574 ok</nfeProc>", conferencia: "", documentos: true }]);
     assert.equal((await db.query(`select xml_pronto from xml_nfce_notas where chave='${chave(2574)}'`)).rows[0].xml_pronto, true);
 
     // SEFAZ pediu para esperar (656): a próxima consulta sai em 61 minutos
-    await concluir(db, [], [], "erro", { espera: 61 });
+    await tornarDisponivel(db);
+    await concluir(db, (await reservar(db)).tentativa_id, [], [], "erro", { espera: 61 });
     const espera = (await db.query("select status, round(extract(epoch from proxima_consulta - now())/60) as min from xml_nfce_monitor")).rows[0];
     assert.equal(espera.status, "erro");
     assert.equal(Number(espera.min), 61);
@@ -101,7 +112,7 @@ test("fila entrega a empresa com o A1 da matriz, a série e nada a refazer; conc
 test("ações do portal respeitam o escritório e a leitura esconde os XML do navegador", async () => {
   const db = await banco();
   try {
-    await concluir(db, [], [{ chave: chave(2581), valor: 320, emissao: "2026-11-18T15:55:12-03:00", pdf_sefaz: true, xml_importacao: "<x/>", documentos: true }]);
+    await concluir(db, (await reservar(db)).tentativa_id, [], [{ chave: chave(2581), situacao: "autorizada", valor: 320, emissao: "2026-11-18T15:55:12-03:00", pdf_sefaz: true, xml_importacao: "<x/>", documentos: true }]);
     await db.exec(`update xml_nfce_monitor set proxima_consulta = now() + interval '1 day', status = 'ok';
       set role authenticated; select set_config('test.uid','${estranho}',false);`);
     assert.equal((await db.query(`select xml_nfce_pedir_reconsulta('${ID}') as ok`)).rows[0].ok, false);
@@ -115,14 +126,17 @@ test("ações do portal respeitam o escritório e a leitura esconde os XML do na
     await assert.rejects(db.query("select xml_importacao from xml_nfce_notas"), /permission denied/);
     await assert.rejects(db.query("select xml_referencia from xml_nfce_monitor"), /permission denied/);
     await assert.rejects(db.query("select * from xml_nfce_pegar_monitor('x', 1)"), /permission denied/);
+    for (const funcao of ["confirmar", "devolver"]) {
+      await assert.rejects(db.query(`select xml_nfce_${funcao}($1, $1)`, [ID]), /permission denied/);
+    }
+    await assert.rejects(concluir(db, ID, [], []), /permission denied/);
     const resumo = (await db.query("select xml_nfce_resumo('2026-11-01T03:00:00Z','2026-12-01T03:00:00Z') as r")).rows[0].r;
     assert.deepEqual(resumo.map(({ notas, valor, conferir, series }) => ({ notas, valor, conferir, series })), [{ notas: 1, valor: 320, conferir: 0, series: ["001"] }]);
     await db.exec("reset role");
     const m = (await db.query("select reconsultar, proxima_consulta <= now() as agora from xml_nfce_monitor")).rows[0];
     assert.deepEqual(m, { reconsultar: true, agora: true });
     // a reconsulta pedida volta a falso quando o robô avisa que reconsultou
-    await db.exec("update xml_nfce_monitor set status = 'processando'");
-    await concluir(db, [], [], "ok", { reconsultado: true });
+    await concluir(db, (await reservar(db)).tentativa_id, [], [], "ok", { reconsultado: true });
     assert.equal((await db.query("select reconsultar from xml_nfce_monitor")).rows[0].reconsultar, false);
   } finally {
     await db.close();
@@ -137,6 +151,62 @@ test("empresa sem série fica pedindo a nota de referência e não entra na fila
     const m = (await db.query("select status, mensagem from xml_nfce_monitor")).rows[0];
     assert.equal(m.status, "referencia");
     assert.match(m.mensagem, /NFC-e de cada série/);
+  } finally {
+    await db.close();
+  }
+});
+
+
+test("reserva expirada e reatribuída não pode confirmar, devolver nem publicar resultados", async () => {
+  const db = await banco();
+  try {
+    const rpc = async (funcao, tentativa) => (await db.query(
+      `select xml_nfce_${funcao}($1, $2) as ok`, [ID, tentativa])).rows[0].ok;
+    await db.exec("set role service_role");
+    const primeira = await reservar(db);
+    assert.equal(await rpc("confirmar", primeira.tentativa_id), true);
+    await db.exec("reset role; update xml_nfce_monitor set iniciado_em = now() - interval '91 minutes'; set role service_role");
+    assert.equal(await rpc("confirmar", primeira.tentativa_id), false);
+    assert.equal((await concluir(db, primeira.tentativa_id, [], [])).rows[0].n, null);
+    const atual = await reservar(db); // o nome do robô pode se repetir
+    assert.notEqual(primeira.tentativa_id, atual.tentativa_id);
+    assert.equal(await rpc("devolver", primeira.tentativa_id), false);
+    assert.equal(await rpc("confirmar", primeira.tentativa_id), false);
+    const serie = [{ serie: "001", maior_numero: 2582, menor_consultado: 2575, vagos: [2576] }];
+    assert.equal((await concluir(db, primeira.tentativa_id, serie, [{ chave: chave(2582) }])).rows[0].n, null);
+    await db.exec("reset role");
+    assert.deepEqual((await db.query("select status, tentativa_id from xml_nfce_monitor")).rows,
+      [{ status: "processando", tentativa_id: atual.tentativa_id }]);
+    assert.equal((await db.query("select count(*)::int as n from xml_nfce_notas")).rows[0].n, 0);
+    assert.equal((await db.query("select menor_consultado from xml_nfce_series")).rows[0].menor_consultado, null);
+    await db.exec("set role service_role");
+    assert.equal(await rpc("devolver", atual.tentativa_id), true);
+    const proxima = await reservar(db);
+    assert.notEqual(proxima.tentativa_id, atual.tentativa_id);
+    assert.equal((await concluir(db, proxima.tentativa_id, [], [])).rows[0].n, 0);
+    assert.equal((await concluir(db, proxima.tentativa_id, [], [])).rows[0].n, null);
+  } finally {
+    await db.close();
+  }
+});
+
+test("pausa persiste o cursor e as descobertas; a fila retoma o protocolo e preserva o total", async () => {
+  const db = await banco();
+  try {
+    const notas = Array.from({ length: 6 }, (_, i) => ({ chave: chave(2575 + i), situacao: "pendente" }));
+    const serie = [{ serie: "001", maior_numero: 2581, menor_consultado: 2575, vagos: [] }];
+    assert.equal((await concluir(db, (await reservar(db)).tentativa_id, serie, notas, "ok", { espera: 15 })).rows[0].n, 6);
+    await tornarDisponivel(db);
+    const retomada = await reservar(db);
+    assert.equal(retomada.series[0].menor_consultado, 2575);
+    assert.deepEqual(retomada.conhecidos, { "001": [2575, 2576, 2577, 2578, 2579, 2580] });
+    assert.deepEqual(retomada.situacao.map(({ numero, pendente }) => [numero, pendente]), notas.map((_, i) => [2575 + i, true]));
+    assert.deepEqual(retomada.documentos, []);
+    const confirmadas = notas.map((n, i) => ({ ...n, situacao: i === 5 ? "cancelada" : "autorizada", situacao_consultada: true,
+      emissao: "2026-11-18T15:55:12-03:00", valor: 120, protocolo: "224260424785506" }));
+    assert.equal((await concluir(db, retomada.tentativa_id, [], confirmadas)).rows[0].n, 0);
+    const total = (await db.query("select count(*)::int as qtd, sum(valor) filter (where situacao = 'autorizada') as total from xml_nfce_notas")).rows[0];
+    assert.deepEqual(total, { qtd: 6, total: "600.00" });
   } finally {
     await db.close();
   }

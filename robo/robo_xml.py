@@ -782,15 +782,20 @@ class Portal:
         r = self._r("POST", "/rest/v1/rpc/xml_nfce_pegar_monitor", json={"p_robo": robo, "p_max": maximo})
         return r.json() or []
 
-    def devolver_nfce(self, mid: str):
-        self._r("PATCH", f"/rest/v1/xml_nfce_monitor?id=eq.{mid}&status=eq.processando",
-                json={"status": "fila", "iniciado_em": None, "robo": None}, headers={"Prefer": "return=minimal"})
+    def confirmar_nfce(self, tarefa: dict) -> bool:
+        return self._r("POST", "/rest/v1/rpc/xml_nfce_confirmar",
+                       json={"p_id": tarefa["id"], "p_tentativa": tarefa["tentativa_id"]}).json() is True
 
-    def concluir_nfce(self, mid: str, r: dict) -> int:
+    def devolver_nfce(self, tarefa: dict) -> bool:
+        return self._r("POST", "/rest/v1/rpc/xml_nfce_devolver",
+                       json={"p_id": tarefa["id"], "p_tentativa": tarefa["tentativa_id"]}).json() is True
+
+    def concluir_nfce(self, tarefa: dict, r: dict) -> int | None:
         return self._r("POST", "/rest/v1/rpc/xml_nfce_concluir", json={
-            "p_id": mid, "p_series": r.get("series") or [], "p_notas": r.get("notas") or [], "p_status": r["status"],
+            "p_id": tarefa["id"], "p_tentativa": tarefa["tentativa_id"],
+            "p_series": r.get("series") or [], "p_notas": r.get("notas") or [], "p_status": r["status"],
             "p_mensagem": (r.get("mensagem") or "")[:500], "p_espera_minutos": r.get("espera_minutos") or 0,
-            "p_reconsultado": bool(r.get("reconsultado"))}).json() or 0
+            "p_reconsultado": bool(r.get("reconsultado"))}).json()
 
     def sinal(self, robo: str, info: dict):
         self._r("POST", "/rest/v1/xml_robos", json={"id": robo, "ultimo_sinal": agora(), "versao": VERSAO, "info": info},
@@ -1083,17 +1088,34 @@ class Robo:
                  f" ({novas} nova(s))" if novas else "")
 
     def _um_nfce(self, m: dict):
+        from nfce import ReservaNfcePerdida
+
+        if not m.get("tentativa_id") or not m.get("org_id"):
+            log.warning("Monitor NFC-e sem identidade de escritório ou de tentativa. Confira a migração da fila.")
+            return
+
+        def confirmar_reserva():
+            if self.parar or not self.portal.confirmar_nfce(m):
+                raise ReservaNfcePerdida
+
         try:
-            r = executar_nfce(self.cfg, m, self.privada)
+            confirmar_reserva()
+            r = executar_nfce(self.cfg, m, self.privada, confirmar_reserva=confirmar_reserva)
+        except ReservaNfcePerdida:
+            log.info("   Monitor NFC-e de %s perdeu a reserva.", m["nome"])
+            return
         except Exception:
             log.exception("Erro inesperado no Monitor NFC-e de %s", m["nome"])
             r = {"status": "erro", "mensagem": "Falha inesperada na consulta; o robô tenta de novo em 1 hora.",
                  "series": [], "notas": [], "espera_minutos": 61}
         try:
-            novas = self.portal.concluir_nfce(m["id"], r)
-        except Exception as e:  # os arquivos já estão salvos; as notas voltam na próxima consulta
+            novas = self.portal.concluir_nfce(m, r)
+        except Exception as e:
             log.warning("   Monitor NFC-e de %s não gravado no portal: %s", m["nome"], e)
-            novas = 0
+            return
+        if novas is None:
+            log.info("   Monitor NFC-e de %s perdeu a reserva antes de concluir.", m["nome"])
+            return
         log.info("   Monitor NFC-e %s -> %s: %s%s", m["nome"], r["status"], r.get("mensagem", ""),
                  f" ({novas} gravada(s) agora)" if novas else "")
 
@@ -1181,7 +1203,7 @@ class Robo:
             nfces = list(self.nfce_em_curso.values())
         for m in nfces:
             try:
-                self.portal.devolver_nfce(m["id"])
+                self.portal.devolver_nfce(m)
             except Exception:
                 pass
         self.executor.fechar()
@@ -1350,7 +1372,8 @@ def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None) -> dict:
 
 
 # ====================================================================== Monitor NFC-e
-def executar_nfce(cfg: dict, m: dict, privada, sessao_falsa=None, captcha_falso=None, sessao_web=None) -> dict:
+def executar_nfce(cfg: dict, m: dict, privada, sessao_falsa=None, captcha_falso=None, sessao_web=None, *,
+                  confirmar_reserva=None) -> dict:
     """Uma empresa do Monitor NFC-e: abre o A1 (só na memória), procura as notas novas de cada série na SVRS,
     consulta a situação, baixa os documentos da consulta pública e devolve o que gravar no portal."""
     import nfce
@@ -1385,7 +1408,8 @@ def executar_nfce(cfg: dict, m: dict, privada, sessao_falsa=None, captcha_falso=
             if captcha is None and opc.get("doiscaptcha_chave"):
                 import nfce_rn_consulta
                 captcha = nfce_rn_consulta.DoisCaptcha(str(opc["doiscaptcha_chave"]))
-            r = nfce.monitorar(cliente, m, destino_da_tarefa(cfg, m), opc, captcha=captcha, sessao_web=sessao_web)
+            r = nfce.monitorar(cliente, m, cfg["pastas"]["destino"], opc, captcha=captcha, sessao_web=sessao_web,
+                               confirmar_reserva=confirmar_reserva)
     except (nfse.ErroADN, nfce.ErroNfce) as e:
         texto = str(e)
         if "certificado" in texto.lower():

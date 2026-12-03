@@ -61,7 +61,7 @@ class ContextoArmazenamento:
             raise IdentidadeArmazenamentoInvalida("Use o documento fiscal em dígitos ASCII, sem pontuação.")
         if (self.origem, self.tipo_documento) == ("sefaz_pb", "ie"):
             valido = ie_pb_valida(self.documento)
-        elif (self.origem, self.tipo_documento) == ("nfse_nacional", "cnpj"):
+        elif self.origem in ("nfse_nacional", "nfce_monitor") and self.tipo_documento == "cnpj":
             valido = cnpj_valido(self.documento)
         else:
             raise IdentidadeArmazenamentoInvalida("Origem e tipo de documento incompatíveis.")

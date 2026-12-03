@@ -25,9 +25,11 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
-from arquivos import pasta_competencia, pasta_empresa
+from armazenamento import (
+    ContextoArmazenamento, abrir_empresa, arquivo_validado, criar_subpasta_validada,
+    pasta_da_competencia, publicar_arquivo,
+)
 
 log = logging.getLogger("robo_xml")
 
@@ -44,6 +46,10 @@ _FUSO = timezone(timedelta(hours=-3))
 
 class ErroNfce(Exception):
     pass
+
+
+class ReservaNfcePerdida(RuntimeError):
+    """A tentativa perdeu a autorização para publicar."""
 
 
 class Pausa(ErroNfce):
@@ -220,7 +226,7 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
 @dataclass
 class NotaNfce:
     chave: str
-    situacao: str = "autorizada"
+    situacao: str = "pendente"
     protocolo: str = ""
     autorizacao: str = ""
     emissao: str = ""
@@ -270,11 +276,6 @@ def emissao_pela_chave(chave: str, autorizacao: str) -> str:
     return autorizacao or f"20{chave[2:4]}-{chave[4:6]}-01T12:00:00-03:00"
 
 
-def pasta_da_nota(destino, nome: str, cnpj: str, codigo: str, emissao: str) -> Path:
-    mes = (emissao or datetime.now(_FUSO).isoformat())[:7]
-    return pasta_empresa(destino, nome, cnpj, codigo) / pasta_competencia(mes) / PASTA_EMITIDAS
-
-
 def marcar_fora_da_sequencia(notas: list[NotaNfce]) -> None:
     """Número menor autorizado depois de um maior, na mesma série, nesta rodada: emitido fora da sequência."""
     por_serie: dict[str, list[NotaNfce]] = {}
@@ -291,11 +292,14 @@ def marcar_fora_da_sequencia(notas: list[NotaNfce]) -> None:
 
 
 # ====================================================================== documentos (consulta pública)
-def baixar_documentos(nota: NotaNfce, captcha, destino, empresa: dict, modelo: dict | None, sessao_web=None) -> str:
+def baixar_documentos(nota: NotaNfce, captcha, destino, contexto: ContextoArmazenamento, modelo: dict | None,
+                       sessao_web=None, *, confirmar_reserva=None) -> str:
     """PDF da SEFAZ, DANFC-e de bobina e XML de importação de uma nota. Devolve o problema ("" = tudo certo)."""
     import nfce_rn_consulta as rn
     import nfce_xml_importacao as xi
 
+    if nota.chave[6:20] != contexto.documento:
+        return f"A NFC-e nº {nota.numero} pertence a outro CNPJ"
     _, pdf, como = rn.abrir_por_chave(nota.chave, captcha, sessao=sessao_web, avisar=lambda t: log.info(t.strip()))
     if not pdf:
         return f"DANFE da nº {nota.numero} não baixado: {como}"
@@ -307,24 +311,32 @@ def baixar_documentos(nota: NotaNfce, captcha, destino, empresa: dict, modelo: d
     dest = dados.get("destinatario") or {}
     nota.consumidor_doc = re.sub(r"\D", "", dest.get("cpf_cnpj") or "")
     nota.consumidor_nome = (dest.get("nome") or "")[:120]
-    pasta = pasta_da_nota(destino, empresa["nome"], empresa["cnpj"], empresa.get("codigo") or "", nota.emissao)
-    pasta.mkdir(parents=True, exist_ok=True)
-    (pasta / f"{nota.chave}_sefaz.pdf").write_bytes(pdf)
-    nota.pdf_sefaz = True
+    bobina = None
     try:
-        (pasta / f"{nota.chave}_bobina.pdf").write_bytes(rn.danfce_bobina(dados))
-        nota.danfce = True
+        bobina = rn.danfce_bobina(dados)
     except Exception as e:  # biblioteca de PDF ausente ou dado inesperado: fica o PDF da SEFAZ
         log.warning("   DANFC-e da nº %d não montado: %s", nota.numero, e)
-    nota.documentos = True
-    nota.conferencia = "; ".join(dados.get("conferencia") or [])[:500]
+    conferencia = "; ".join(dados.get("conferencia") or [])[:500]
+    xml = None
     if modelo:
         xml, avisos = xi.montar_xml(dados, modelo)
-        nota.xml_importacao = xml.decode("utf-8")
-        if not nota.conferencia:
-            (pasta / f"{nota.chave}-nfce.xml").write_bytes(xml)
         if avisos:
             log.info("   XML de importação da nº %d: %s", nota.numero, "; ".join(avisos))
+    mes = (nota.emissao or datetime.now(_FUSO).isoformat())[:7]
+    with abrir_empresa(destino, contexto) as empresa:
+        if confirmar_reserva is not None:
+            confirmar_reserva()
+        pasta = criar_subpasta_validada(pasta_da_competencia(empresa, mes), PASTA_EMITIDAS)
+        publicar_arquivo(arquivo_validado(pasta, f"{nota.chave}_sefaz.pdf"), lambda tmp: tmp.write_bytes(pdf))
+        if bobina:
+            publicar_arquivo(arquivo_validado(pasta, f"{nota.chave}_bobina.pdf"), lambda tmp: tmp.write_bytes(bobina))
+        if xml and not conferencia:
+            publicar_arquivo(arquivo_validado(pasta, f"{nota.chave}-nfce.xml"), lambda tmp: tmp.write_bytes(xml))
+    nota.pdf_sefaz = True
+    nota.danfce = bool(bobina)
+    nota.documentos = True
+    nota.conferencia = conferencia
+    nota.xml_importacao = xml.decode("utf-8") if xml else None
     return ""
 
 
@@ -344,7 +356,8 @@ class ResultadoNfce:
                 "reconsultado": self.reconsultado}
 
 
-def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captcha=None, sessao_web=None) -> ResultadoNfce:
+def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captcha=None, sessao_web=None, *,
+              confirmar_reserva=None) -> ResultadoNfce:
     """Uma rodada da empresa: descoberta por série, situação e documentos. Nunca perde o que já achou: uma pausa
     da SVRS encerra a rodada com o progresso e marca a próxima consulta para depois da espera."""
     import nfce_xml_importacao as xi
@@ -355,38 +368,50 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
         res.series.append(EstadoSerie(s["serie"], s["chave_referencia"], s.get("maior_numero"), s.get("menor_consultado"),
                                       list(s.get("vagos") or []), set(int(n) for n in conhecidos.get(s["serie"], []))))
     partes: list[str] = []
-    try:
-        for s in res.series:
-            descobrir(cliente, s, int(opcoes.get("historico", 300)), int(opcoes.get("tolerancia", 5)))
-        novas = [(numero, chave) for s in res.series for numero, chave in s.achadas.items()]
-        for _, chave in novas:
-            res.notas[chave] = NotaNfce(chave)
-        # situação: as novas e as que o banco pediu (reconsulta do cliente ou notas recentes)
-        pedidas = [d["chave"] for d in (empresa.get("situacao") or []) if d.get("chave") not in res.notas]
-        for chave in [c for _, c in novas] + pedidas:
-            r = cliente.situacao(chave)
+    pedidas = {d["chave"]: d.get("pendente", False) for d in (empresa.get("situacao") or [])}
+
+    def consultar_situacao(chave, *, pendente):
+        r = cliente.situacao(chave)
+        if r.cstat in AUTORIZADA | CANCELADA:
             nota = res.notas.setdefault(chave, NotaNfce(chave))
-            if r.cstat in AUTORIZADA | CANCELADA:
-                nota.situacao = "cancelada" if r.cstat in CANCELADA else "autorizada"
-                nota.protocolo, nota.autorizacao = r.protocolo, r.recebimento
-                nota.emissao = nota.emissao or emissao_pela_chave(chave, r.recebimento)
-                nota.situacao_consultada = True
+            nota.situacao = "cancelada" if r.cstat in CANCELADA else "autorizada"
+            nota.protocolo, nota.autorizacao = r.protocolo, r.recebimento
+            nota.emissao = emissao_pela_chave(chave, r.recebimento)
+            nota.situacao_consultada = True
+        elif pendente:
+            res.notas.setdefault(chave, NotaNfce(chave)).situacao_consultada = True
+
+    try:
+        # Finaliza primeiro as descobertas que ficaram pendentes antes de consumir a cota com novas buscas.
+        for chave, pendente in pedidas.items():
+            if pendente:
+                consultar_situacao(chave, pendente=True)
+        try:
+            for s in res.series:
+                descobrir(cliente, s, int(opcoes.get("historico", 300)), int(opcoes.get("tolerancia", 5)))
+        finally:
+            # O cursor da série e cada chave descoberta seguem juntos, mesmo sem protocolo consultado.
+            for s in res.series:
+                for numero, chave in s.achadas.items():
+                    res.notas.setdefault(chave, NotaNfce(chave)).reaproveitada |= numero in s.reaproveitadas
+        for chave in dict.fromkeys([c for s in res.series for c in s.achadas.values()] + list(pedidas)):
+            if not pedidas.get(chave):
+                consultar_situacao(chave, pendente=chave in res.notas)
         res.reconsultado = bool(empresa.get("reconsultar"))
-        marcar_fora_da_sequencia(list(res.notas.values()))
-        for s in res.series:
-            for numero in s.reaproveitadas:
-                if s.achadas.get(numero) in res.notas:
-                    res.notas[s.achadas[numero]].reaproveitada = True
     except Pausa as e:
         partes.append(f"parou: {e}")
         if e.esperar:
             res.status, res.espera_minutos = "erro", 61
         else:
             res.espera_minutos = 15  # limite da rodada: continua logo
+    except ErroNfce as e:
+        partes.append(str(e))
+        res.status, res.espera_minutos = "erro", 61
+    marcar_fora_da_sequencia(list(res.notas.values()))
     partes.insert(0, f"{sum(len(s.achadas) for s in res.series)} NFC-e nova(s)")
 
     # documentos: as novas autorizadas e as que esperam (PDF ainda não baixado ou leitura pedida)
-    if empresa.get("danfe", True):
+    if empresa.get("danfe", True) and res.status == "ok":
         if not captcha:
             partes.append("DANFE não baixado: falta a chave do 2Captcha no config.json do robô")
         else:
@@ -396,13 +421,21 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
                     modelo = xi.modelo_emitente(empresa["xml_referencia"].encode("utf-8"))
                 except Exception as e:
                     partes.append(f"XML de referência inválido ({e}); o XML de importação não foi montado")
-            fila = [c for c, n in res.notas.items() if n.situacao == "autorizada"]
-            fila += [d["chave"] for d in (empresa.get("documentos") or []) if d["chave"] not in fila]
+            fila = {c: None for c, n in res.notas.items() if n.situacao == "autorizada"}
+            fila.update(dict.fromkeys(d["chave"] for d in (empresa.get("documentos") or [])
+                                     if d["chave"] not in res.notas))
             feitas, problemas = 0, []
-            for chave in fila[: int(opcoes.get("documentos_por_rodada", 30))]:
-                nota = res.notas.setdefault(chave, NotaNfce(chave))
+            limite = int(opcoes.get("documentos_por_rodada", 30))
+            for chave in list(fila)[:limite]:
+                nota = res.notas.setdefault(chave, NotaNfce(chave, situacao="autorizada"))
                 try:
-                    problema = baixar_documentos(nota, captcha, destino, empresa, modelo, sessao_web)
+                    contexto = ContextoArmazenamento("portal", empresa["org_id"], "nfce_monitor", "cnpj",
+                                                     empresa["cnpj"], empresa.get("nome") or "",
+                                                     empresa.get("codigo") or "", empresa.get("org_nome") or "")
+                    problema = baixar_documentos(nota, captcha, destino, contexto, modelo, sessao_web,
+                                                 confirmar_reserva=confirmar_reserva)
+                except ReservaNfcePerdida:
+                    raise
                 except Exception as e:  # rede, 2Captcha: fica para a próxima rodada
                     problema = f"nº {nota.numero}: {e}"
                 if problema:
@@ -413,7 +446,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
                 partes.append(f"{feitas} DANFE(s) baixado(s)")
             if problemas:
                 partes.append(f"{len(problemas)} sem DANFE ({problemas[0]})")
-            restantes = len(fila) - min(len(fila), int(opcoes.get("documentos_por_rodada", 30)))
+            restantes = max(0, len(fila) - limite)
             if restantes:
                 partes.append(f"{restantes} DANFE(s) na próxima rodada")
                 res.espera_minutos = res.espera_minutos or 15

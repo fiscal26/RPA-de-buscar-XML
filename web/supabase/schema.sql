@@ -2436,10 +2436,12 @@ create table if not exists public.xml_nfce_monitor (
   ultima_nota_em   timestamptz,
   iniciado_em      timestamptz,
   robo             text,
+  tentativa_id     uuid,
   adicionado_por   uuid references auth.users(id) on delete set null,
   criado_em        timestamptz not null default now(),
   unique (org_id, cnpj)
 );
+alter table public.xml_nfce_monitor add column if not exists tentativa_id uuid;
 create index if not exists xml_nfce_monitor_fila_idx on public.xml_nfce_monitor (proxima_consulta) where ativo;
 
 -- Uma linha por série: de onde a busca parte e até onde a numeração já foi conferida
@@ -2462,7 +2464,7 @@ create table if not exists public.xml_nfce_notas (
   numero          integer not null default 0,
   emissao         timestamptz,
   valor           numeric(15,2),
-  situacao        text not null default 'autorizada' check (situacao in ('autorizada', 'cancelada', 'denegada')),
+  situacao        text not null default 'pendente' check (situacao in ('pendente', 'autorizada', 'cancelada', 'denegada')),
   protocolo       text not null default '',
   autorizacao     timestamptz,
   consumidor_doc  text not null default '',
@@ -2478,6 +2480,10 @@ create table if not exists public.xml_nfce_notas (
   encontrada_em   timestamptz not null default now(),
   primary key (org_id, chave)
 );
+alter table public.xml_nfce_notas alter column situacao set default 'pendente';
+alter table public.xml_nfce_notas drop constraint if exists xml_nfce_notas_situacao_check;
+alter table public.xml_nfce_notas add constraint xml_nfce_notas_situacao_check
+  check (situacao in ('pendente', 'autorizada', 'cancelada', 'denegada'));
 create index if not exists xml_nfce_notas_empresa_idx on public.xml_nfce_notas (org_id, cnpj, emissao desc);
 
 alter table public.xml_nfce_monitor enable row level security;
@@ -2509,14 +2515,15 @@ drop function if exists public.xml_nfce_pegar_monitor(text, integer);
 create or replace function public.xml_nfce_pegar_monitor(p_robo text, p_max integer default 4)
 returns table (id uuid, cnpj text, nome text, codigo text, uf text, cuf text, danfe boolean, reconsultar boolean,
                xml_referencia text, org_nome text, certificado_cnpj text, pfx_cifrado text, senha_cifrada text,
-               series jsonb, conhecidos jsonb, documentos jsonb, situacao jsonb)
+               series jsonb, conhecidos jsonb, documentos jsonb, situacao jsonb, org_id uuid, tentativa_id uuid)
 language plpgsql security definer set search_path = public as $$
 #variable_conflict use_column
 declare
   v_ids uuid[];
 begin
-  update public.xml_nfce_monitor set status = 'fila', iniciado_em = null, robo = null
-   where status = 'processando' and iniciado_em < now() - interval '90 minutes';
+  update public.xml_nfce_monitor set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where status = 'processando'
+     and (tentativa_id is null or iniciado_em is null or iniciado_em <= now() - interval '90 minutes');
 
   update public.xml_nfce_monitor m set status = 'certificado', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
          mensagem = 'Sem certificado A1 desta empresa (nem da matriz). Envie em Certificados.'
@@ -2537,7 +2544,7 @@ begin
      for update of m skip locked) x;
   if v_ids is null then return; end if;
 
-  update public.xml_nfce_monitor set status = 'processando', iniciado_em = now(), robo = p_robo
+  update public.xml_nfce_monitor set status = 'processando', iniciado_em = clock_timestamp(), robo = p_robo, tentativa_id = gen_random_uuid()
    where xml_nfce_monitor.id = any(v_ids);
 
   return query
@@ -2557,14 +2564,19 @@ begin
                             where n.org_id = m.org_id and n.cnpj = m.cnpj and n.situacao = 'autorizada'
                               and (n.reler or not n.pdf_sefaz or n.xml_importacao is null)
                             order by n.reler desc, n.emissao desc limit 200) d), '[]'::jsonb),
-         -- notas cuja situação vale conferir de novo: as dos últimos 2 dias (prazo de cancelamento) ou todas
-         -- as autorizadas dos últimos 120 dias quando o cliente pediu
-         coalesce((select jsonb_agg(jsonb_build_object('chave', s.chave, 'numero', s.numero, 'serie', s.serie))
-                     from (select n.chave, n.numero, n.serie from public.xml_nfce_notas n
-                            where n.org_id = m.org_id and n.cnpj = m.cnpj and n.situacao = 'autorizada'
-                              and ((m.reconsultar and n.emissao > now() - interval '120 days')
-                                   or (n.emissao > now() - interval '2 days' and coalesce(n.situacao_em, n.encontrada_em) < now() - interval '6 hours'))
-                            order by n.emissao desc limit 500) s), '[]'::jsonb)
+         -- Descobertas ainda sem situação confirmada têm prioridade, independentemente da competência.
+         coalesce((select jsonb_agg(jsonb_build_object('chave', s.chave, 'numero', s.numero, 'serie', s.serie,
+                                   'pendente', s.pendente) order by s.pendente desc, s.ultima asc nulls first, s.chave)
+                     from (select n.chave, n.numero, n.serie, n.situacao = 'pendente' as pendente, n.situacao_em as ultima
+                             from public.xml_nfce_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj
+                              and ((n.situacao = 'pendente' and (n.situacao_em is null or n.situacao_em < now() - interval '6 hours'))
+                                   or (n.situacao = 'autorizada'
+                                       and ((m.reconsultar and n.emissao > now() - interval '120 days')
+                                            or (n.emissao > now() - interval '2 days'
+                                                and coalesce(n.situacao_em, n.encontrada_em) < now() - interval '6 hours'))))
+                            order by pendente desc, ultima asc nulls first, n.chave limit 500) s), '[]'::jsonb),
+         m.org_id, m.tentativa_id
     from public.xml_nfce_monitor m
     join public.organizacoes o on o.id = m.org_id
     cross join lateral (
@@ -2575,10 +2587,31 @@ begin
    where m.id = any(v_ids);
 end $$;
 
+-- Antes de publicar arquivos, confirma e prorroga a reserva vigente.
+create or replace function public.xml_nfce_confirmar(p_id uuid, p_tentativa uuid)
+returns boolean language plpgsql security invoker set search_path = '' as $$
+begin
+  update public.xml_nfce_monitor
+     set iniciado_em = clock_timestamp()
+   where id = p_id and status = 'processando' and ativo and tentativa_id = p_tentativa
+     and iniciado_em > clock_timestamp() - interval '90 minutes';
+  return found;
+end $$;
+
+create or replace function public.xml_nfce_devolver(p_id uuid, p_tentativa uuid)
+returns boolean language plpgsql security invoker set search_path = '' as $$
+begin
+  update public.xml_nfce_monitor
+     set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where id = p_id and status = 'processando' and tentativa_id = p_tentativa
+     and iniciado_em > clock_timestamp() - interval '90 minutes';
+  return found;
+end $$;
+
 -- O robô devolve a rodada: grava as notas (sem perder o que já se sabia), o estado de cada série e quando
 -- consultar de novo (o horário do escritório no dia seguinte, ou daqui a p_espera_minutos quando a SEFAZ pediu)
 drop function if exists public.xml_nfce_concluir(uuid, jsonb, jsonb, text, text, integer, boolean);
-create or replace function public.xml_nfce_concluir(p_id uuid, p_series jsonb, p_notas jsonb, p_status text, p_mensagem text,
+create or replace function public.xml_nfce_concluir(p_id uuid, p_tentativa uuid, p_series jsonb, p_notas jsonb, p_status text, p_mensagem text,
                                                    p_espera_minutos integer default 0, p_reconsultado boolean default false)
 returns integer
 language plpgsql security definer set search_path = public as $$
@@ -2586,8 +2619,12 @@ declare
   m public.xml_nfce_monitor;
   v_novas integer := 0;
 begin
-  select * into m from public.xml_nfce_monitor where id = p_id;
-  if not found then return 0; end if;
+  select * into m from public.xml_nfce_monitor where id = p_id for update;
+  if not found or not m.ativo or m.status <> 'processando' or p_tentativa is null
+      or m.tentativa_id is distinct from p_tentativa or m.iniciado_em is null
+      or m.iniciado_em <= clock_timestamp() - interval '90 minutes' then
+    return null;
+  end if;
 
   with dados as (
     select n.* from jsonb_to_recordset(coalesce(p_notas, '[]'::jsonb)) as n(
@@ -2601,7 +2638,7 @@ begin
                                             reaproveitada, situacao_em)
     select m.org_id, d.chave, m.cnpj, coalesce(d.serie, substr(d.chave, 23, 3)), coalesce(d.numero, substr(d.chave, 26, 9)::integer),
            d.emissao, d.valor,
-           case when d.situacao in ('autorizada', 'cancelada', 'denegada') then d.situacao else 'autorizada' end,
+           case when d.situacao in ('autorizada', 'cancelada', 'denegada') then d.situacao else 'pendente' end,
            coalesce(d.protocolo, ''), d.autorizacao, coalesce(d.consumidor_doc, ''), coalesce(d.consumidor_nome, ''),
            coalesce(d.pdf_sefaz, false), coalesce(d.danfce, false), d.xml_importacao, coalesce(d.conferencia, ''),
            coalesce(d.reaproveitada, false), case when d.situacao_consultada then now() end
@@ -2613,7 +2650,8 @@ begin
       valor        = coalesce(excluded.valor, t.valor),
       -- cancelada vale mais que autorizada (o cancelamento pode ser visto antes ou depois)
       situacao     = case when t.situacao = 'cancelada' or excluded.situacao = 'cancelada' then 'cancelada'
-                          when excluded.situacao = 'denegada' then 'denegada' else t.situacao end,
+                          when t.situacao = 'denegada' or excluded.situacao = 'denegada' then 'denegada'
+                          when excluded.situacao = 'autorizada' then 'autorizada' else t.situacao end,
       protocolo    = coalesce(nullif(excluded.protocolo, ''), t.protocolo),
       autorizacao  = coalesce(excluded.autorizacao, t.autorizacao),
       consumidor_doc  = coalesce(nullif(excluded.consumidor_doc, ''), t.consumidor_doc),
@@ -2634,7 +2672,7 @@ begin
 
   -- estado de cada série (só das séries que a empresa já tem)
   update public.xml_nfce_series s set
-    maior_numero = greatest(coalesce(s.maior_numero, 0), coalesce(x.maior_numero, 0)),
+    maior_numero = greatest(s.maior_numero, x.maior_numero),
     menor_consultado = case when x.menor_consultado is null then s.menor_consultado
                             else least(coalesce(s.menor_consultado, x.menor_consultado), x.menor_consultado) end,
     vagos = coalesce(x.vagos, s.vagos),
@@ -2650,7 +2688,7 @@ begin
     reconsultar = case when p_reconsultado then false else reconsultar end,
     proxima_consulta = case when coalesce(p_espera_minutos, 0) > 0 then now() + make_interval(mins => p_espera_minutos)
                             else public.xml_nfe_proxima(org_id, now()) end,
-    iniciado_em = null, robo = null
+    iniciado_em = null, robo = null, tentativa_id = null
   where id = p_id;
   return v_novas;
 end $$;
@@ -2707,10 +2745,17 @@ returns jsonb language sql stable security invoker set search_path = '' as $$
      group by org_id, cnpj) r
 $$;
 
+grant select (id, status, ativo, tentativa_id, iniciado_em), update (status, iniciado_em, robo, tentativa_id)
+  on public.xml_nfce_monitor to service_role;
+
+revoke all on function public.xml_nfce_confirmar(uuid, uuid) from public, anon, authenticated;
+revoke all on function public.xml_nfce_devolver(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.xml_nfce_confirmar(uuid, uuid) to service_role;
+grant execute on function public.xml_nfce_devolver(uuid, uuid) to service_role;
 revoke all on function public.xml_nfce_pegar_monitor(text, integer) from public, anon, authenticated;
-revoke all on function public.xml_nfce_concluir(uuid, jsonb, jsonb, text, text, integer, boolean) from public, anon, authenticated;
+revoke all on function public.xml_nfce_concluir(uuid, uuid, jsonb, jsonb, text, text, integer, boolean) from public, anon, authenticated;
 grant execute on function public.xml_nfce_pegar_monitor(text, integer) to service_role;
-grant execute on function public.xml_nfce_concluir(uuid, jsonb, jsonb, text, text, integer, boolean) to service_role;
+grant execute on function public.xml_nfce_concluir(uuid, uuid, jsonb, jsonb, text, text, integer, boolean) to service_role;
 revoke all on function public.xml_nfce_consultar_agora(uuid) from public, anon;
 revoke all on function public.xml_nfce_pedir_reconsulta(uuid) from public, anon;
 revoke all on function public.xml_nfce_pedir_releitura(uuid, text) from public, anon;

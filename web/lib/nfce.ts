@@ -38,6 +38,7 @@ export const SITUACAO_EMPRESA_NFCE: Record<string, { nome: string; classe: strin
 };
 
 export const SITUACAO_NFCE: Record<string, { nome: string; classe: string }> = {
+  pendente: { nome: "Aguardando consulta", classe: "st-fila" },
   autorizada: { nome: "Autorizada", classe: "st-ok" },
   cancelada: { nome: "Cancelada", classe: "st-erro" },
   denegada: { nome: "Denegada", classe: "st-erro" },

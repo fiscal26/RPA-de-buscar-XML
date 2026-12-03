@@ -28,7 +28,10 @@ quando a consulta de protocolo e a consulta pública delas forem testadas (`nfce
   frente, do maior número conhecido até `tolerancia` números seguidos sem nota (padrão 5).
 - **Situação:** cada nota nova, as dos últimos 2 dias (prazo de cancelamento) e, quando o cliente pede
   "Reconsultar", as autorizadas dos últimos 120 dias. 100/150 = autorizada; 101/151/155 = cancelada.
-  Cancelada vale mais que autorizada no banco.
+  Cancelada vale mais que autorizada no banco. Se a rodada parar antes de consultar a situação, o banco
+  grava a chave como pendente na mesma transação do avanço da série. A próxima rodada tenta essas pendências
+  antes de procurar novos números. A reserva identifica cada tentativa e é conferida antes de publicar
+  arquivos, concluir ou devolver a consulta.
 - **Fora da sequência:** número menor autorizado depois de um maior, ou número vago que ganhou nota.
 
 ## Cuidados com a SVRS
@@ -53,7 +56,10 @@ quando a consulta de protocolo e a consulta pública delas forem testadas (`nfce
 
 ## Onde ficam os arquivos
 
-`<destino>/<Escritório>/Arquivos baixados/<ID>-<Nome>/<MMAAAA>/NFC-e Emitidas/`, no mês da emissão:
+`<destino>/Arquivos por empresa v2/portal/<org_UUID>/nfce_monitor/<cnpj_CNPJ>/<MMAAAA>/NFC-e Emitidas/`,
+no mês da emissão. Os sufixos legíveis dos diretórios são rótulos. As identidades são o UUID do escritório e o
+CNPJ da empresa. Os arquivos do caminho anterior continuam disponíveis onde foram gravados. Confira o
+compartilhamento de leitura da pasta v2 no Drive antes de ativar a entrega para clientes. Os arquivos incluem
 `<chave>_sefaz.pdf`, `<chave>_bobina.pdf` e `<chave>-nfce.xml` (só das notas conferidas). O ZIP da competência
 (`NFC-e AAAA-MM importacao.zip`) sai pelo portal, montado com os XML de importação gravados no banco.
 

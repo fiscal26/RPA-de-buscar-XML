@@ -18,7 +18,7 @@ function filhoAtivo(filhos: Filho[], caminho: string) {
 export default function MenuLateral({ itens, extras }: { itens: Item[]; extras: Item[] }) {
   const caminho = usePathname();
   const ativo = (href: string) => (href === "/painel" ? caminho === "/painel" : caminho.startsWith(href));
-  const link = (i: Item) => i.filhos?.length ? <Grupo key={i.href} item={i} caminho={caminho} /> : (
+  const link = (i: Item) => i.filhos?.length ? <Modulos key={i.href} item={i} caminho={caminho} /> : (
     <Link key={i.href} href={i.href} aria-current={ativo(i.href) ? "page" : undefined}>
       <Icone nome={i.icone} />
       <span>{i.nome}</span>
@@ -33,14 +33,14 @@ export default function MenuLateral({ itens, extras }: { itens: Item[]; extras: 
   );
 }
 
-function Grupo({ item, caminho }: { item: Item; caminho: string }) {
+function Modulos({ item, caminho }: { item: Item; caminho: string }) {
   const dentro = caminho === item.href || caminho.startsWith(`${item.href}/`);
   const [aberto, setAberto] = useState(dentro);
   useEffect(() => { if (dentro) setAberto(true); }, [dentro]);
   const atual = filhoAtivo(item.filhos!, caminho);
   const id = `grupo-${item.href.replace(/\W+/g, "-")}`;
   return (
-    <div className={`lateral-grupo${dentro ? " dentro" : ""}`}>
+    <div className={`lateral-modulos${dentro ? " dentro" : ""}`}>
       <button type="button" className="lateral-pai" aria-expanded={aberto} aria-controls={id} onClick={() => setAberto((a) => !a)}>
         <Icone nome={item.icone} />
         <span>{item.nome}</span>

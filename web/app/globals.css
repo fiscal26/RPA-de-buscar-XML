@@ -1202,16 +1202,17 @@ progress.progresso-nativo::-moz-progress-bar { background: var(--carimbo); borde
 .cadastro-individual legend { font-weight: 600; color: var(--forte); padding-inline: .35rem; }
 
 /* ---------- menu lateral: grupo com módulos (Monitor Fiscal > NF-e / NFC-e) ---------- */
-.lateral-grupo { display: flex; flex-direction: column; }
+.lateral-modulos { display: flex; flex-direction: column; min-inline-size: 0; max-inline-size: 100%; }
 .lateral-pai, button.lateral-pai { display: flex; align-items: center; gap: 0.75rem; padding: 0.7rem 0.85rem; border-radius: var(--raio); width: 100%;
   background: transparent; border: 0; color: var(--texto); font: 500 1rem/1.6 var(--fonte-texto); justify-content: flex-start; text-align: left; }
 .lateral-pai:hover, button.lateral-pai:hover { background: var(--papel); border: 0; }
 .lateral-pai .icone { color: var(--suave); flex: none; }
-.lateral-grupo.dentro > .lateral-pai { color: var(--forte); font-weight: 600; }
-.lateral-grupo.dentro > .lateral-pai .icone { color: var(--forte); }
+.lateral-modulos.dentro > .lateral-pai { color: var(--forte); font-weight: 600; }
+.lateral-modulos.dentro > .lateral-pai .icone { color: var(--forte); }
 .lateral-seta { margin-left: auto; display: grid; transition: transform 0.15s; }
 .lateral-pai[aria-expanded="true"] .lateral-seta { transform: rotate(180deg); }
 .lateral-filhos { list-style: none; margin: 0.1rem 0 0.35rem 1.6rem; padding: 0 0 0 0.6rem; border-left: 1px solid var(--linha); display: grid; gap: 0.1rem; }
+.lateral-filhos[hidden] { display: none; }
 .lateral .lateral-filhos a { padding: 0.45rem 0.6rem; gap: 0.6rem; align-items: flex-start; font-weight: 500; }
 .lateral-ponto { width: 6px; height: 6px; border-radius: 50%; background: var(--tinta-clara); flex: none; margin-top: 0.62rem; }
 .lateral-filho-texto { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
@@ -1221,12 +1222,18 @@ progress.progresso-nativo::-moz-progress-bar { background: var(--carimbo); borde
 .lateral .lateral-filhos a[aria-current="page"] .lateral-ponto { background: var(--carimbo); }
 @media (prefers-reduced-motion: reduce) { .lateral-seta { transition: none; } }
 @media (max-width: 860px) {
-  .lateral-grupo { flex-direction: row; align-items: center; }
-  .lateral-pai .lateral-seta { display: none; }
-  .lateral-filhos, .lateral-filhos[hidden] { display: flex; margin: 0; padding: 0 0 0 0.25rem; border-left: 1px solid var(--linha); }
-  .lateral .lateral-filhos a { white-space: nowrap; }
-  .lateral-filho-texto small { display: none; }
+  .lateral-modulos { flex: 0 0 auto; }
+  .lateral-itens > .lateral-modulos:has(.lateral-pai[aria-expanded="true"]) { grid-column: 1 / -1; }
+  .lateral .lateral-pai { min-height: 2.5rem; gap: 0.35rem; padding: 0.35rem 0.45rem; font-size: 0.875rem; line-height: 1.25; }
+  .lateral-filhos { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; padding: 0; border: 0; }
+  .lateral .lateral-filhos a { justify-content: center; padding: 0.4rem 0.45rem; white-space: normal; text-align: center; }
+  .lateral-ponto, .lateral-filho-texto small { display: none; }
   .lateral .lateral-filhos a[aria-current="page"]::before { display: none; }
+}
+@media (max-width: 640px) {
+  .lateral-pai > .icone { display: none; }
+  .lateral .lateral-pai { justify-content: center; text-align: center; padding-inline: 0.2rem; font-size: 0.8rem; }
+  .lateral-seta { margin-inline-start: 0; }
 }
 
 /* ---------- Monitor Fiscal · NFC-e ---------- */

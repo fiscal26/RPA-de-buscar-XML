@@ -5,13 +5,16 @@ import re
 import pytest
 
 import nfce
+from armazenamento import ContextoArmazenamento, abrir_empresa
 from test_nfse import _pfx, chaves  # noqa: F401 (fixture)
 
 CNPJ = "11222333000181"
+ORG = "00000000-0000-4000-8000-000000000001"
+OUTRA_ORG = "00000000-0000-4000-8000-000000000002"
 
 
-def chave(numero: int, aamm: str = "2611", serie: str = "001", tp: str = "1") -> str:
-    corpo = f"24{aamm}{CNPJ}65{serie}{numero:09d}{tp}{(numero * 7919) % 99_999_999:08d}"
+def chave(numero: int, aamm: str = "2611", serie: str = "001", tp: str = "1", cnpj: str = CNPJ) -> str:
+    corpo = f"24{aamm}{cnpj}65{serie}{numero:09d}{tp}{(numero * 7919) % 99_999_999:08d}"
     return corpo + nfce.dv(corpo)
 
 
@@ -152,7 +155,7 @@ def test_rodada_completa_com_documentos(tmp_path, monkeypatch):
     monkeypatch.setattr(rn, "abrir_por_chave", lambda ch, captcha, **kw: (pedidos_web.append(ch) or "", b"%PDF-1.4 falso", "ok"))
     monkeypatch.setattr(rn, "ler_pdf", lambda pdf: _dados_pdf(pedidos_web[-1]))
     monkeypatch.setattr(rn, "danfce_bobina", lambda d: b"%PDF-1.4 bobina")
-    empresa = {"id": "x", "nome": "Loja Exemplo", "cnpj": CNPJ, "codigo": "7", "danfe": True, "reconsultar": True,
+    empresa = {"id": "x", "org_id": ORG, "nome": "Loja Exemplo", "cnpj": CNPJ, "codigo": "7", "danfe": True, "reconsultar": True,
                "xml_referencia": _modelo_xml().decode(), "series": [{"serie": "001", "chave_referencia": chave(2581)}],
                "conhecidos": {}, "documentos": [], "situacao": []}
     r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 3, "tolerancia": 2}, captcha=object())
@@ -163,7 +166,9 @@ def test_rodada_completa_com_documentos(tmp_path, monkeypatch):
     assert por_numero[2583]["situacao"] == "cancelada" and 2583 not in [int(c[25:34]) for c in pedidos_web]
     assert por_numero[2581]["protocolo"] == "224260400002581" and por_numero[2581]["pdf_sefaz"] and por_numero[2581]["danfce"]
     assert "<nProt>224260400002581</nProt>" in por_numero[2581]["xml_importacao"] and por_numero[2581]["conferencia"] == ""
-    pasta = tmp_path / "Arquivos baixados" / "7-Loja Exemplo" / "112026" / nfce.PASTA_EMITIDAS
+    identidade = ContextoArmazenamento("portal", ORG, "nfce_monitor", "cnpj", CNPJ, "Loja Exemplo", "7")
+    with abrir_empresa(tmp_path, identidade, somente_leitura=True) as raiz:
+        pasta = raiz / "112026" / nfce.PASTA_EMITIDAS
     assert (pasta / f"{chave(2581)}_sefaz.pdf").exists() and (pasta / f"{chave(2581)}_bobina.pdf").exists()
     assert (pasta / f"{chave(2581)}-nfce.xml").exists()
     assert p["series"] == [{"serie": "001", "maior_numero": 2583, "menor_consultado": 2578, "vagos": []}]
@@ -178,12 +183,68 @@ def test_sem_chave_do_2captcha_entrega_chaves_e_avisa(tmp_path):
     assert "xml_importacao" not in p["notas"][0]  # sem documentos nesta rodada: o banco mantém o que tinha
 
 
-def test_limite_da_rodada_volta_em_15_minutos(tmp_path):
-    svrs = SvrsFalsa(_novembro())
-    empresa = {"nome": "Loja", "cnpj": CNPJ, "danfe": False, "series": [{"serie": "001", "chave_referencia": chave(2581)}]}
-    p = nfce.monitorar(_cliente(svrs, limite=6), empresa, tmp_path, {"historico": 30}).para_portal()
-    assert p["status"] == "ok" and p["espera_minutos"] == 15 and "limite de 6 consultas" in p["mensagem"]
+@pytest.mark.parametrize(("limite", "parar_em", "espera", "status"), [
+    (6, None, 15, "ok"),
+    (500, 7, 61, "erro"),
+])
+def test_pausa_persiste_as_descobertas_e_a_retomada_consulta_as_mesmas_chaves(tmp_path, limite, parar_em, espera, status):
+    notas = _novembro()
+    notas[2579] = {"chave": chave(2579)}
+    svrs = SvrsFalsa(notas, parar_em=parar_em)
+    empresa = {"nome": "Loja", "cnpj": CNPJ, "danfe": False, "conhecidos": {"001": [2581]},
+               "series": [{"serie": "001", "chave_referencia": chave(2581)}]}
+    p = nfce.monitorar(_cliente(svrs, limite=limite), empresa, tmp_path, {"historico": 30}).para_portal()
+    assert p["status"] == status and p["espera_minutos"] == espera
     assert p["series"][0]["menor_consultado"] == 2575
+    assert {n["numero"] for n in p["notas"]} == set(range(2575, 2581))
+    assert all(n["situacao"] == "pendente" and not n["situacao_consultada"] for n in p["notas"])
+
+    empresa["series"][0].update(p["series"][0])
+    empresa["conhecidos"]["001"] += [n["numero"] for n in p["notas"]]
+    empresa["situacao"] = [{**n, "pendente": True} for n in p["notas"]]
+    svrs = SvrsFalsa(notas)
+    retomada = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 30}).para_portal()
+    confirmadas = [n for n in retomada["notas"] if n["numero"] in range(2575, 2581)]
+    assert len(confirmadas) == 6
+    assert all(n["protocolo"] and n["situacao"] == "autorizada" for n in confirmadas)
+    assert svrs.pedidos[:6] == [n["chave"] for n in p["notas"]]
+    assert not set(svrs.pedidos[:6]).intersection(svrs.pedidos[6:])
+
+
+def test_documentos_isolam_identidades_e_rejeitam_publicacao_de_reserva_vencida(tmp_path, monkeypatch):
+    import nfce_rn_consulta as rn
+    pedidos = []
+    monkeypatch.setattr(rn, "abrir_por_chave", lambda ch, *a, **k: (pedidos.append(ch), b"PDF", "ok"))
+    monkeypatch.setattr(rn, "ler_pdf", lambda pdf: _dados_pdf(pedidos[-1]))
+    monkeypatch.setattr(rn, "danfce_bobina", lambda dados: b"bobina")
+    outro_cnpj = "19131243000197"
+    destinos = [
+        ContextoArmazenamento("portal", ORG, "nfce_monitor", "cnpj", CNPJ, "Loja", "7", "Conta / Azul"),
+        ContextoArmazenamento("portal", OUTRA_ORG, "nfce_monitor", "cnpj", CNPJ, "Loja", "7", "Conta : Azul"),
+        ContextoArmazenamento("portal", ORG, "nfce_monitor", "cnpj", outro_cnpj, "Loja", "7", "Conta / Azul"),
+    ]
+    legado = tmp_path / "Conta Azul" / "Arquivos baixados" / "7-Loja" / "112026" / nfce.PASTA_EMITIDAS
+    legado.mkdir(parents=True)
+    legado = legado / f"{chave(2581)}_sefaz.pdf"
+    legado.write_bytes(b"original")
+    pastas = set()
+    for contexto in destinos:
+        nota = nfce.NotaNfce(chave(2581, cnpj=contexto.documento), situacao="autorizada")
+        assert nfce.baixar_documentos(nota, object(), tmp_path, contexto, None) == ""
+        with abrir_empresa(tmp_path, contexto, somente_leitura=True) as raiz:
+            pastas.add(raiz)
+            assert (raiz / "112026" / nfce.PASTA_EMITIDAS / f"{nota.chave}_sefaz.pdf").read_bytes() == b"PDF"
+    assert len(pastas) == 3
+    assert legado.read_bytes() == b"original"
+
+    def vencida():
+        raise nfce.ReservaNfcePerdida
+
+    nota = nfce.NotaNfce(chave(2582), situacao="autorizada")
+    with pytest.raises(nfce.ReservaNfcePerdida):
+        nfce.baixar_documentos(nota, object(), tmp_path, destinos[0], None, confirmar_reserva=vencida)
+    assert not list(tmp_path.rglob(f"{nota.chave}_*.pdf"))
+    assert not nota.pdf_sefaz
 
 
 def test_tarefa_do_portal_abre_o_certificado(tmp_path, chaves):  # noqa: F811
