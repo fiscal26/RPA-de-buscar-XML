@@ -48,3 +48,11 @@ test('a ação de agendar de novo abre a origem da pendência', () => {
   assert.equal(acao.link, '/painel/agendar?origem=nfse');
   assert.match(acao.motivo, /Portal Nacional/);
 });
+
+test('empresa com pendência em duas origens conta como uma empresa e duas ações', () => {
+  // Revisão do PR 64 (P2): ATF com senha recusada e NFS-e fora do ar na mesma empresa.
+  const r = resumoPainel([{...nfse,status:'fora_do_ar'}, {...tarefa,status:'senha_invalida'}], agendamentos);
+  assert.equal(r.acoes.length, 2);
+  assert.equal(r.empresasComAcao, 1);
+  assert.equal(r.empresasOk, 0);
+});

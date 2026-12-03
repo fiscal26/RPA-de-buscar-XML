@@ -85,6 +85,7 @@ export function resumoPainel(tarefas: TarefaPainel[], agendamentos: AgendamentoP
   const acoes: Acao[] = [];
   const processadas = new Set<string>();
   const comPendencia = new Set<string>();
+  const comAcao = new Set<string>();  // empresas únicas que exigem intervenção (uma empresa pode ter várias ações)
   for (const t of ultima.values()) {
     const chave = t.empresaChave ?? t.ie;
     if (t.status === "pendente" || t.status === "processando") { comPendencia.add(chave); continue; }
@@ -92,13 +93,14 @@ export function resumoPainel(tarefas: TarefaPainel[], agendamentos: AgendamentoP
     const a = acaoDe(t);
     if (a) {
       comPendencia.add(chave);
+      comAcao.add(chave);
       acoes.push({ ie: t.ie, nome: t.nome, quando: t.concluido_em, ...a });
     }
   }
   const empresasOk = [...processadas].filter((chave) => !comPendencia.has(chave)).length;
   const finalizadas = realizadas + erros;
   return {
-    empresasProcessadas: processadas.size, empresasOk, acoes,
+    empresasProcessadas: processadas.size, empresasOk, acoes, empresasComAcao: comAcao.size,
     agendamentos: agendamentos.length, realizadas, erros, abertas,
     taxa: finalizadas ? Math.round((realizadas / finalizadas) * 100) : null,
     execucoes: agendamentos.map((a) => {
