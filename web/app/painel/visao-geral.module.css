@@ -132,7 +132,7 @@
 /* Certificados e MEI lado a lado; empilham em telas estreitas */
 .dupla { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1.5rem; }
 .dupla > .secao { min-width: 0; }
-.painelBloco { border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); padding: 0.75rem 0.85rem; }
+.painelBloco { border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); padding: 0.9rem 1rem; }
 
 /* Barra segmentada: proporção de vencidos, vencendo e válidos */
 .trilhoCert { display: flex; gap: 2px; block-size: 8px; border-radius: 4px; overflow: hidden; background: var(--carbono); }
@@ -149,14 +149,31 @@
 
 /* Listas curtas (certificados que vencem primeiro, MEIs em alerta) */
 .listaCompacta { list-style: none; margin: 0.75rem 0 0; padding: 0; }
-.painelBloco.listaCompacta, .listaCompacta.painelBloco { margin: 0; padding-block: 0.25rem; }
-.listaCompacta li { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding-block: 0.55rem; }
+/* lista que é o próprio quadro: recuo lateral igual ao dos outros quadros (antes .listaCompacta zerava o padding) */
+.listaCompacta.painelBloco { margin: 0; padding: 0.15rem 1rem; }
+.listaCompacta li { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding-block: 0.7rem; }
 .listaCompacta li + li { border-block-start: 1px solid var(--linha); }
 .itemNome { display: grid; min-width: 0; font-size: 0.9rem; }
 .itemNome > b, .itemNome > a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .itemNome > span { color: var(--suave); font-size: 0.8rem; white-space: nowrap; }
 .listaCompacta :global(.status) { flex: none; white-space: nowrap; border-radius: 5px; font-size: 0.76rem; }
-.itemMais { color: var(--suave); font-size: 0.84rem; justify-content: flex-start !important; }
+.listaCompacta .itemMais { justify-content: flex-start; font-size: 0.86rem; }
+.itemMais a { font-weight: 600; }
+
+/* MEI: nome e situação na primeira linha, medida embaixo, medidor do limite ocupando a largura */
+.listaCompacta .mei { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.15rem 0.75rem; }
+.mei :global(.status) { margin-block-start: 0.1rem; }
+.medidor {
+  grid-column: 1 / -1; position: relative; display: block; block-size: 6px; margin-block-start: 0.45rem;
+  border-radius: 3px; background: var(--carbono);
+}
+.medidor::after { /* marco dos 100% do limite (100 / 120 da escala) */
+  content: ""; position: absolute; inset-block: -3px; inset-inline-start: calc(100% / 1.2); inline-size: 2px;
+  border-radius: 1px; background: var(--forte);
+}
+.medidor > span { display: block; block-size: 100%; border-radius: 3px; }
+.medidorPerto { background: var(--ocre, var(--alerta)); }
+.medidorAcima { background: var(--erro); }
 
 /* Atividade recente: uma linha por acontecimento */
 .atividade { list-style: none; margin: 0; padding: 0; border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); overflow: hidden; }

@@ -289,3 +289,20 @@ e à identidade do LotiVisse, sem copiar o visual. Ela escolheu os quatro blocos
 - **O tema escuro não mudou.**
 - **Validação:** `typecheck` ok; `node --test` 126/126; `test:interface` 17/17, com o axe nos dois
   temas.
+
+## Refino dos blocos de MEI e certificados (04/12/2026)
+
+Pedido da Dra. Marcella: o texto do bloco "MEI perto do limite" encostava na borda.
+
+- **Causa:** `.listaCompacta { padding: 0 }` vinha depois de `.painelBloco` e zerava o recuo lateral
+  quando a lista era o próprio quadro. A regra `.listaCompacta.painelBloco` agora dá 1rem de recuo,
+  igual ao dos outros quadros. Os quadros passaram a 0,9rem × 1rem e as linhas, a 0,7rem.
+- **Medidor do limite em cada MEI:**
+  - uma barra fina em escala até 120%, que é onde a consequência muda, com um traço nos 100% do limite
+    legal;
+  - a cor segue a situação: ocre para perto, vermelho para acima;
+  - é decorativo para leitores de tela (`aria-hidden`); o percentual já está no texto.
+- **"e mais N"** virou um link que diz para onde leva: "Ver os outros N no monitoramento" e "Ver os
+  outros N em Certificados".
+- **Validação:** `typecheck` ok; `node --test` 126/126; `test:interface` 17/17; detector do Impeccable
+  sem achados. O visual foi conferido com MEIs de exemplo injetados só numa cópia temporária local.

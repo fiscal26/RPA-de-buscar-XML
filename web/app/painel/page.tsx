@@ -261,7 +261,9 @@ export default async function Inicio() {
                       </span>
                     </li>
                   ))}
-                  {certs.maisAtencao > 0 && <li className={css.itemMais}>e mais {numero(certs.maisAtencao)}</li>}
+                  {certs.maisAtencao > 0 && (
+                    <li className={css.itemMais}><Link href="/painel/certificados">Ver {certs.maisAtencao === 1 ? "o outro" : `os outros ${numero(certs.maisAtencao)}`} em Certificados</Link></li>
+                  )}
                 </ul>
               )}
             </div>
@@ -279,15 +281,23 @@ export default async function Inicio() {
             ) : (
               <ul className={`${css.listaCompacta} ${css.painelBloco}`}>
                 {alertasMei.itens.map((m) => (
-                  <li key={`${m.org}-${m.ie}`}>
+                  <li key={`${m.org}-${m.ie}`} className={css.mei}>
                     <span className={css.itemNome}>
                       <Link href={`/painel/mei/${m.ie}?ano=${ano}${admin ? `&org=${m.org}` : ""}`}>{m.nome || "MEI"}</Link>
                       <span>{m.medida === "compras" ? "Compras" : "Faturamento"}: {Math.round(m.pct * 100)}% do limite</span>
                     </span>
                     <span className={`status ${NIVEIS[m.ano.nivel].classe}`}>{NIVEIS[m.ano.nivel].nome}</span>
+                    {/* medidor do limite: escala até 120% (onde a consequência muda); o traço marca os 100% */}
+                    <span className={css.medidor} aria-hidden="true">
+                      <span className={m.pct >= 1 ? css.medidorAcima : css.medidorPerto} style={{ inlineSize: `${(Math.min(m.pct, 1.2) / 1.2) * 100}%` }} />
+                    </span>
                   </li>
                 ))}
-                {alertasMei.total > alertasMei.itens.length && <li className={css.itemMais}>e mais {numero(alertasMei.total - alertasMei.itens.length)}</li>}
+                {alertasMei.total > alertasMei.itens.length && (
+                  <li className={css.itemMais}>
+                    <Link href="/painel/mei">Ver {alertasMei.total - alertasMei.itens.length === 1 ? "o outro" : `os outros ${numero(alertasMei.total - alertasMei.itens.length)}`} no monitoramento</Link>
+                  </li>
+                )}
               </ul>
             )}
           </section>
