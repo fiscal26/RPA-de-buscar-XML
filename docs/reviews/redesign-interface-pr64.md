@@ -306,3 +306,26 @@ Pedido da Dra. Marcella: o texto do bloco "MEI perto do limite" encostava na bor
   outros N em Certificados".
 - **Validação:** `typecheck` ok; `node --test` 126/126; `test:interface` 17/17; detector do Impeccable
   sem achados. O visual foi conferido com MEIs de exemplo injetados só numa cópia temporária local.
+
+## Novo logotipo (04/12/2026)
+
+- **Pedido:** a Dra. Marcella pediu para trocar o logo pelo da imagem de marca: o "LV", com o L em
+  petróleo e o V em ocre cujo braço direito sobe como uma seta, e o nome "Lotivisse".
+- **Símbolo** (`components/Simbolo.tsx`):
+  - três polígonos num viewBox 52 × 40;
+  - as cores vêm das classes `.simbolo-l`, `.simbolo-v` e `.simbolo-seta` com os tokens `--logo-*`;
+  - sobre fundo escuro (barra do painel e tema escuro), o L usa o petróleo claro `#4f9fb8`, para não
+    sumir.
+- **Nome:** "Lotivisse" em Montserrat 700. A fonte é hospedada no portal (`public/fontes/`, licença
+  OFL em `OFL-montserrat.txt`), declarada em `app/fontes.css` e usada só no logotipo
+  (`--fonte-marca`). Saiu o traço amarelo sob o "V".
+- **Mesma marca em todos os lugares:**
+  - ícone da aba (`app/icon.svg`);
+  - imagem de compartilhamento (`app/opengraph-image.tsx`);
+  - marca grande do rodapé do site;
+  - símbolo do robô no rodapé dos DANFEs (`robo/pdf_fiscal.simbolo_png`), desenhado com os mesmos
+    polígonos.
+- **O nome da empresa nos textos não mudou;** muda só o logotipo.
+- **Validação:**
+  - portal: `typecheck` ok; `node --test` 126/126; build ok; `test:interface` 17/17;
+  - robô: 246 passed, 20 skipped e os 2 erros já conhecidos de `test_gravador`.

@@ -17,18 +17,20 @@ RODAPE_ATF = f"PDF gerado do XML pela LotiVisse Sistemas  ·  {SITE}"
 
 @lru_cache(maxsize=1)
 def simbolo_png() -> bytes:
-    """O símbolo da LotiVisse (o mesmo do portal: quadrado azul-marinho com o visto amarelo), desenhado em PNG."""
+    """O símbolo da Lotivisse (o mesmo do portal: "L" em petróleo e "V" em ocre com a seta, sobre quadrado
+    azul-marinho), desenhado em PNG a partir dos mesmos polígonos do web/app/icon.svg (viewBox 52 x 52)."""
     from PIL import Image, ImageDraw
-    lado, escala = 32, 16
+    lado, escala = 52, 10
     img = Image.new("RGBA", (lado * escala, lado * escala), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle((0, 0, lado * escala - 1, lado * escala - 1), radius=8 * escala, fill="#13294b")
-    pontos = [(x * escala, y * escala) for x, y in ((8.2, 16.4), (13.6, 22), (24.4, 9.6))]
-    largura = round(4.4 * escala)
-    d.line(pontos, fill="#f6d35b", width=largura, joint="curve")
-    for x, y in (pontos[0], pontos[-1]):  # pontas arredondadas
-        r = largura / 2
-        d.ellipse((x - r, y - r, x + r, y + r), fill="#f6d35b")
+    d.rounded_rectangle((0, 0, lado * escala - 1, lado * escala - 1), radius=12 * escala, fill="#0e2f45")
+    formas = (
+        ("#4f9fb8", ((3, 5), (12, 5), (12, 28), (25, 28), (25, 36), (3, 36))),
+        ("#b9802c", ((15.5, 5), (24.1, 5), (30.5, 24.3), (26.2, 36), (22.8, 36))),
+        ("#d4973a", ((20.5, 36), (29.5, 36), (41, 16.5), (44.6, 18.9), (47, 2.5), (31.6, 9.6), (35.1, 12))),
+    )
+    for cor, pontos in formas:
+        d.polygon([(x * escala, (y + 6) * escala) for x, y in pontos], fill=cor)
     img = img.resize((128, 128), Image.LANCZOS)
     saida = io.BytesIO()
     img.save(saida, "PNG")

@@ -42,6 +42,10 @@
   --fonte-titulo: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
   --fonte-texto: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   --fonte-caminho: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  --fonte-marca: "Montserrat", "Segoe UI", system-ui, sans-serif;
+  --logo-l: #1b5b70;
+  --logo-v: #b9802c;
+  --logo-seta: #d4973a;
 
   --raio: 6px;
   --raio-painel: 8px;
@@ -76,6 +80,7 @@
   color-scheme: dark;
   --lateral-fundo: var(--superficie);
   --lateral-hover: var(--carbono);
+  --logo-l: #4f9fb8;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -101,16 +106,13 @@ mark { background: var(--marca-texto); color: var(--acao-texto); padding: 0 0.15
 
 /* ---------- marca ---------- */
 .marca { text-decoration: none; color: var(--forte); display: inline-flex; align-items: center; }
-.logo { font-family: var(--fonte-titulo); font-weight: 800; font-size: 1.35rem; letter-spacing: -0.03em; color: var(--forte); display: inline-flex; align-items: center; gap: 0.55rem; line-height: 1; }
-.logo-nome { position: relative; isolation: isolate; }
-.simbolo { flex: none; display: block; }
-.simbolo rect { fill: var(--simbolo-fundo); }
-.logo-v { position: relative; }
-.logo-v::after { /* o traço de marca-texto sob o "V" */
-  content: ""; position: absolute; left: -0.04em; bottom: 0.12em; width: 0.62em; height: 0.28em;
-  background: var(--marca-texto); z-index: -1; border-radius: 2px;
-}
-.logo-grande { font-size: 2.2rem; }
+.logo { font-family: var(--fonte-marca); font-weight: 700; font-size: 1.3rem; letter-spacing: -0.015em; color: var(--forte); display: inline-flex; align-items: center; gap: 0.5rem; line-height: 1; }
+.logo-nome { position: relative; }
+.simbolo { flex: none; display: block; overflow: visible; }
+.simbolo-l { fill: var(--logo-l); }
+.simbolo-v { fill: var(--logo-v); }
+.simbolo-seta { fill: var(--logo-seta); }
+.logo-grande { font-size: 2.1rem; }
 
 /* ---------- botões ---------- */
 button, .botao {
@@ -223,10 +225,9 @@ button.perigo:hover { background: var(--erro-fundo); }
 .rodape p { margin: 0; }
 .rodape-aviso { flex-basis: 100%; font-size: 0.8rem; }
 .rodape .marca-gigante { max-width: var(--largura); margin: 2.5rem auto -0.16em; padding: 0 1.5rem; display: flex; align-items: center; gap: clamp(0.8rem, 2vw, 1.6rem);
-  font-family: var(--fonte-titulo); font-weight: 800; letter-spacing: -0.055em; line-height: 0.9; font-size: clamp(4.2rem, 15vw, 13.5rem); color: var(--forte); user-select: none; }
-.marca-gigante .simbolo { width: 0.78em; height: 0.78em; }
+  font-family: var(--fonte-marca); font-weight: 700; letter-spacing: -0.035em; line-height: 0.9; font-size: clamp(4.2rem, 15vw, 13.5rem); color: var(--forte); user-select: none; }
+.marca-gigante .simbolo { width: 1.01em; height: 0.78em; }
 .marca-gigante > span { position: relative; isolation: isolate; }
-.marca-gigante .logo-v::after { height: 0.11em; bottom: 0.1em; width: 0.6em; }
 
 @media (max-width: 960px) {
   .heroi { grid-template-columns: 1fr; gap: 2.5rem; }
@@ -316,6 +317,7 @@ button.perigo:hover { background: var(--erro-fundo); }
   padding-inline: 1rem; position: sticky; top: 0; z-index: 5;
 }
 .marca-clara .logo { color: #fff; }
+.marca-clara { --logo-l: #4f9fb8; } /* barra escura: L em petróleo claro */
 .barra, .vitrine, .entrada-lado { --simbolo-fundo: #353a37; --foco: var(--marca-texto); }
 .avatar { width: 30px; height: 30px; border-radius: 50%; background: #363e3b; color: #fff; display: grid; place-items: center; font-weight: 600; font-size: 0.85rem; flex: none; }
 .barra-nome { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; font-weight: 600; font-size: 0.88rem; }
