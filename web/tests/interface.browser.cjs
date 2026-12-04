@@ -371,6 +371,47 @@ async function acessivel(page, seletor = 'main') {
     assert.equal(await page.locator('.perfil-botao').getAttribute('aria-expanded'), 'false');
     await acessivel(page);
   });
+  await teste('Menu lateral recolhe, abre ao passar o mouse ou com Tab e lembra a escolha', async () => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto(`${url}/painel`);
+    const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
+    const largura = () => menu.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    const conteudo = () => page.locator('main').evaluate((el) => Math.round(el.getBoundingClientRect().left));
+    const aberto = await largura();
+    await menu.getByRole('button', { name: 'Recolher menu', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('data-menu'), 'recolhido');
+    await page.mouse.move(900, 500);
+    await page.waitForTimeout(400);
+    assert.ok(await largura() < 70, `recolhido: ${await largura()}px`);
+    assert.ok(await conteudo() < aberto, 'o conteúdo ganha o espaço do menu');
+    // os itens continuam com nome para leitores de tela
+    await menu.getByRole('link', { name: 'Agendamentos', exact: true }).waitFor();
+    const antes = await conteudo();
+    await menu.hover();
+    await page.waitForTimeout(500);
+    assert.ok(await largura() > 180, `aberto no hover: ${await largura()}px`);
+    assert.equal(await conteudo(), antes, 'abrir no hover não empurra a página');
+    assert.ok(await menu.getByText('Monitor Fiscal', { exact: true }).isVisible());
+    await page.mouse.move(900, 500);
+    await page.waitForTimeout(400);
+    assert.ok(await largura() < 70);
+    await page.reload();
+    assert.equal(await page.locator('html').getAttribute('data-menu'), 'recolhido');
+    assert.ok(await largura() < 70, 'a escolha persiste ao recarregar');
+    await menu.getByRole('link', { name: 'Início', exact: true }).focus();
+    await page.keyboard.press('Tab');
+    await page.waitForTimeout(500);
+    assert.ok(await largura() > 180, 'abre ao navegar com o teclado');
+    await acessivel(page, '.lateral');
+    await menu.getByRole('button', { name: 'Manter menu aberto', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('data-menu'), null);
+    await page.mouse.move(900, 500);
+    await page.waitForTimeout(300);
+    assert.equal(await largura(), aberto);
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await menu.getByRole('button', { name: /menu/ }).isVisible(), false, 'no celular o menu não recolhe');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
   await teste('Falha de notificações mostra erro e permite tentar novamente', async () => {
     await page.route('**/api/notificacoes', (route) => route.fulfill({ status: 503, body: '{}' }));
     await page.locator('.sino-botao').click();

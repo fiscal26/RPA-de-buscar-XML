@@ -24,7 +24,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = { themeColor: "#181b1c" };
 
 // O tema escolhido é aplicado antes da primeira pintura.
-const TEMA_INICIAL = `try{if(localStorage.getItem("tema")==="claro")document.documentElement.dataset.tema="claro"}catch(e){}`;
+const TEMA_INICIAL = `try{if(localStorage.getItem("tema")==="claro")document.documentElement.dataset.tema="claro";if(localStorage.getItem("menu")==="recolhido")document.documentElement.dataset.menu="recolhido"}catch(e){}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

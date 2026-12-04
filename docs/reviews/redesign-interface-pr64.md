@@ -151,3 +151,29 @@ com os dados fictícios dos testes, cobrindo 16 telas em 1440 e 390 px, nos tema
 - `npm run typecheck` ok; `node --test tests/*.test.cjs` 123/123; `npm run build` ok;
   `npm run test:interface` 16/16.
 - Medição de rolagem horizontal em 390 px: nenhuma tela com a página mais larga que a janela.
+
+## Menu lateral recolhível (04/12/2026)
+
+Pedido da Dra. Marcella: poder recolher o menu da esquerda e abri-lo só ao passar o mouse.
+
+- **Botão:** "Recolher menu" fica no pé do menu, só no computador (acima de 860 px). No celular o menu
+  continua em grade no topo.
+- **Recolhido:**
+  - o menu vira uma faixa de 3,6rem só com os ícones, e o item da página atual continua destacado;
+  - os títulos dos grupos e os nomes dos itens ficam visualmente escondidos, mas continuam disponíveis
+    para leitores de tela e como nome dos links.
+- **Abrir:**
+  - o menu abre ao passar o mouse, com atraso de 120 ms para não abrir sem querer, ou ao navegar com
+    Tab (`:has(:focus-visible)`);
+  - ele se abre **por cima** do conteúdo, com sombra, sem empurrar a página;
+  - ao sair, recolhe de novo;
+  - um clique com o mouse num item não o prende aberto.
+- **"Manter menu aberto":** desfaz o recolhimento.
+- **Preferência:** fica no navegador de cada pessoa (`localStorage` "menu") e é aplicada antes da
+  primeira pintura, junto com o tema (`app/layout.tsx`), sem piscar. Ela vale só para o navegador
+  daquela pessoa.
+- **Movimento reduzido:** sem animação.
+- **Teste de interface novo:** "Menu lateral recolhe, abre ao passar o mouse ou com Tab e lembra a
+  escolha". Ele cobre a largura recolhida e aberta, o conteúdo sem deslocamento no hover, a persistência
+  ao recarregar, a abertura pelo teclado, o axe e a ausência do botão no celular.
+- **Validação:** `typecheck` ok, `node --test` 123/123, build ok, `test:interface` 17/17.
