@@ -9,7 +9,7 @@
 /* Estado do robô (só administrador) */
 .robo {
   display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 1.2rem; min-height: 3.2rem;
-  border-block: 1px solid var(--linha); background: var(--superficie); padding: 0.6rem 0.85rem; margin-bottom: 1.35rem;
+  border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); padding: 0.6rem 0.85rem; margin-bottom: 1.35rem;
 }
 .roboEstado { display: flex; align-items: center; gap: 0.55rem; }
 .robo h2 { margin: 0; font: 600 1rem/1.4 var(--fonte-texto); }
@@ -26,15 +26,16 @@
 .secaoTopo { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0.4rem 1rem; margin-block-end: 0.5rem; }
 .secaoTopo h2 { margin: 0; font-size: 1.22rem; }
 .contagem { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--alerta); font-size: 0.875rem; font-weight: 600; }
-.vazio { padding: 0.7rem 0; color: var(--suave); border-block-start: 1px solid var(--linha); margin: 0; display: flex; align-items: center; gap: 0.5rem; }
+.vazio { padding: 0.7rem 0.85rem; color: var(--suave); border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); margin: 0; display: flex; align-items: center; gap: 0.5rem; }
 .vazio :global(.icone) { color: var(--carimbo); }
 
 /* Pendências: cada item tem borda em cima; a lista fecha com a borda de baixo (sem :last-child) */
-.pendencias { margin: 0; padding: 0; list-style: none; border-block-end: 1px solid var(--linha); }
+.pendencias { margin: 0; padding: 0; list-style: none; border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); overflow: hidden; }
 .pendencia {
   display: grid; grid-template-columns: minmax(12rem, 0.65fr) minmax(15rem, 1.4fr) auto;
-  align-items: center; gap: 0.55rem 1rem; padding: 0.65rem 0.8rem; border-block-start: 1px solid var(--linha);
+  align-items: center; gap: 0.55rem 1rem; padding: 0.65rem 0.8rem;
 }
+.pendencia + .pendencia { border-block-start: 1px solid var(--linha); }
 .pendenciaEmpresa, .pendenciaMotivo { min-width: 0; display: grid; overflow-wrap: anywhere; font-size: 0.9rem; }
 .pendenciaEmpresa span, .pendenciaEmpresa time, .pendenciaMotivo span { color: var(--suave); font-size: 0.84rem; }
 .pendenciaMotivo { max-width: 74ch; }
@@ -44,7 +45,7 @@
 /* Indicadores: as divisórias vêm do espaço de 1px da grade, então valem em qualquer número de colunas */
 .indicadores {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.15fr); gap: 1px;
-  background: var(--linha); border-block: 1px solid var(--linha); margin: 0;
+  background: var(--linha); border: 1px solid var(--linha); border-radius: var(--raio-painel); overflow: hidden; margin: 0;
 }
 .indicador { min-width: 0; padding: 0.72rem 0.85rem; background: var(--superficie); }
 .indicador dt { color: var(--suave); font-size: 0.84rem; font-weight: 600; }
@@ -64,7 +65,7 @@
 /* O preenchimento da célula de linha vem da regra geral .tabela-adaptavel (1rem), como antes da refatoração. */
 .execucoes th a { display: inline-flex; align-items: center; gap: 0.3rem; font-weight: 600; min-height: 1.5rem; }
 .execucoes .num { text-align: end; }
-.execucoes .emCurso { color: var(--selecao-texto); font-weight: 600; }
+.execucoes .emCurso { color: var(--tinta-2); font-weight: 600; }
 .execucoes time { color: var(--suave); }
 @container (max-width: 700px) {
   :global(.tabela-adaptavel).execucoes table { min-width: 0; }
@@ -84,7 +85,7 @@
 }
 
 /* Primeiros passos */
-.configuracao { border-block: 1px solid var(--linha); margin: 0; }
+.configuracao { border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); margin: 0; overflow: hidden; }
 .configuracao summary { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.9rem; padding: 0.65rem 0.8rem; list-style: none; }
 .configuracao summary::-webkit-details-marker { display: none; }
 .configuracao summary:hover { background: var(--carbono); }
@@ -105,7 +106,7 @@
   .taxa { grid-column: 1 / -1; }
 }
 @container painel (max-width: 620px) {
-  .pendencia { grid-template-columns: minmax(0, 1fr); padding-inline: 0; }
+  .pendencia { grid-template-columns: minmax(0, 1fr); }
   .pendenciaEmpresa { display: flex; flex-wrap: wrap; gap: 0 0.7rem; }
   .pendenciaEmpresa b { flex-basis: 100%; }
   .roboLink { margin-inline-start: 0; }
@@ -131,7 +132,7 @@
 /* Certificados e MEI lado a lado; empilham em telas estreitas */
 .dupla { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1.5rem; }
 .dupla > .secao { min-width: 0; }
-.painelBloco { border-block: 1px solid var(--linha); background: var(--superficie); padding: 0.75rem 0.85rem; }
+.painelBloco { border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); padding: 0.75rem 0.85rem; }
 
 /* Barra segmentada: proporção de vencidos, vencendo e válidos */
 .trilhoCert { display: flex; gap: 2px; block-size: 8px; border-radius: 4px; overflow: hidden; background: var(--carbono); }
@@ -158,7 +159,7 @@
 .itemMais { color: var(--suave); font-size: 0.84rem; justify-content: flex-start !important; }
 
 /* Atividade recente: uma linha por acontecimento */
-.atividade { list-style: none; margin: 0; padding: 0; border-block: 1px solid var(--linha); background: var(--superficie); }
+.atividade { list-style: none; margin: 0; padding: 0; border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); overflow: hidden; }
 .atividade li {
   display: grid; grid-template-columns: 5.5rem minmax(10rem, 0.9fr) minmax(0, 1.6fr) auto; align-items: center;
   gap: 0.4rem 1rem; padding: 0.6rem 0.85rem;

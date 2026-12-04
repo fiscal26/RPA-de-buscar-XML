@@ -267,3 +267,25 @@ e à identidade do LotiVisse, sem copiar o visual. Ela escolheu os quatro blocos
   - `typecheck` ok; `node --test` 126/126; build ok;
   - `test:interface` 17/17, com verificações dos atalhos e dos três blocos;
   - detector do Impeccable sem achados.
+
+## Paleta da marca no tema claro e quadros com moldura (04/12/2026)
+
+- **Moldura completa em todos os quadros:**
+  - a Dra. Marcella notou que só as tabelas tinham moldura;
+  - agora o estado do robô, as pendências, os indicadores, certificados, MEI, atividade recente, primeiros
+    passos e as mensagens de vazio usam `border` com `--raio-painel`, como as tabelas;
+  - as faixas de números do MEI e do Monitor também;
+  - as divisórias internas ficaram em `li + li`.
+- **Tema claro com a paleta da marca** enviada por ela:
+  - petróleo `#1b5b70` (confiança): links, foco e `--tinta-2`;
+  - ocre `#d4973a` (energia): botão principal, com texto marinho;
+  - verde `#16a57a` (sucesso), com o tom de texto `#0f7a5a` para manter o contraste AA;
+  - cinza de respiro: fundos sutis e linhas (`--carbono` `#eef2f2`, `--linha` `#d6dddd`);
+  - marinho `#0e2f45`: títulos e texto forte;
+  - fundo branco (`--papel` e `--superficie` `#ffffff`);
+  - o alerta passou a ser um âmbar mais frio (`#9a5a10`).
+- **O menu lateral continua quente,** como ela pediu: os tokens próprios `--lateral-fundo` `#fffbf2` e
+  `--lateral-hover`, mais o selecionado `#f4edda`/`#594500`.
+- **O tema escuro não mudou.**
+- **Validação:** `typecheck` ok; `node --test` 126/126; `test:interface` 17/17, com o axe nos dois
+  temas.

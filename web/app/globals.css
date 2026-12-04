@@ -1,33 +1,42 @@
 /* LotiVisse · superfícies, ação e estados compartilhados. */
 :root {
-  --tinta: #252826;
-  --tinta-2: #3b5149;
-  --tinta-clara: #80857e;
+  /* Tema claro com a paleta da marca: petróleo (confiança), ocre (energia), verde (sucesso), cinza de respiro
+     e marinho nos textos fortes; fundo branco. O menu lateral mantém o tom quente (--lateral-*). */
+  --petroleo: #1b5b70;
+  --ocre: #d4973a;
+  --verde-marca: #16a57a;
+  --respiro: #d9dfdf;
+  --marinho: #0e2f45;
+  --tinta: #0e2f45;
+  --tinta-2: #1b5b70;
+  --tinta-clara: #7d8b90;
   --noite: #191c1d;
-  --papel: #f5f4ef;
-  --superficie: #fffefa;
-  --carbono: #ebeae3;
-  --linha: #d5d5cd;
-  --borda-campo: #878982;
-  --texto: #292c2a;
-  --suave: #535955;
-  --forte: #1b211e;
+  --papel: #ffffff;
+  --superficie: #ffffff;
+  --carbono: #eef2f2;
+  --linha: #d6dddd;
+  --borda-campo: #7f8b8f;
+  --texto: #1d3240;
+  --suave: #4c5f68;
+  --forte: #0e2f45;
   --marca-texto: #f6d35b;
-  --acao: var(--marca-texto);
-  --acao-texto: #221e12;
-  --acao-hover: #ffe07c;
+  --acao: var(--ocre);
+  --acao-texto: #0e2f45;
+  --acao-hover: #e2a94f;
   --selecionado: #f4edda;
   --selecao-texto: #594500;
-  --carimbo: #226644;
-  --carimbo-fundo: #e5f0e7;
-  --alerta: #924218;
-  --alerta-fundo: #f8e9de;
+  --lateral-fundo: #fffbf2;
+  --lateral-hover: #f6efdf;
+  --carimbo: #0f7a5a;
+  --carimbo-fundo: #e2f4ec;
+  --alerta: #9a5a10;
+  --alerta-fundo: #fbf0dd;
   --erro: #a1292a;
   --erro-fundo: #f8e5e5;
   --sino-fundo: #a1292a;
   --sombra: #1d222338;
   --simbolo-fundo: #252826;
-  --foco: #795a04;
+  --foco: #1b5b70;
   color-scheme: light;
 
   --fonte-titulo: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
@@ -65,6 +74,8 @@
   --simbolo-fundo: #353a37;
   --foco: var(--marca-texto);
   color-scheme: dark;
+  --lateral-fundo: var(--superficie);
+  --lateral-hover: var(--carbono);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -315,7 +326,7 @@ button.perigo:hover { background: var(--erro-fundo); }
 .pular-conteudo { position: fixed; inset: 0.5rem auto auto 0.5rem; z-index: 60; padding: 0.6rem 1rem; color: var(--acao-texto); background: var(--acao); }
 .pular-conteudo:not(:focus) { clip-path: inset(50%); }
 .lateral {
-  background: var(--superficie); border-inline-end: 1px solid var(--linha); min-width: 0;
+  background: var(--lateral-fundo, var(--superficie)); border-inline-end: 1px solid var(--linha); min-width: 0;
   padding: 0.9rem 0.55rem; display: flex; flex-direction: column; gap: 0.65rem;
   position: sticky; top: var(--altura-barra); height: calc(100dvh - var(--altura-barra)); overflow: auto;
   scrollbar-color: var(--borda-campo) var(--superficie);
@@ -333,7 +344,7 @@ button.perigo:hover { background: var(--erro-fundo); }
   text-decoration: none; font-weight: 500; transition: background-color 150ms, color 150ms;
 }
 .lateral a .icone { color: var(--suave); flex: none; width: 18px; height: 18px; }
-.lateral a:hover { background: var(--carbono); }
+.lateral a:hover { background: var(--lateral-hover, var(--carbono)); }
 .lateral a[aria-current="page"] { background: var(--selecionado); color: var(--selecao-texto); font-weight: 600; }
 .lateral a[aria-current="page"] .icone { color: currentColor; }
 .lateral-recolher {
@@ -691,7 +702,7 @@ input[type="file"]::file-selector-button:hover { background: var(--carbono); }
 /* faturamento e compras: par validado (azul/verde-água, daltonismo ok), com o mesmo passo no tema escuro */
 :root { --s-fat: #2a78d6; --s-comp: #1baf7a; }
 :root[data-tema="escuro"] { --s-fat: #3987e5; --s-comp: #199e70; }
-.mei-numeros, .monitor-numeros { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--superficie); border-block: 1px solid var(--linha); margin: 0 0 1.25rem; }
+.mei-numeros, .monitor-numeros { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--superficie); border: 1px solid var(--linha); border-radius: var(--raio-painel); overflow: hidden; margin: 0 0 1.25rem; }
 :is(.mei-numeros, .monitor-numeros) > * + * { border-inline-start: 1px solid var(--linha); }
 @container painel (max-width: 650px) {
   .mei-numeros, .painel-numeros.monitor-numeros { grid-template-columns: repeat(2, minmax(0, 1fr)); }
