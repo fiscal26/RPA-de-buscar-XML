@@ -17,7 +17,7 @@ export default function FormCertificado({ organizacoes }: { organizacoes?: Org[]
   return (
     <Formulario ref={form} action={acao} className="formulario">
       {estado && <div className={`faixa ${estado.erro ? "erro" : "ok"}`} role={estado.erro ? "alert" : "status"}>{estado.erro ?? estado.ok}</div>}
-      <div className="grade-campos">
+      <div className="grade-campos campos-pares">
         {organizacoes && (
           <div>
             <label htmlFor="c-org">Escritório</label>

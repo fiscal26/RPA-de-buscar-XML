@@ -108,7 +108,7 @@ export default function FormAgendamento({ organizacoes, competencia, empresas = 
                     checked={marcadas.has(e.id)} onChange={(ev) => alternarEmpresa(e.id, ev.target.checked)} />
                   <span className="empresa-selecao-dados">
                     <span className="nome-empresa">{e.nome}{!e.acesso_id && <small className="suave"> · falta login ATF</small>}</span>
-                    <span className="doc suave">IE {formatarIe(e.ie)}</span>
+                    <span className="doc suave">IE{"\u00a0"}{formatarIe(e.ie)}</span>
                   </span>
                 </label>
               ))}

@@ -114,7 +114,7 @@ export default async function MonitoramentoMei({ searchParams }: { searchParams:
                     <span role="cell" className="ranking-pos">{posicao.get(m)}</span>
                     <span role="cell" className="ranking-nome">
                       <Link href={`/painel/mei/${m.ie}?ano=${ano}${admin ? `&org=${m.org}` : ""}`}>{m.nome || "MEI"}</Link>
-                      <span className="suave">{m.cnpj ? `CNPJ ${formatarDocumento(m.cnpj)}` : `IE ${formatarIe(m.ie)}`}{m.ano.primeiroMes > 0 ? ` · abriu em ${MESES_LONGOS[m.ano.primeiroMes]}` : ""}</span>
+                      <span className="suave">{m.cnpj ? `CNPJ\u00a0${formatarDocumento(m.cnpj)}` : `IE\u00a0${formatarIe(m.ie)}`}{m.ano.primeiroMes > 0 ? ` · abriu em ${MESES_LONGOS[m.ano.primeiroMes]}` : ""}</span>
                     </span>
                     <span role="cell" className="ranking-barras" aria-label={`Faturamento ${reais(f.total)}, compras ${reais(c.total)}`}>
                       {referencias.map((r) => <i key={r.classe} className={`ranking-ref ${r.classe}`} style={{ left: x(r.v) }} />)}

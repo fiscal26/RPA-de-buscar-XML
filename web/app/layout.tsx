@@ -24,7 +24,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = { themeColor: "#181b1c" };
 
 // O tema escolhido é aplicado antes da primeira pintura.
-const TEMA_INICIAL = `try{if(localStorage.getItem("tema")==="claro")document.documentElement.dataset.tema="claro";if(localStorage.getItem("menu")==="recolhido")document.documentElement.dataset.menu="recolhido"}catch(e){}`;
+const TEMA_INICIAL = `try{if(localStorage.getItem("tema")==="claro")document.documentElement.dataset.tema="claro";var m=localStorage.getItem("menu");if(m==="recolhido"||m==="aberto")document.documentElement.dataset.menu=m}catch(e){}var r=document.documentElement,d=r.dataset.menu;r.classList.toggle("menu-recolhido",d==="recolhido"||(d!=="aberto"&&matchMedia("(max-width: 1279px)").matches))`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

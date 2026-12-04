@@ -1,4 +1,5 @@
 import Tabela from "@/components/ui/Tabela";
+import DataHora from "@/components/ui/DataHora";
 import Icone from "@/components/Icones";
 import Link from "next/link";
 import AutoRefresh from "@/components/AutoRefresh";
@@ -75,12 +76,12 @@ export default async function Agendamentos() {
                   const c = contagem.get(a.id)!;
                   return (
                     <tr key={a.id}>
-                      <td><time dateTime={a.criado_em}>{dataHoraBR(a.criado_em)}</time></td>
+                      <td><DataHora iso={a.criado_em} /></td>
                       {admin && <td>{a.organizacoes?.nome}</td>}
                       <td>{competenciaBR(a.competencia)}</td>
                       <td title={a.origem === "nfse" ? "Portal Nacional da NFS-e" : "SEFAZ do estado"}>{a.origem === "nfse" ? "NFS-e" : "SEFAZ"}</td>
                       <td className="suave">{a.nome_arquivo}</td>
-                      <td><time dateTime={a.executar_em}>{dataHoraBR(a.executar_em)}</time></td>
+                      <td><DataHora iso={a.executar_em} /></td>
                       <td>
                         {c.prontas}/{a.total} prontas
                         {c.fila > 0 && <span className="status st-fila" style={{ marginLeft: 6 }}>{c.fila} na fila</span>}

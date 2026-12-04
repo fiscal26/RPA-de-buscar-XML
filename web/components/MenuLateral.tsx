@@ -13,13 +13,27 @@ export default function MenuLateral({ grupos }: { grupos: Grupo[] }) {
   const id = useId();
   const ativo = (href: string) => caminho === href || (href !== "/painel" && caminho.startsWith(`${href}/`));
   // Menu recolhido (só no computador): fica só com os ícones e abre ao passar o mouse ou ao navegar pelo teclado.
-  // A escolha fica no navegador de cada pessoa e é aplicada antes da primeira pintura (app/layout.tsx).
+  // Sem escolha da pessoa, ele vem recolhido em telas de notebook (até 1279 px) para dar espaço às tabelas.
+  // A escolha ("recolhido" ou "aberto") fica no navegador de cada pessoa e é aplicada antes da primeira pintura
+  // (app/layout.tsx), que também calcula a classe menu-recolhido.
   const [recolhido, setRecolhido] = useState(false);
-  useEffect(() => { setRecolhido(document.documentElement.dataset.menu === "recolhido"); }, []);
+  useEffect(() => {
+    const estreita = matchMedia("(max-width: 1279px)");
+    const aplicar = () => {
+      const escolha = document.documentElement.dataset.menu;
+      const valor = escolha === "recolhido" || (escolha !== "aberto" && estreita.matches);
+      document.documentElement.classList.toggle("menu-recolhido", valor);
+      setRecolhido(valor);
+    };
+    aplicar();
+    estreita.addEventListener("change", aplicar);
+    return () => estreita.removeEventListener("change", aplicar);
+  }, []);
   const alternar = () => {
     const novo = !recolhido;
+    document.documentElement.dataset.menu = novo ? "recolhido" : "aberto";
+    document.documentElement.classList.toggle("menu-recolhido", novo);
     setRecolhido(novo);
-    if (novo) document.documentElement.dataset.menu = "recolhido"; else delete document.documentElement.dataset.menu;
     try { localStorage.setItem("menu", novo ? "recolhido" : "aberto"); } catch {}
   };
   return (

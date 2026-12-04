@@ -18,7 +18,7 @@ function Pendencias({ acoes }: { acoes: ReturnType<typeof resumoPainel>["acoes"]
         <li key={`${a.ie}-${i}`} className={css.pendencia}>
           <div className={css.pendenciaEmpresa}>
             <b>{a.nome || "Empresa"}</b>
-            <span>{a.ie.length === 14 ? `CNPJ ${formatarDocumento(a.ie)}` : `IE ${formatarIe(a.ie)}`}</span>
+            <span>{a.ie.length === 14 ? `CNPJ\u00a0${formatarDocumento(a.ie)}` : `IE\u00a0${formatarIe(a.ie)}`}</span>
             {a.quando && <time dateTime={a.quando}>{dataHoraBR(a.quando)}</time>}
           </div>
           <div className={css.pendenciaMotivo}><b>{a.motivo}</b><span>{a.oQueFazer}</span></div>

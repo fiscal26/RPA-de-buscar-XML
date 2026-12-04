@@ -177,3 +177,54 @@ Pedido da Dra. Marcella: poder recolher o menu da esquerda e abri-lo só ao pass
   escolha". Ele cobre a largura recolhida e aberta, o conteúdo sem deslocamento no hover, a persistência
   ao recarregar, a abertura pelo teclado, o axe e a ausência do botão no celular.
 - **Validação:** `typecheck` ok, `node --test` 123/123, build ok, `test:interface` 17/17.
+
+## Revisão com a skill frontend-design, nas larguras de notebook (04/12/2026)
+
+A Dra. Marcella viu no preview que ainda havia quebras de linha erradas, tabelas "sem borda" e um tranco
+antes de o menu abrir. As rodadas anteriores tinham olhado só 1440 e 390 px. Esta olhou também 1024 e
+1280 px, a faixa dos notebooks, onde os problemas aparecem, nos dois temas.
+
+### Causas e correções
+
+- **"Tabelas sem borda":**
+  - as linhas entre as linhas das tabelas usavam `--carbono`, que quase some sobre o fundo da tabela;
+  - só a célula de título da linha usava `--linha`, então a divisória aparecia apenas na primeira coluna;
+  - agora todas as células usam `--linha`, inclusive em `.empresas-tabela`;
+  - o traço solto embaixo da última linha saiu.
+- **Tabelas cortadas na borda direita:** com o menu aberto, um notebook deixa uns 770 px para tabelas
+  de 8 a 10 colunas, que passam a rolar.
+  - A caixa (`.tabela-rolagem`) ganhou sombra nas bordas enquanto há colunas para rolar, então a tabela
+    não parece mais cortada.
+  - A caixa ganhou também `position: relative`. Sem isso, os textos `.sr` (absolutos) das células se
+    posicionavam pela página e a alargavam: era a rolagem horizontal da página do Monitor em 1024 px.
+- **Datas:** "15/11/2026, 08:30" quebrava na vírgula ou, sem quebra, alargava a coluna. O componente
+  `DataHora` mostra a data em cima e a hora menor embaixo (Agendamentos e Monitor).
+- **Quebras em siglas e documentos:**
+  - "NFS-" / "e" e "IE" / "16.001…": as siglas e os números agora usam espaço inseparável (IE, CNPJ,
+    Cód.);
+  - os serviços de Empresas quebram entre os nomes ("SEFAZ" / "& NFS-e");
+  - o CNPJ do ranking MEI não quebra no hífen, e a coluna do nome ganhou largura mínima.
+- **Certificados:**
+  - em larguras médias, os 4 campos ficam 2 + 2 em vez de 3 + 1;
+  - os campos da grade ocupam a coluna inteira. A regra `.grade-campos input` perdia, por ordem no
+    arquivo, para o `max-width: 420px` global; a especificidade subiu.
+- **Menu lateral:**
+  - **Fluido:**
+    - saiu o atraso de 120 ms;
+    - os títulos dos grupos não entram mais na hora (antes empurravam os itens 20 px para baixo); ficam
+      no lugar, transparentes, e só a opacidade e a largura animam;
+    - medido quadro a quadro: a largura cresce desde o primeiro quadro (58 → 109 → 173 → 208 px em
+      ~160 ms) e os itens não mudam de posição.
+  - **Notebook:** de 861 a 1279 px, sem escolha da pessoa, o menu já vem recolhido (cerca de 150 px a
+    mais para as tabelas).
+    - "Manter menu aberto" grava a escolha "aberto"; "Recolher menu" grava "recolhido".
+    - A classe `menu-recolhido` é calculada antes da primeira pintura e acompanha o redimensionamento
+      da janela.
+
+### Validação
+
+- Varredura das 16 rotas em 390, 1024 e 1280 px (tema escuro) e em 1024 e 1280 px (claro): nenhuma
+  rolagem horizontal da página.
+- Detector do Impeccable: nenhum achado.
+- `typecheck` ok; `node --test` 123/123; build ok; `test:interface` 17/17. O teste do menu agora cobre
+  também o recolhimento automático em 1200 px e a volta ao alargar a janela.

@@ -404,9 +404,20 @@ async function acessivel(page, seletor = 'main') {
     assert.ok(await largura() > 180, 'abre ao navegar com o teclado');
     await acessivel(page, '.lateral');
     await menu.getByRole('button', { name: 'Manter menu aberto', exact: true }).click();
-    assert.equal(await page.locator('html').getAttribute('data-menu'), null);
+    assert.equal(await page.locator('html').getAttribute('data-menu'), 'aberto');
     await page.mouse.move(900, 500);
     await page.waitForTimeout(300);
+    assert.equal(await largura(), aberto);
+    // sem escolha da pessoa, em tela de notebook o menu já vem recolhido; ao alargar a janela, volta a abrir
+    await page.evaluate(() => localStorage.removeItem('menu'));
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.reload();
+    await page.mouse.move(900, 500);
+    await page.waitForTimeout(400);
+    assert.ok(await largura() < 70, `notebook: ${await largura()}px`);
+    await menu.getByRole('button', { name: 'Manter menu aberto', exact: true }).waitFor({ state: 'attached' });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.waitForTimeout(400);
     assert.equal(await largura(), aberto);
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await menu.getByRole('button', { name: /menu/ }).isVisible(), false, 'no celular o menu não recolhe');

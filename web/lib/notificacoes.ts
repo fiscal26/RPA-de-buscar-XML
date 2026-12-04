@@ -40,7 +40,7 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
 
   const r = resumoPainel((tarefas ?? []) as unknown as TarefaPainel[], (agendamentos ?? []) as AgendamentoPainel[]);
   for (const a of r.acoes) {
-    const doc = a.ie.length === 14 ? `CNPJ ${formatarDocumento(a.ie)}` : `IE ${formatarIe(a.ie)}`;
+    const doc = a.ie.length === 14 ? `CNPJ\u00a0${formatarDocumento(a.ie)}` : `IE\u00a0${formatarIe(a.ie)}`;
     lista.push({ id: `acao:${a.ie}:${a.quando ?? ""}`, tipo: "acao", gravidade: "erro", titulo: `${a.nome || "Empresa"} precisa da sua ação`,
       texto: `${doc}. ${a.motivo} ${a.oQueFazer}`, link: a.link, quando: a.quando });
   }

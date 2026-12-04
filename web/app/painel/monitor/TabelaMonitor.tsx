@@ -1,13 +1,14 @@
 "use client";
 
 import Tabela from "@/components/ui/Tabela";
+import DataHora from "@/components/ui/DataHora";
 import Paginacao from "@/components/ui/Paginacao";
 
 import Link from "next/link";
 import { useDeferredValue, useState, type ReactNode } from "react";
 import Icone from "@/components/Icones";
 import BotaoRemover from "../empresas/BotaoRemover";
-import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
+import { dataBR, formatarDocumento } from "@/lib/documentos";
 import { SITUACAO_MONITOR, reaisMonitor, somarNotasMonitor, type MonitorLinha, type ResumoNotasMonitor } from "@/lib/monitor";
 import { consultarAgora, removerMonitor } from "./actions";
 
@@ -101,12 +102,12 @@ function ListaMonitor({ linhas, visiveis, filtro, pagina, gerencia, admin, aoFil
                         </span>
                       : <Link href="/painel/certificados" className="status st-erro">Falta o certificado</Link>}
                   </td>
-                  <td className="monitor-data">{x.ultima_nota_em ? <time dateTime={x.ultima_nota_em}>{dataHoraBR(x.ultima_nota_em)}</time> : <span className="suave">—</span>}</td>
+                  <td className="monitor-data">{x.ultima_nota_em ? <DataHora iso={x.ultima_nota_em} /> : <span className="suave">—</span>}</td>
                   <td>
                     <span className={`status ${s.classe}`}>{s.nome}</span>
                     {x.mensagem && <details className="tarefa-detalhe"><summary>Ver detalhe<span className="sr"> de {x.nome}</span></summary><p>{x.mensagem}</p></details>}
                   </td>
-                  <td className="monitor-data">{x.status === "processando" ? <span className="suave">agora</span> : dataHoraBR(x.proxima_consulta)}</td>
+                  <td className="monitor-data">{x.status === "processando" ? <span className="suave">agora</span> : <DataHora iso={x.proxima_consulta} />}</td>
                   <td>
                     <span className="acoes-icone">
                       <form action={consultarAgora}>

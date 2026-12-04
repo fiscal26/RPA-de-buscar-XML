@@ -69,7 +69,7 @@ export default async function PainelMei({ params, searchParams }: {
         <div>
           <h1>{mei.nome || "MEI"}</h1>
           <p className="suave">
-            {mei.cnpj ? `CNPJ ${formatarDocumento(mei.cnpj)}` : `IE ${formatarIe(mei.ie)}`}
+            {mei.cnpj ? `CNPJ\u00a0${formatarDocumento(mei.cnpj)}` : `IE\u00a0${formatarIe(mei.ie)}`}
             {a.inicio && ` · início da atividade em ${dataBR(a.inicio)}`}
             {a.simei && " · optante pelo SIMEI"}
             {consultado && ` · dados atualizados em ${dataHoraBR(consultado)}`}
