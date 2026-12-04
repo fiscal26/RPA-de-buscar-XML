@@ -1,0 +1,197 @@
+/* Visão geral (/painel). Estilos locais da página: nada aqui depende da posição de colunas ou de filhos.
+   Classes globais usadas (componentes compartilhados) entram com :global(). */
+
+.cabeca h1 { margin: 0; letter-spacing: -0.025em; }
+@media (max-width: 520px) {
+  .cabeca :global(.botao) { font-size: 0.875rem; padding-inline: 0.65rem; }
+}
+
+/* Estado do robô (só administrador) */
+.robo {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 1.2rem; min-height: 3.2rem;
+  border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); padding: 0.6rem 0.85rem; margin-bottom: 1.35rem;
+}
+.roboEstado { display: flex; align-items: center; gap: 0.55rem; }
+.robo h2 { margin: 0; font: 600 1rem/1.4 var(--fonte-texto); }
+.roboRotulo { margin-inline-start: 0.5rem; color: var(--alerta); }
+.roboRotulo.online { color: var(--carimbo); }
+.estado { inline-size: 8px; block-size: 8px; flex: none; border-radius: 50%; background: var(--alerta); }
+.estado.online { background: var(--carimbo); }
+.roboSinal { color: var(--suave); font-size: 0.875rem; }
+.roboSinal time { color: var(--texto); margin-inline-start: 0.15rem; }
+.roboLink { margin-inline-start: auto; font-size: 0.88rem; font-weight: 600; }
+
+/* Seções */
+.secao { margin-block-end: 1.45rem; min-width: 0; }
+.secaoTopo { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0.4rem 1rem; margin-block-end: 0.5rem; }
+.secaoTopo h2 { margin: 0; font-size: 1.22rem; }
+.contagem { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--alerta); font-size: 0.875rem; font-weight: 600; }
+.vazio { padding: 0.7rem 0.85rem; color: var(--suave); border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); margin: 0; display: flex; align-items: center; gap: 0.5rem; }
+.vazio :global(.icone) { color: var(--carimbo); }
+
+/* Pendências: cada item tem borda em cima; a lista fecha com a borda de baixo (sem :last-child) */
+.pendencias { margin: 0; padding: 0; list-style: none; border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); overflow: hidden; }
+.pendencia {
+  display: grid; grid-template-columns: minmax(12rem, 0.65fr) minmax(15rem, 1.4fr) auto;
+  align-items: center; gap: 0.55rem 1rem; padding: 0.65rem 0.8rem;
+}
+.pendencia + .pendencia { border-block-start: 1px solid var(--linha); }
+.pendenciaEmpresa, .pendenciaMotivo { min-width: 0; display: grid; overflow-wrap: anywhere; font-size: 0.9rem; }
+.pendenciaEmpresa span, .pendenciaEmpresa time, .pendenciaMotivo span { color: var(--suave); font-size: 0.84rem; }
+.pendenciaMotivo { max-width: 74ch; }
+.pendenciaBotao { justify-self: start; min-height: 2rem; }
+.mais summary { padding: 0.45rem 0.8rem; min-height: 2rem; color: var(--tinta-2); font-weight: 600; }
+
+/* Indicadores: as divisórias vêm do espaço de 1px da grade, então valem em qualquer número de colunas */
+.indicadores {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.15fr); gap: 1px;
+  background: var(--linha); border: 1px solid var(--linha); border-radius: var(--raio-painel); overflow: hidden; margin: 0;
+}
+.indicador { min-width: 0; padding: 0.72rem 0.85rem; background: var(--superficie); }
+.indicador dt { color: var(--suave); font-size: 0.84rem; font-weight: 600; }
+.indicador dd { margin: 0; display: grid; gap: 0.15rem; }
+.indicador strong { color: var(--forte); font-size: clamp(1.45rem, 2vw, 1.8rem); font-weight: 600; line-height: 1.3; }
+.indicadorNota { color: var(--suave); font-size: 0.83rem; line-height: 1.4; }
+.indicador a { color: var(--alerta); }
+.taxa strong { color: var(--carimbo); }
+.taxaTrilho { height: 4px; background: var(--carbono); max-inline-size: 12rem; margin-block: 0.12rem 0.2rem; }
+.taxaTrilho > span { display: block; height: 100%; background: var(--carimbo); transition: inline-size 180ms; }
+
+/* Execuções. Com :global(.tabela-adaptavel) a especificidade é a mesma das regras gerais da tabela adaptável. */
+.execucoes { scrollbar-color: var(--borda-campo) var(--superficie); }
+.execucoes table { min-width: 54rem; }
+.execucoes :is(td, th) { white-space: nowrap; }
+.execucoes tbody th { background: inherit; font: inherit; text-align: start; vertical-align: middle; }
+/* O preenchimento da célula de linha vem da regra geral .tabela-adaptavel (1rem), como antes da refatoração. */
+.execucoes th a { display: inline-flex; align-items: center; gap: 0.3rem; font-weight: 600; min-height: 1.5rem; }
+.execucoes .num { text-align: end; }
+.execucoes .emCurso { color: var(--tinta-2); font-weight: 600; }
+.execucoes time { color: var(--suave); }
+@container (max-width: 700px) {
+  :global(.tabela-adaptavel).execucoes table { min-width: 0; }
+  :global(.tabela-adaptavel).execucoes tbody tr { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.55rem 0.65rem; }
+  :global(.tabela-adaptavel).execucoes tbody th[scope="row"] { grid-column: span 2; padding: 0; }
+  :global(.tabela-adaptavel).execucoes tbody td::before { margin-block-end: 0.12rem; }
+  :global(.tabela-adaptavel).execucoes tbody .num { text-align: start; align-self: end; }
+  /* Origem fica ao lado da competência, sem rótulo; Agendado em ocupa a linha inteira, com rótulo na mesma linha */
+  :global(.tabela-adaptavel).execucoes tbody .colOrigem { text-align: end; }
+  :global(.tabela-adaptavel).execucoes tbody .colOrigem::before { content: none; }
+  :global(.tabela-adaptavel).execucoes tbody .colAgendado { grid-column: 1 / -1; }
+  :global(.tabela-adaptavel).execucoes tbody .colAgendado::before { display: inline; margin-inline-end: 0.35rem; }
+}
+@container (max-width: 320px) {
+  :global(.tabela-adaptavel).execucoes tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  :global(.tabela-adaptavel).execucoes tbody th[scope="row"] { grid-column: auto; }
+}
+
+/* Primeiros passos */
+.configuracao { border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); margin: 0; overflow: hidden; }
+.configuracao summary { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.9rem; padding: 0.65rem 0.8rem; list-style: none; }
+.configuracao summary::-webkit-details-marker { display: none; }
+.configuracao summary:hover { background: var(--carbono); }
+.configuracao summary :global(.suave) { margin-inline-start: 0.6rem; }
+.configuracao summary :global(.icone) { margin-inline-start: auto; }
+.configuracao[open] summary :global(.icone) { rotate: 180deg; }
+.proximo { font-size: 0.875rem; color: var(--suave); }
+.proximo b { color: var(--texto); }
+.configuracao ol { padding: 0 0.8rem; margin: 0; list-style: none; }
+.passo { display: grid; grid-template-columns: 5.5rem 1fr; gap: 0.75rem; align-items: start; padding-block: 0.6rem; border-block-start: 1px solid var(--linha); }
+.passoSituacao { color: var(--alerta); font-size: 0.83rem; align-self: baseline; }
+.passo.feito .passoSituacao { color: var(--carimbo); }
+.passo p { margin: 0.1rem 0 0; color: var(--suave); font-size: 0.87rem; }
+.passo a { font-weight: 600; }
+
+@container painel (max-width: 850px) {
+  .indicadores { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .taxa { grid-column: 1 / -1; }
+}
+@container painel (max-width: 620px) {
+  .pendencia { grid-template-columns: minmax(0, 1fr); }
+  .pendenciaEmpresa { display: flex; flex-wrap: wrap; gap: 0 0.7rem; }
+  .pendenciaEmpresa b { flex-basis: 100%; }
+  .roboLink { margin-inline-start: 0; }
+  .configuracao summary :global(.icone) { order: 1; }
+  .proximo { order: 2; flex: 1 0 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .taxaTrilho > span { transition: none; } }
+
+/* Atalhos: faixa compacta de links com ícone (não cartões), logo abaixo do título */
+.atalhos {
+  display: flex; flex-wrap: wrap; gap: 0.45rem; margin-block: -0.35rem 1.35rem;
+}
+.atalho {
+  display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2.5rem; padding: 0.45rem 0.85rem;
+  border: 1px solid var(--linha); border-radius: var(--raio); background: var(--superficie);
+  color: var(--texto); font-size: 0.875rem; font-weight: 500; text-decoration: none; white-space: nowrap;
+  transition: background-color 150ms, border-color 150ms;
+}
+.atalho :global(.icone) { color: var(--suave); }
+.atalho:hover { background: var(--carbono); border-color: var(--tinta-clara); }
+.atalho:focus-visible { outline: 2px solid var(--foco); outline-offset: 2px; }
+
+/* Certificados e MEI lado a lado; empilham em telas estreitas */
+.dupla { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1.5rem; }
+.dupla > .secao { min-width: 0; }
+.painelBloco { border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); padding: 0.9rem 1rem; }
+
+/* Barra segmentada: proporção de vencidos, vencendo e válidos */
+.trilhoCert { display: flex; gap: 2px; block-size: 8px; border-radius: 4px; overflow: hidden; background: var(--carbono); }
+.trilhoCert > span { min-inline-size: 6px; }
+.segVencido { background: var(--erro); }
+.segVencendo { background: var(--alerta); }
+.segValido { background: var(--carimbo); }
+.segSem { background: var(--tinta-clara); }
+.legendaCert { display: flex; flex-wrap: wrap; gap: 0.35rem 1.4rem; margin: 0.7rem 0 0; }
+.legendaCert > div { display: flex; align-items: baseline; gap: 0.45rem; }
+.legendaCert dt { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--suave); font-size: 0.84rem; }
+.legendaCert dt i { inline-size: 8px; block-size: 8px; border-radius: 2px; }
+.legendaCert dd { margin: 0; color: var(--forte); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* Listas curtas (certificados que vencem primeiro, MEIs em alerta) */
+.listaCompacta { list-style: none; margin: 0.75rem 0 0; padding: 0; }
+/* lista que é o próprio quadro: recuo lateral igual ao dos outros quadros (antes .listaCompacta zerava o padding) */
+.listaCompacta.painelBloco { margin: 0; padding: 0.15rem 1rem; }
+.listaCompacta li { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding-block: 0.7rem; }
+.listaCompacta li + li { border-block-start: 1px solid var(--linha); }
+.itemNome { display: grid; min-width: 0; font-size: 0.9rem; }
+.itemNome > b, .itemNome > a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.itemNome > span { color: var(--suave); font-size: 0.8rem; white-space: nowrap; }
+.listaCompacta :global(.status) { flex: none; white-space: nowrap; border-radius: 5px; font-size: 0.76rem; }
+.listaCompacta .itemMais { justify-content: flex-start; font-size: 0.86rem; }
+.itemMais a { font-weight: 600; }
+
+/* MEI: nome e situação na primeira linha, medida embaixo, medidor do limite ocupando a largura */
+.listaCompacta .mei { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.15rem 0.75rem; }
+.mei :global(.status) { margin-block-start: 0.1rem; }
+.medidor {
+  grid-column: 1 / -1; position: relative; display: block; block-size: 6px; margin-block-start: 0.45rem;
+  border-radius: 3px; background: var(--carbono);
+}
+.medidor::after { /* marco dos 100% do limite (100 / 120 da escala) */
+  content: ""; position: absolute; inset-block: -3px; inset-inline-start: calc(100% / 1.2); inline-size: 2px;
+  border-radius: 1px; background: var(--forte);
+}
+.medidor > span { display: block; block-size: 100%; border-radius: 3px; }
+.medidorPerto { background: var(--ocre, var(--alerta)); }
+.medidorAcima { background: var(--erro); }
+
+/* Atividade recente: uma linha por acontecimento */
+.atividade { list-style: none; margin: 0; padding: 0; border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); overflow: hidden; }
+.atividade li {
+  display: grid; grid-template-columns: 5.5rem minmax(10rem, 0.9fr) minmax(0, 1.6fr) auto; align-items: center;
+  gap: 0.4rem 1rem; padding: 0.6rem 0.85rem;
+}
+.atividade li + li { border-block-start: 1px solid var(--linha); }
+.atividadeTipo { justify-self: start; padding: 0.1rem 0.45rem; border-radius: 5px; font-size: 0.74rem; font-weight: 600; }
+.tipoNota { background: var(--carimbo-fundo); color: var(--carimbo); }
+.tipoExecucao { background: var(--carbono); color: var(--texto); }
+.atividadeTitulo { font-weight: 600; font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atividadeDetalhe { color: var(--suave); font-size: 0.86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atividade time { color: var(--suave); font-size: 0.82rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+@container painel (max-width: 760px) {
+  .dupla { grid-template-columns: minmax(0, 1fr); }
+  .atividade li { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .atividadeDetalhe { grid-column: 2 / -1; grid-row: 2; white-space: normal; }
+}
+@media (prefers-reduced-motion: reduce) { .atalho { transition: none; } }

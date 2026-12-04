@@ -53,3 +53,48 @@ A ativação operacional requer a migração revisada, o robô com o contrato de
 reserva atualizado e a conferência do compartilhamento das pastas V2 no Drive.
 Os procedimentos do módulo e de implantação ficam em [robo/NFCE.md](../../robo/NFCE.md)
 e [web/IMPLANTACAO.md](../../web/IMPLANTACAO.md).
+
+## Integração com a homologação após o #64 (04/12/2026)
+
+O #64 entrou em `homologacao` no merge `c400130`. A branch do #67 recebeu essa base, e a conciliação da
+navegação foi refeita sobre o menu atual. A integração local `e72c6bd` tinha sido feita sobre uma versão
+anterior do #64.
+
+- **`web/app/painel/layout.tsx`:** fica a versão da homologação (grupos Operação, Empresas e
+  Administração; "Monitoramento MEI" em Operação; pular para o conteúdo). "Monitor Fiscal" ganha os
+  filhos **NF-e (55)** e **NFC-e (65)**.
+- **`web/components/MenuLateral.tsx`:** fica a versão da homologação (grupos com `--itens`, menu
+  recolhível com a escolha guardada), acrescida do componente `Modulos` do #67 (botão com
+  `aria-expanded` e filho ativo pelo caminho mais específico).
+- **CSS do submenu:**
+  - `.lateral-pai` tem as mesmas medidas dos outros itens (2,5rem, 0,875rem, ícone de 18 px) e o hover
+    do menu (`--lateral-hover`);
+  - no menu recolhido, o texto do botão some como os demais, e a lista NF-e/NFC-e só aparece quando o
+    menu abre pelo mouse ou pelo teclado.
+- **Cartão sem moldura:** as tabelas da NFC-e direto no cartão (lista de empresas e notas) usam a classe
+  explícita `cartao-solto` (o #64 retirou a regra por `:has()`), só quando há linhas.
+- **Teste de interface:** a verificação dos grupos (do #64) passou a ler links e o botão de módulos, na
+  ordem.
+
+### Validação no código combinado
+
+| Verificação | Resultado |
+| --- | --- |
+| `node --test tests/*.test.cjs` (`web`) | 136/136 |
+| `npm run build` (`web`) | ok |
+| `python -m pytest -q` (`robo`, suíte inteira) | 261 passed, 22 skipped, sem erros |
+| `npm run test:interface` (Chromium, sessão fictícia) | 18/18, inclusive "Monitor Fiscal abre NF-e e NFC-e pelo teclado e entrega o ZIP da competência" (1440/390/320 px, 13 XML, R$ 10.244,40) e "Menu lateral recolhe…" |
+
+Conferido também em captura: menu aberto, recolhido, aberto pelo mouse (com o submenu) e no celular.
+
+### Aceite na Domínio
+
+A Dra. Marcella informou em 04/12/2026 que a importação do ZIP de teste na Domínio passou. Esse era o
+item 3 da retomada antes do merge.
+
+### Ainda necessário para ativar (fora do merge)
+
+- aplicar a migração `20261202120000_monitor_nfce.sql` no Supabase;
+- atualizar o robô na VPS e ligar `portal.monitor_nfce`;
+- configurar a chave do 2Captcha no `config.json` do servidor;
+- conferir o compartilhamento das pastas V2 no Drive.

@@ -39,7 +39,7 @@ export default async function Certificados() {
         <FormCertificado organizacoes={organizacoes} />
       </section>
 
-      <section className="cartao">
+      <section className={certificados.length ? "cartao cartao-solto" : "cartao"}>
         <div className="cartao-topo">
           <h2 className="titulo-cartao">Certificados guardados</h2>
           <span className="suave">{certificados.length} {certificados.length === 1 ? "certificado" : "certificados"}</span>

@@ -20,10 +20,8 @@ export default function FormReprocessar({ org, documento, competencia, fontes }:
     <Formulario action={acao}>
       <input type="hidden" name="org" value={org} /><input type="hidden" name="documento" value={documento} />
       <p className="suave">Fontes do reprocessamento <strong>{fontes ? nomeFontes(fontes) || "Nenhuma cadastrada" : "A verificar no envio"}</strong></p>
-      <div className="linha">
-        <PeriodoCompetencias competencia={competencia} minimo="2018-01" />
-        <button className="botao-reprocessar" disabled={pendente}>{pendente ? "Enviando…" : "Reprocessar período"}</button>
-      </div>
+      <PeriodoCompetencias competencia={competencia} minimo="2018-01" />
+      <button className="botao-reprocessar" disabled={pendente}>{pendente ? "Enviando…" : "Reprocessar período"}</button>
       <p className="suave">Substitui os valores importados de cada mês,
         sem duplicar notas nem apagar lançamentos manuais. O robô precisa estar atualizado e ligado.</p>
       {estado && <div className={`faixa ${estado.erro ? "erro" : "ok"}`} role="status">

@@ -2,11 +2,65 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState, type CSSProperties } from "react";
 import Icone from "./Icones";
 
 type Filho = { href: string; nome: string; detalhe?: string };
 type Item = { href: string; nome: string; icone: string; filhos?: Filho[] };
+type Grupo = { titulo: string; itens: Item[] };
+
+export default function MenuLateral({ grupos }: { grupos: Grupo[] }) {
+  const caminho = usePathname();
+  const id = useId();
+  const ativo = (href: string) => caminho === href || (href !== "/painel" && caminho.startsWith(`${href}/`));
+  // Menu recolhido (só no computador): fica só com os ícones e abre ao passar o mouse ou ao navegar pelo teclado.
+  // Sem escolha da pessoa, ele vem recolhido em telas de notebook (até 1279 px) para dar espaço às tabelas.
+  // A escolha ("recolhido" ou "aberto") fica no navegador de cada pessoa e é aplicada antes da primeira pintura
+  // (app/layout.tsx), que também calcula a classe menu-recolhido.
+  const [recolhido, setRecolhido] = useState(false);
+  useEffect(() => {
+    const estreita = matchMedia("(max-width: 1279px)");
+    const aplicar = () => {
+      const escolha = document.documentElement.dataset.menu;
+      const valor = escolha === "recolhido" || (escolha !== "aberto" && estreita.matches);
+      document.documentElement.classList.toggle("menu-recolhido", valor);
+      setRecolhido(valor);
+    };
+    aplicar();
+    estreita.addEventListener("change", aplicar);
+    return () => estreita.removeEventListener("change", aplicar);
+  }, []);
+  const alternar = () => {
+    const novo = !recolhido;
+    document.documentElement.dataset.menu = novo ? "recolhido" : "aberto";
+    document.documentElement.classList.toggle("menu-recolhido", novo);
+    setRecolhido(novo);
+    try { localStorage.setItem("menu", novo ? "recolhido" : "aberto"); } catch {}
+  };
+  return (
+    <nav className="lateral" aria-label="Painel">
+      {grupos.filter(({ itens }) => itens.length > 0).map(({ titulo, itens }, indice) => (
+        // --itens: no celular, as colunas e a largura do grupo seguem a quantidade de itens, não a posição do grupo
+        <div key={titulo} className="lateral-grupo" role="group" aria-labelledby={`${id}-${indice}`}
+          style={{ "--itens": itens.length } as CSSProperties}>
+          <p className="lateral-titulo" id={`${id}-${indice}`}>{titulo}</p>
+          <div className="lateral-itens">
+            {itens.map((item) => item.filhos?.length ? <Modulos key={item.href} item={item} caminho={caminho} /> : (
+              <Link key={item.href} href={item.href} aria-current={ativo(item.href) ? "page" : undefined}>
+                <Icone nome={item.icone} />
+                <span>{item.nome}</span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      ))}
+      <button type="button" className="lateral-recolher" onClick={alternar}>
+        <Icone nome="recolher" />
+        <span>{recolhido ? "Manter menu aberto" : "Recolher menu"}</span>
+      </button>
+    </nav>
+  );
+}
 
 /** O filho mais específico que casa com o caminho ("/painel/monitor/nfce/x" é da NFC-e, não da NF-e). */
 function filhoAtivo(filhos: Filho[], caminho: string) {
@@ -14,25 +68,7 @@ function filhoAtivo(filhos: Filho[], caminho: string) {
     .sort((a, b) => b.href.length - a.href.length)[0]?.href;
 }
 
-/** Menu do painel: o item da página aberta fica marcado; itens com filhos abrem a lista de módulos. */
-export default function MenuLateral({ itens, extras }: { itens: Item[]; extras: Item[] }) {
-  const caminho = usePathname();
-  const ativo = (href: string) => (href === "/painel" ? caminho === "/painel" : caminho.startsWith(href));
-  const link = (i: Item) => i.filhos?.length ? <Modulos key={i.href} item={i} caminho={caminho} /> : (
-    <Link key={i.href} href={i.href} aria-current={ativo(i.href) ? "page" : undefined}>
-      <Icone nome={i.icone} />
-      <span>{i.nome}</span>
-    </Link>
-  );
-  return (
-    <nav className="lateral" aria-label="Painel">
-      {itens.map(link)}
-      {!!extras.length && <hr />}
-      {extras.map(link)}
-    </nav>
-  );
-}
-
+/** Item com módulos (Monitor Fiscal: NF-e e NFC-e): abre a lista; fica aberto quando a página é de um dos módulos. */
 function Modulos({ item, caminho }: { item: Item; caminho: string }) {
   const dentro = caminho === item.href || caminho.startsWith(`${item.href}/`);
   const [aberto, setAberto] = useState(dentro);

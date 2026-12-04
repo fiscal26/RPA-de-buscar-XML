@@ -75,7 +75,7 @@ export default async function MonitorNfce() {
         </div>
       </div>
 
-      <section className="cartao">
+      <section className={linhas.length ? "cartao cartao-solto" : "cartao"}>
         <TabelaEmpresasNfce linhas={linhas} admin={admin} vazio={
           <div className="vazio-nfce">
             <span className="vazio-icone"><Icone nome="cupom" tamanho={28} /></span>

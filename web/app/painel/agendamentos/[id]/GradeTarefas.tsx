@@ -24,7 +24,7 @@ export default function GradeTarefas({ linhas, colunas, filtro }: { linhas: Linh
         <tbody>{visiveis.slice((atual - 1) * 25, atual * 25).map((e) => <tr key={e.id}
           className={filtro ? e.celulas.some((c) => c?.chave === filtro) ? "linha-filtrada" : "linha-apagada" : undefined}>
           <th scope="row" className="grade-empresa"><b>{e.nome}</b>
-            <span>{e.codigo && `${e.codigo} · `}{e.ie.length === 14 ? `CNPJ ${formatarDocumento(e.ie)}` : `IE ${formatarIe(e.ie)}`}</span>
+            <span>{e.codigo && `${e.codigo} · `}{e.ie.length === 14 ? `CNPJ\u00a0${formatarDocumento(e.ie)}` : `IE\u00a0${formatarIe(e.ie)}`}</span>
             {e.aviso && <span className="grade-aviso">{e.aviso}</span>}
           </th>
           {e.celulas.map((c, i) => <td key={colunas[i]} data-vazio={!c || undefined}>

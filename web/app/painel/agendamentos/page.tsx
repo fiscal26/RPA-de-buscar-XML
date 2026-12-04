@@ -1,18 +1,17 @@
 import Tabela from "@/components/ui/Tabela";
+import DataHora from "@/components/ui/DataHora";
 import Icone from "@/components/Icones";
 import Link from "next/link";
 import AutoRefresh from "@/components/AutoRefresh";
 import { contexto } from "@/lib/sessao";
 import { competenciaBR, dataHoraBR } from "@/lib/documentos";
-import { EM_ANDAMENTO } from "@/lib/xml";
+import { EM_ANDAMENTO, ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
 
 type Agendamento = {
   id: string; nome_arquivo: string; competencia: string; origem: string;
   executar_em: string; total: number; criado_em: string; organizacoes?: { nome: string } | null;
 };
 type Contagem = { prontas: number; fila: number; problemas: number; xml: number };
-
-const ROBO_ONLINE_SEGUNDOS = 120;
 
 export default async function Agendamentos() {
   const { supabase, admin } = await contexto();
@@ -52,7 +51,7 @@ export default async function Agendamentos() {
             : `Robô desligado${robos?.[0] ? `; último sinal em ${dataHoraBR(robos[0].ultimo_sinal)}` : ""}. Os agendamentos ficam na fila até ele ligar.`}
         </div>
       )}
-      <div className="cartao">
+      <div className={agendamentos.length ? "cartao cartao-solto" : "cartao"}>
         {!agendamentos.length ? (
           <p className="suave">Nenhum agendamento ainda. <Link href="/painel/agendar">Agendar agora</Link>.</p>
         ) : (
@@ -77,12 +76,12 @@ export default async function Agendamentos() {
                   const c = contagem.get(a.id)!;
                   return (
                     <tr key={a.id}>
-                      <td>{dataHoraBR(a.criado_em)}</td>
+                      <td><DataHora iso={a.criado_em} /></td>
                       {admin && <td>{a.organizacoes?.nome}</td>}
                       <td>{competenciaBR(a.competencia)}</td>
                       <td title={a.origem === "nfse" ? "Portal Nacional da NFS-e" : "SEFAZ do estado"}>{a.origem === "nfse" ? "NFS-e" : "SEFAZ"}</td>
                       <td className="suave">{a.nome_arquivo}</td>
-                      <td>{dataHoraBR(a.executar_em)}</td>
+                      <td><DataHora iso={a.executar_em} /></td>
                       <td>
                         {c.prontas}/{a.total} prontas
                         {c.fila > 0 && <span className="status st-fila" style={{ marginLeft: 6 }}>{c.fila} na fila</span>}

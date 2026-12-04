@@ -18,8 +18,8 @@ async function portaLivre() {
   const s = net.createServer(); await new Promise((r) => s.listen(0, '127.0.0.1', r));
   const porta = s.address().port; await new Promise((r) => s.close(r)); return porta;
 }
-async function acessivel(page) {
-  const r = await new AxeBuilder({ page }).include('main').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+async function acessivel(page, seletor = 'main') {
+  const r = await new AxeBuilder({ page }).include(seletor).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
   assert.deepEqual(r.violations.map((v) => ({ id: v.id, alvos: v.nodes.map((n) => n.target) })), []);
 }
 (async () => {
@@ -50,6 +50,101 @@ async function acessivel(page) {
   const contexto = await navegador.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'pt-BR', reducedMotion: 'reduce' });
   const page = await contexto.newPage();
   const erros = []; page.on('pageerror', (e) => erros.push(e.message));
+  await teste('Visão geral mostra a operação e mantém tabela e navegação acessíveis em cinco larguras', async () => {
+    await page.goto(`${url}/painel`);
+    await page.getByRole('heading', { name: 'Visão geral', exact: true }).waitFor();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), 'Pular para o conteúdo');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'conteudo-painel');
+    await page.getByRole('heading', { name: 'Robô de consultas Online', exact: true }).waitFor();
+    assert.ok(await page.getByText('Última comunicação', { exact: false }).isVisible());
+    const pendencias = page.getByRole('region', { name: 'Pendências', exact: true });
+    assert.ok(await pendencias.getByText('Mercado Sol', { exact: true }).isVisible());
+    assert.equal(await pendencias.getByRole('link', { name: 'Agendar de novo para Mercado Sol' }).getAttribute('href'), '/painel/agendar');
+    const atalhos = page.getByRole('navigation', { name: 'Atalhos', exact: true });
+    assert.deepEqual(await atalhos.getByRole('link').allTextContents(), ['Cadastrar empresa', 'Enviar certificado', 'Agendamentos', 'Monitor Fiscal', 'Monitoramento MEI']);
+    const certificados = page.getByRole('region', { name: 'Certificados digitais', exact: true });
+    assert.ok(await certificados.getByText('Vencidos', { exact: true }).isVisible());
+    assert.ok(await certificados.getByRole('list', { name: 'Certificados que vencem primeiro' }).getByText('Papelaria Boa Vista').isVisible());
+    assert.ok(await page.getByRole('region', { name: 'MEI perto do limite', exact: true }).isVisible());
+    assert.ok(await page.getByRole('region', { name: 'Atividade recente', exact: true }).getByRole('link').first().isVisible());
+    const taxa = page.getByRole('region', { name: 'Indicadores de processamento' }).locator('div', { has: page.getByText('Taxa de sucesso', { exact: true }) });
+    assert.match(await taxa.innerText(), /159 de 160 finalizadas sem erro/);
+    assert.match(await taxa.innerText(), /99%/);
+    const tabela = page.getByRole('region', { name: 'Agendamentos recentes' });
+    for (const [width, height] of [[1366,768], [1440,900], [1920,1080], [2560,1440], [390,844]]) {
+      await page.setViewportSize({ width, height });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px`);
+      const { y } = await tabela.boundingBox();
+      if (width > 390) assert.ok(y < height, `A tabela começa abaixo da primeira dobra em ${width}px`);
+    }
+    assert.equal(await tabela.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    // Revisão do PR 64 (P3): em tela estreita, Origem e Agendado em seguem a própria célula, não a posição da coluna.
+    const celulas = await tabela.evaluate((el) => {
+      const linha = el.querySelector('tbody tr');
+      const origem = [...linha.cells].find((c) => c.dataset.label === 'Origem');
+      const agendado = [...linha.cells].find((c) => c.dataset.label === 'Agendado em');
+      return { origemRotulo: getComputedStyle(origem, '::before').content, agendadoColuna: getComputedStyle(agendado).gridColumnStart,
+        agendadoLargura: Math.round(agendado.getBoundingClientRect().width), linhaLargura: Math.round(linha.getBoundingClientRect().width) };
+    });
+    assert.equal(celulas.origemRotulo, 'none');
+    assert.equal(celulas.agendadoColuna, '1');
+    assert.ok(celulas.agendadoLargura > celulas.linhaLargura * 0.7, JSON.stringify(celulas));
+    await tabela.getByRole('link', { name: /Ver execução de 10\/2026 · SEFAZ/ }).waitFor();
+    await tabela.getByRole('link', { name: /Ver execução de 10\/2026 · NFS-e/ }).waitFor();
+    const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
+    assert.ok(await menu.evaluate(el => el.scrollWidth <= el.clientWidth));
+    for (const [grupo, links] of [
+      ['Operação', ['Início', 'Agendar', 'Agendamentos', 'Monitor Fiscal', 'Monitoramento MEI']],
+      ['Empresas', ['Empresas', 'Certificados']],
+      ['Administração', ['Equipe']],
+    ]) {
+      // itens do grupo, na ordem: links e o botão de um item com módulos (Monitor Fiscal: NF-e e NFC-e)
+      const nomes = await menu.getByRole('group', { name: grupo, exact: true }).locator('.lateral-itens > a, .lateral-itens > .lateral-modulos > .lateral-pai').allTextContents();
+      assert.deepEqual(nomes, links);
+    }
+    assert.equal(await menu.getByRole('link', { name: 'Início', exact: true }).getAttribute('aria-current'), 'page');
+    await menu.getByRole('link', { name: 'Monitoramento MEI', exact: true }).press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Empresas');
+    await acessivel(page, '.lateral');
+    await tabela.focus();
+    await page.keyboard.press('End');
+    assert.ok(await tabela.evaluate(el => el === document.activeElement));
+    const passos = page.locator('details', { has: page.getByText('Primeiros passos', { exact: true }) });
+    assert.equal(await passos.getAttribute('open'), null);
+    await passos.locator('summary').press('Enter');
+    assert.equal(await passos.getAttribute('open'), '');
+    assert.ok(await passos.getByRole('link', { name: 'Cadastrar a equipe' }).isVisible());
+    await acessivel(page);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Conectividade distingue offline de ausência de sinal e segue as permissões do perfil', async () => {
+    for (const [headers, estado] of [
+      [{ 'x-interface-sinal': 'offline' }, 'Offline'],
+      [{ 'x-interface-sinal': 'ausente' }, 'Sem comunicação'],
+      [{ 'x-interface-papel': 'usuario' }, null],
+    ]) {
+      const sessao = await navegador.newContext({ extraHTTPHeaders: headers });
+      try {
+        const p = await sessao.newPage();
+        await p.goto(`${url}/painel`);
+        await p.getByRole('heading', { name: 'Visão geral', exact: true }).waitFor();
+        if (estado) await p.getByRole('heading', { name: `Robô de consultas ${estado}`, exact: true }).waitFor();
+        else {
+          assert.equal(await p.getByRole('heading', { name: /Robô de consultas/ }).count(), 0);
+          const menu = p.getByRole('navigation', { name: 'Painel', exact: true });
+          assert.equal(await menu.getByRole('group').count(), 2);
+          assert.equal(await menu.getByText('Administração', { exact: true }).count(), 0);
+          assert.equal(await menu.getByRole('link', { name: 'Equipe', exact: true }).count(), 0);
+        }
+        if (estado === 'Offline') {
+          await p.locator('details', { has: p.getByText('Primeiros passos', { exact: true }) }).locator('summary').click();
+          assert.equal(await p.getByRole('link', { name: 'Ligar o robô', exact: true }).locator('../..').locator('span').first().innerText(), 'Concluído');
+        }
+      } finally { await sessao.close(); }
+    }
+  });
   await teste('Gestão MEI verifica lote, permite desmarcar e confirma só a seleção, sem dados reais', async () => {
     await page.goto(`${url}/painel/mei/gerenciar`);
     await page.getByRole('button', {name:'Trazer MEIs cadastrados', exact:true}).click();
@@ -247,6 +342,10 @@ async function acessivel(page) {
     await filtro.fill('');
     await page.getByText('1001 de 1001', { exact: true }).waitFor();
     assert.equal(await total('Notas encontradas').innerText(), '99');
+    await filtro.fill('Mercado Sol');
+    await page.getByRole('link', { name: 'Notas de Mercado Sol', exact: true }).click();
+    await page.getByRole('heading', { name: /Mercado Sol/ }).waitFor();
+    await page.getByRole('region', { name: 'Notas fiscais encontradas', exact: true }).waitFor();
   });
   await teste('Reprocessamento MEI mostra as fontes cadastradas e as fontes que entraram na fila', async () => {
     await page.setViewportSize({ width: 1440, height: 1000 });
@@ -262,15 +361,75 @@ async function acessivel(page) {
       assert.equal(await fontesDaFila.locator('strong').innerText(), fontes);
     }
   });
-  await teste('Tema escuro mantém a leitura e o menu fecha com Escape', async () => {
+  await teste('Tema escuro é o padrão, tema claro persiste e o menu fecha com Escape', async () => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.locator('.perfil-botao').click();
     assert.equal(await page.getByText('Usar como aplicativo', { exact: true }).count(), 0);
-    await page.getByRole('button', { name: /Tema escuro/ }).click();
+    const tema = page.getByRole('button', { name: /Tema escuro/ });
+    assert.equal(await tema.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('html').getAttribute('data-tema'), 'escuro');
+    await tema.click();
+    assert.equal(await page.locator('html').getAttribute('data-tema'), 'claro');
+    await page.reload();
+    assert.equal(await page.locator('html').getAttribute('data-tema'), 'claro');
+    await page.locator('.perfil-botao').click();
+    await tema.click();
     assert.equal(await page.locator('html').getAttribute('data-tema'), 'escuro');
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('.perfil-botao').getAttribute('aria-expanded'), 'false');
     await acessivel(page);
+  });
+  await teste('Menu lateral recolhe, abre ao passar o mouse ou com Tab e lembra a escolha', async () => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto(`${url}/painel`);
+    const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
+    const largura = () => menu.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    const conteudo = () => page.locator('main').evaluate((el) => Math.round(el.getBoundingClientRect().left));
+    const aberto = await largura();
+    await menu.getByRole('button', { name: 'Recolher menu', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('data-menu'), 'recolhido');
+    await page.mouse.move(900, 500);
+    await page.waitForTimeout(400);
+    assert.ok(await largura() < 70, `recolhido: ${await largura()}px`);
+    assert.ok(await conteudo() < aberto, 'o conteúdo ganha o espaço do menu');
+    // os itens continuam com nome para leitores de tela
+    await menu.getByRole('link', { name: 'Agendamentos', exact: true }).waitFor();
+    const antes = await conteudo();
+    await menu.hover();
+    await page.waitForTimeout(500);
+    assert.ok(await largura() > 180, `aberto no hover: ${await largura()}px`);
+    assert.equal(await conteudo(), antes, 'abrir no hover não empurra a página');
+    assert.ok(await menu.getByText('Monitor Fiscal', { exact: true }).isVisible());
+    await page.mouse.move(900, 500);
+    await page.waitForTimeout(400);
+    assert.ok(await largura() < 70);
+    await page.reload();
+    assert.equal(await page.locator('html').getAttribute('data-menu'), 'recolhido');
+    assert.ok(await largura() < 70, 'a escolha persiste ao recarregar');
+    await menu.getByRole('link', { name: 'Início', exact: true }).focus();
+    await page.keyboard.press('Tab');
+    await page.waitForTimeout(500);
+    assert.ok(await largura() > 180, 'abre ao navegar com o teclado');
+    await acessivel(page, '.lateral');
+    await menu.getByRole('button', { name: 'Manter menu aberto', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('data-menu'), 'aberto');
+    await page.mouse.move(900, 500);
+    await page.waitForTimeout(300);
+    assert.equal(await largura(), aberto);
+    // sem escolha da pessoa, em tela de notebook o menu já vem recolhido; ao alargar a janela, volta a abrir
+    await page.evaluate(() => localStorage.removeItem('menu'));
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.reload();
+    await page.mouse.move(900, 500);
+    await page.waitForTimeout(400);
+    assert.ok(await largura() < 70, `notebook: ${await largura()}px`);
+    await menu.getByRole('button', { name: 'Manter menu aberto', exact: true }).waitFor({ state: 'attached' });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.waitForTimeout(400);
+    assert.equal(await largura(), aberto);
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await menu.getByRole('button', { name: /menu/ }).isVisible(), false, 'no celular o menu não recolhe');
+    await page.setViewportSize({ width: 1440, height: 1000 });
   });
   await teste('Falha de notificações mostra erro e permite tentar novamente', async () => {
     await page.route('**/api/notificacoes', (route) => route.fulfill({ status: 503, body: '{}' }));

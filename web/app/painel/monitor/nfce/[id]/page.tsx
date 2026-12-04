@@ -182,7 +182,7 @@ export default async function NotasNfce({ params, searchParams }: {
         </span>
       </form>
 
-      <section className="cartao cartao-notas">
+      <section className={notas.length ? "cartao cartao-notas cartao-solto" : "cartao cartao-notas"}>
         <TabelaNotasNfce notas={notas} empresaId={empresa.id} />
       </section>
 

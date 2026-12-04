@@ -100,7 +100,7 @@ export default async function DetalheAgendamento({ params, searchParams }: {
         </ul>
       </ProgressoTarefas>
 
-      <section className="cartao">
+      <section className="cartao cartao-solto">
         <div className="cartao-topo">
           <h2 className="titulo-cartao">{empresas.length} empresa{empresas.length === 1 ? "" : "s"}</h2>
           {filtro && (
