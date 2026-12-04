@@ -17,6 +17,7 @@ const GRUPOS = [
       { href: "/painel/agendar", nome: "Agendar", icone: "agendar" },
       { href: "/painel/agendamentos", nome: "Agendamentos", icone: "agendamentos" },
       { href: "/painel/monitor", nome: "Monitor Fiscal", icone: "monitor" },
+      { href: "/painel/mei", nome: "Monitoramento MEI", icone: "mei" },
     ],
   },
   {
@@ -24,7 +25,6 @@ const GRUPOS = [
     itens: [
       { href: "/painel/empresas", nome: "Empresas", icone: "empresas" },
       { href: "/painel/certificados", nome: "Certificados", icone: "certificado" },
-      { href: "/painel/mei", nome: "Monitoramento MEI", icone: "mei" },
     ],
   },
 ];

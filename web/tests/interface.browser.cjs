@@ -89,15 +89,15 @@ async function acessivel(page, seletor = 'main') {
     const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
     assert.ok(await menu.evaluate(el => el.scrollWidth <= el.clientWidth));
     for (const [grupo, links] of [
-      ['Operação', ['Início', 'Agendar', 'Agendamentos', 'Monitor Fiscal']],
-      ['Empresas', ['Empresas', 'Certificados', 'Monitoramento MEI']],
+      ['Operação', ['Início', 'Agendar', 'Agendamentos', 'Monitor Fiscal', 'Monitoramento MEI']],
+      ['Empresas', ['Empresas', 'Certificados']],
       ['Administração', ['Equipe']],
     ]) {
       const nomes = await menu.getByRole('group', { name: grupo, exact: true }).getByRole('link').allTextContents();
       assert.deepEqual(nomes, links);
     }
     assert.equal(await menu.getByRole('link', { name: 'Início', exact: true }).getAttribute('aria-current'), 'page');
-    await menu.getByRole('link', { name: 'Monitor Fiscal', exact: true }).press('Tab');
+    await menu.getByRole('link', { name: 'Monitoramento MEI', exact: true }).press('Tab');
     assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Empresas');
     await acessivel(page, '.lateral');
     await tabela.focus();

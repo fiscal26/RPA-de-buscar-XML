@@ -383,7 +383,7 @@ main.painel:focus { outline: none; }
   .lateral {
     position: static; height: auto; display: flex; flex-direction: row; flex-wrap: wrap; align-items: start;
     gap: 0.35rem 0.55rem; padding: 0.4rem 0.7rem; border-inline-end: 0; border-block-end: 1px solid var(--linha);
-    --largura-item: 5.6rem;
+    --largura-item: 8rem; /* item com ícone e nome lado a lado */
   }
   .lateral-grupo { flex: var(--itens, 1) 1 calc(var(--itens, 1) * var(--largura-item)); }
   .lateral-grupo + .lateral-grupo { padding-block-start: 0.35rem; }
@@ -393,6 +393,9 @@ main.painel:focus { outline: none; }
   main.painel { padding: 1.15rem 1rem 2.5rem; }
 }
 @media (max-width: 640px) {
+  /* Em telas estreitas, colunas de largura mínima: um grupo com muitos itens quebra em linhas (ex.: 3 + 2). */
+  .lateral-itens { grid-template-columns: repeat(auto-fit, minmax(6.4rem, 1fr)); }
+  .lateral { --largura-item: 5.6rem; } /* sem ícone, só o nome centralizado */
   .lateral a { justify-content: center; text-align: center; white-space: normal; padding: 0.25rem 0.2rem; font-size: 0.8rem; line-height: 1.2; }
   .lateral a .icone { display: none; }
 }
