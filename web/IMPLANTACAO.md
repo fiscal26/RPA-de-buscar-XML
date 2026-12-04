@@ -219,6 +219,24 @@ O robô guarda as notas já recebidas em
 `<destino>/Arquivos por empresa v2/_cache/nfse/<portal|local>/<uuid>/<cnpj>`:
 a próxima busca traz só o que for novo. O diretório anterior `robo/nfse_cache` permanece preservado e não é importado automaticamente. Endereços e regras da API: `robo/NFSE.md`.
 
+## 12. Monitor Fiscal · NFC-e (cupons de venda emitidos)
+
+O robô descobre as NFC-e de cada série pela numeração, na SVRS, com o certificado A1 da empresa, e baixa o DANFE
+da consulta pública da SEFAZ (captcha pelo 2Captcha). Hoje atende o RN. Detalhes: `robo/NFCE.md`.
+
+1. **Banco:** rode `supabase/migrations/20261202120000_monitor_nfce.sql` no *SQL Editor* (ou o `schema.sql`
+   inteiro de novo). Cria as tabelas `xml_nfce_*` e as funções da fila; não apaga nada.
+2. **Portal:** nada novo na Vercel.
+3. **Robô:** `git pull` e `pip install -r requirements.txt` (entra a biblioteca `pypdf`). No `config.json`, em
+   `monitor_nfce`, ponha a chave da API do 2Captcha em `doiscaptcha_chave`. Sem ela, o robô entrega só as chaves,
+   a situação e o protocolo.
+4. **Uso:** em **Monitor Fiscal > NFC-e (65) > Adicionar empresa**, informe o CNPJ, a chave de uma NFC-e de cada
+   série e envie um XML autorizado de uma NFC-e da empresa (modelo do XML de importação). A empresa precisa do A1
+   dela (ou da matriz) em **Certificados**.
+5. **Entrega:** PDF da SEFAZ, DANFC-e e XML de importação em `<MMAAAA>/NFC-e Emitidas`; no portal, o XML de cada
+   nota e o ZIP da competência (`NFC-e AAAA-MM importacao.zip`) para a Domínio. Teste a importação de uma
+   competência numa empresa de teste antes de usar: o XML de importação não tem assinatura.
+
 ### Páginas por assunto e Bing (Edge)
 
 - Cada busca importante tem uma página própria: `/baixar-xml-nfe-sefaz`, `/baixar-nfse-em-lote`,

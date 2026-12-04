@@ -5,7 +5,8 @@ import { usePathname } from "next/navigation";
 import { useEffect, useId, useState, type CSSProperties } from "react";
 import Icone from "./Icones";
 
-type Item = { href: string; nome: string; icone: string };
+type Filho = { href: string; nome: string; detalhe?: string };
+type Item = { href: string; nome: string; icone: string; filhos?: Filho[] };
 type Grupo = { titulo: string; itens: Item[] };
 
 export default function MenuLateral({ grupos }: { grupos: Grupo[] }) {
@@ -44,10 +45,10 @@ export default function MenuLateral({ grupos }: { grupos: Grupo[] }) {
           style={{ "--itens": itens.length } as CSSProperties}>
           <p className="lateral-titulo" id={`${id}-${indice}`}>{titulo}</p>
           <div className="lateral-itens">
-            {itens.map(({ href, nome, icone }) => (
-              <Link key={href} href={href} aria-current={ativo(href) ? "page" : undefined}>
-                <Icone nome={icone} />
-                <span>{nome}</span>
+            {itens.map((item) => item.filhos?.length ? <Modulos key={item.href} item={item} caminho={caminho} /> : (
+              <Link key={item.href} href={item.href} aria-current={ativo(item.href) ? "page" : undefined}>
+                <Icone nome={item.icone} />
+                <span>{item.nome}</span>
               </Link>
             ))}
           </div>
@@ -58,5 +59,39 @@ export default function MenuLateral({ grupos }: { grupos: Grupo[] }) {
         <span>{recolhido ? "Manter menu aberto" : "Recolher menu"}</span>
       </button>
     </nav>
+  );
+}
+
+/** O filho mais específico que casa com o caminho ("/painel/monitor/nfce/x" é da NFC-e, não da NF-e). */
+function filhoAtivo(filhos: Filho[], caminho: string) {
+  return filhos.filter((f) => caminho === f.href || caminho.startsWith(`${f.href}/`))
+    .sort((a, b) => b.href.length - a.href.length)[0]?.href;
+}
+
+/** Item com módulos (Monitor Fiscal: NF-e e NFC-e): abre a lista; fica aberto quando a página é de um dos módulos. */
+function Modulos({ item, caminho }: { item: Item; caminho: string }) {
+  const dentro = caminho === item.href || caminho.startsWith(`${item.href}/`);
+  const [aberto, setAberto] = useState(dentro);
+  useEffect(() => { if (dentro) setAberto(true); }, [dentro]);
+  const atual = filhoAtivo(item.filhos!, caminho);
+  const id = `grupo-${item.href.replace(/\W+/g, "-")}`;
+  return (
+    <div className={`lateral-modulos${dentro ? " dentro" : ""}`}>
+      <button type="button" className="lateral-pai" aria-expanded={aberto} aria-controls={id} onClick={() => setAberto((a) => !a)}>
+        <Icone nome={item.icone} />
+        <span>{item.nome}</span>
+        <span className="lateral-seta"><Icone nome="abaixo" tamanho={16} /></span>
+      </button>
+      <ul id={id} className="lateral-filhos" hidden={!aberto}>
+        {item.filhos!.map((f) => (
+          <li key={f.href}>
+            <Link href={f.href} aria-current={atual === f.href ? "page" : undefined}>
+              <span className="lateral-ponto" aria-hidden="true" />
+              <span className="lateral-filho-texto"><span>{f.nome}</span>{f.detalhe && <small>{f.detalhe}</small>}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

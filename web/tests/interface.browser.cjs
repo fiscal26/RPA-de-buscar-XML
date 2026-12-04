@@ -100,7 +100,8 @@ async function acessivel(page, seletor = 'main') {
       ['Empresas', ['Empresas', 'Certificados']],
       ['Administração', ['Equipe']],
     ]) {
-      const nomes = await menu.getByRole('group', { name: grupo, exact: true }).getByRole('link').allTextContents();
+      // itens do grupo, na ordem: links e o botão de um item com módulos (Monitor Fiscal: NF-e e NFC-e)
+      const nomes = await menu.getByRole('group', { name: grupo, exact: true }).locator('.lateral-itens > a, .lateral-itens > .lateral-modulos > .lateral-pai').allTextContents();
       assert.deepEqual(nomes, links);
     }
     assert.equal(await menu.getByRole('link', { name: 'Início', exact: true }).getAttribute('aria-current'), 'page');
@@ -454,6 +455,54 @@ async function acessivel(page, seletor = 'main') {
     assert.equal(await p.locator('input[name=org_id]').inputValue(), 'org-1');
     await org.click(); await org.press('Escape'); assert.equal(await org.getAttribute('aria-expanded'), 'false');
     await antigo.close();
+  });
+  await teste('Monitor Fiscal abre NF-e e NFC-e pelo teclado e entrega o ZIP da competência', async () => {
+    await page.goto(`${url}/painel`);
+    const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
+    const botao = menu.getByRole('button', { name: 'Monitor Fiscal', exact: true });
+    const nfce = menu.getByRole('link', { name: /^NFC-e \(65\)/ });
+    const nfe = menu.getByRole('link', { name: /^NF-e \(55\)/ });
+    for (const width of [1440, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      const larguraInicial = await page.evaluate(() => document.documentElement.scrollWidth);
+      await botao.press('Enter');
+      assert.equal(await botao.getAttribute('aria-expanded'), 'true');
+      await nfce.waitFor();
+      assert.ok(await nfe.isVisible());
+      const id = await botao.getAttribute('aria-controls');
+      assert.ok(await page.locator(`#${id}`).evaluate(el => el.scrollWidth <= el.clientWidth && el.offsetWidth <= innerWidth));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth) <= larguraInicial);
+      await botao.press('Enter');
+      assert.equal(await botao.getAttribute('aria-expanded'), 'false');
+      assert.equal(await nfce.count(), 0);
+    }
+    await botao.press('Enter');
+    await nfce.press('Enter');
+    await page.getByRole('heading', { name: /NFC-e \(65\).*Cupons de venda/ }).waitFor();
+    assert.equal(await nfce.getAttribute('aria-current'), 'page');
+    assert.equal(await nfe.getAttribute('aria-current'), null);
+    await page.getByRole('link', { name: 'Mercado Sol', exact: true }).click();
+    await page.locator('.nfce-topo .menu-acoes > summary').click();
+    const pacote = page.getByRole('link', { name: 'Baixar pacote da competência' });
+    const resposta = await contexto.request.get(`${url}${await pacote.getAttribute('href')}`);
+    assert.equal(resposta.status(), 200);
+    const zip = await resposta.body();
+    const valores = new Map();
+    for (let i = 0; zip.readUInt32LE(i) === 0x04034b50;) {
+      const tamanho = zip.readUInt32LE(i + 18);
+      const nome = zip.readUInt16LE(i + 26);
+      const inicio = i + 30 + nome + zip.readUInt16LE(i + 28);
+      const xml = zip.subarray(inicio, inicio + tamanho).toString();
+      valores.set(zip.subarray(i + 30, i + 30 + nome).toString(),
+        Math.round(Number(xml.match(/<vNF>([0-9.]+)<\/vNF>/)[1]) * 100));
+      i = inicio + tamanho;
+    }
+    assert.equal(valores.size, 13);
+    assert.equal([...valores.values()].reduce((a, b) => a + b, 0), 1024440);
+    await nfe.press('Enter');
+    await page.waitForURL('**/painel/monitor');
+    assert.equal(await nfe.getAttribute('aria-current'), 'page');
+    assert.equal(await nfce.getAttribute('aria-current'), null);
   });
   assert.deepEqual(erros, [], 'Erros de execução no navegador');
   console.log(`${resultados.length} verificações de interface aprovadas.`);
