@@ -1,4 +1,5 @@
 import { SITUACOES_ABERTAS, expandirTipos, nomeTipo, situacaoTarefa } from "@/lib/xml";
+import { NIVEIS, type Nivel } from "@/lib/mei";
 
 /** Uma empresa num agendamento (linha de xml_tarefas), com o login do ATF dela. */
 export type TarefaPainel = {
@@ -22,30 +23,34 @@ function acaoDe(t: TarefaPainel): Omit<Acao, "ie" | "nome" | "quando"> | null {
       oQueFazer: "Envie a planilha de novo com a senha atual desse login.", link: "/painel/agendar", botao: "Atualizar a senha" };
   }
   const nfse = t.tipos.some((tipo) => tipo.startsWith("nfse"));
+  const agendar = nfse ? "/painel/agendar?origem=nfse" : "/painel/agendar";
   if (t.status === "certificado") {
     return { motivo: t.mensagem || "O certificado A1 da empresa está ausente, vencido ou foi recusado.",
       oQueFazer: "Envie o certificado A1 atual da empresa (ou da matriz) e agende de novo.", link: "/painel/certificados", botao: "Enviar o certificado" };
   }
   if (t.status === "fora_do_ar") {
     return { motivo: nfse ? "O Portal Nacional da NFS-e estava fora do ar ou instável." : "A SEFAZ estava fora do ar ou instável.",
-      oQueFazer: "Agende essa competência de novo daqui a algumas horas.", link: "/painel/agendar", botao: "Agendar de novo" };
+      oQueFazer: "Agende essa competência de novo daqui a algumas horas.", link: agendar, botao: "Agendar de novo" };
   }
   const tipos = expandirTipos(t.tipos);
   const erros = tipos.map((tipo) => ({ tipo, ...situacaoTarefa(t, tipo) })).filter((s) => s.chave === "erro");
-  if (erros.some((e) => /sem permiss[aã]o|n[aã]o tem permiss[aã]o/i.test(e.mensagem))) {
+  const permissao = erros.find((e) => /sem permiss[aã]o|n[aã]o tem permiss[aã]o/i.test(e.mensagem));
+  if (permissao) {
+    if (nfse) return { motivo: permissao.mensagem,
+      oQueFazer: "Confira o acesso à empresa no Portal Nacional e agende de novo.", link: agendar, botao: "Agendar de novo" };
     const login = t.xml_empresas?.xml_acessos?.login;
     return { motivo: `O login do ATF${login ? ` ${login}` : ""} não tem permissão sobre esta empresa.`,
       oQueFazer: "Confira se o cliente autorizou o contador no ATF (ou use o login certo na planilha) e agende de novo.",
-      link: "/painel/agendar", botao: "Agendar de novo" };
+      link: agendar, botao: "Agendar de novo" };
   }
   const ie = erros.find((e) => IE_RECUSADA.test(e.mensagem));
   if (ie) {
     return { motivo: "O ATF não encontrou a inscrição estadual.",
-      oQueFazer: "Confira a IE na planilha e agende de novo.", link: "/painel/agendar", botao: "Corrigir a planilha" };
+      oQueFazer: "Confira a IE na planilha e agende de novo.", link: agendar, botao: "Corrigir a planilha" };
   }
   if (erros.length && t.status !== "pendente" && t.status !== "processando") {
     return { motivo: `${erros.map((e) => nomeTipo(e.tipo)).join(", ")} não ${erros.length > 1 ? "saíram" : "saiu"}.`,
-      oQueFazer: "Agende de novo. Se o erro se repetir, fale com a LotiVisse.", link: "/painel/agendar", botao: "Agendar de novo" };
+      oQueFazer: "Agende de novo. Se o erro se repetir, fale com a LotiVisse.", link: agendar, botao: "Agendar de novo" };
   }
   return null;
 }
@@ -81,6 +86,7 @@ export function resumoPainel(tarefas: TarefaPainel[], agendamentos: AgendamentoP
   const acoes: Acao[] = [];
   const processadas = new Set<string>();
   const comPendencia = new Set<string>();
+  const comAcao = new Set<string>();  // empresas únicas que exigem intervenção (uma empresa pode ter várias ações)
   for (const t of ultima.values()) {
     const chave = t.empresaChave ?? t.ie;
     if (t.status === "pendente" || t.status === "processando") { comPendencia.add(chave); continue; }
@@ -88,13 +94,14 @@ export function resumoPainel(tarefas: TarefaPainel[], agendamentos: AgendamentoP
     const a = acaoDe(t);
     if (a) {
       comPendencia.add(chave);
+      comAcao.add(chave);
       acoes.push({ ie: t.ie, nome: t.nome, quando: t.concluido_em, ...a });
     }
   }
   const empresasOk = [...processadas].filter((chave) => !comPendencia.has(chave)).length;
   const finalizadas = realizadas + erros;
   return {
-    empresasProcessadas: processadas.size, empresasOk, acoes,
+    empresasProcessadas: processadas.size, empresasOk, acoes, empresasComAcao: comAcao.size,
     agendamentos: agendamentos.length, realizadas, erros, abertas,
     taxa: finalizadas ? Math.round((realizadas / finalizadas) * 100) : null,
     execucoes: agendamentos.map((a) => {
@@ -104,4 +111,52 @@ export function resumoPainel(tarefas: TarefaPainel[], agendamentos: AgendamentoP
         taxa: fim ? Math.round((g.realizadas / fim) * 100) : null };
     }),
   };
+}
+
+
+// ---------------------------------------------------------------- blocos da Visão geral
+const DIA = 86_400_000;
+
+export type CertificadoPainel = { id: string; nome: string; cnpj: string; validade: string | null };
+
+/** Certificados por situação e os que pedem atenção primeiro (vencidos e os que vencem em até 30 dias). */
+export function resumoCertificados(certs: CertificadoPainel[], agora = Date.now()) {
+  const comDias = certs.map((c) => ({ ...c, dias: c.validade ? Math.floor((Date.parse(c.validade) - agora) / DIA) : null }));
+  const vencidos = comDias.filter((c) => c.dias !== null && c.dias < 0).length;
+  const vencendo = comDias.filter((c) => c.dias !== null && c.dias >= 0 && c.dias <= 30).length;
+  const validos = comDias.filter((c) => c.dias !== null && c.dias > 30).length;
+  const atencao = comDias.filter((c) => c.dias !== null && c.dias <= 30).sort((a, b) => (a.dias ?? 0) - (b.dias ?? 0));
+  return { total: certs.length, vencidos, vencendo, validos, semLeitura: certs.length - vencidos - vencendo - validos,
+    atencao: atencao.slice(0, 4), maisAtencao: Math.max(atencao.length - 4, 0) };
+}
+
+export type MeiPainel = { org: string; ie: string; cnpj: string; nome: string;
+  ano: { ano: number; nivel: Nivel; faturamento: { pct: number }; compras: { pct: number } } };
+const EM_ALERTA: Nivel[] = ["excedeu20", "excedeu", "atencao", "ritmo"];
+
+/** MEIs perto do limite ou acima dele, do mais grave para o menos grave. */
+export function meisEmAlerta(meis: MeiPainel[], limite = 5) {
+  const lista = meis.filter((m) => EM_ALERTA.includes(m.ano.nivel))
+    .map((m) => ({ ...m, pct: Math.max(m.ano.faturamento.pct, m.ano.compras.pct),
+      medida: m.ano.compras.pct > m.ano.faturamento.pct ? "compras" as const : "faturamento" as const }))
+    .sort((a, b) => NIVEIS[b.ano.nivel].peso - NIVEIS[a.ano.nivel].peso || b.pct - a.pct);
+  return { itens: lista.slice(0, limite), total: lista.length };
+}
+
+export type NotaPainel = { org_id: string; cnpj: string; emitente_nome: string | null; valor: number | null; encontrada_em: string };
+export type MonitorPainel = { id: string; org_id: string; cnpj: string; nome: string };
+export type Atividade = { id: string; tipo: "nota" | "execucao"; quando: string; titulo: string; detalhe: string; link: string };
+
+/** Linha do tempo única: notas que o Monitor Fiscal encontrou e competências agendadas, das mais recentes para as antigas. */
+export function atividadeRecente(agendamentos: AgendamentoPainel[], notas: NotaPainel[], monitores: MonitorPainel[], limite = 8): Atividade[] {
+  const empresa = new Map(monitores.map((m) => [`${m.org_id}|${m.cnpj}`, m]));
+  const deNotas: Atividade[] = notas.map((n, i) => {
+    const m = empresa.get(`${n.org_id}|${n.cnpj}`);
+    return { id: `nota-${i}-${n.encontrada_em}`, tipo: "nota", quando: n.encontrada_em, titulo: m?.nome ?? "Empresa monitorada",
+      detalhe: `NF-e recebida${n.emitente_nome ? ` de ${n.emitente_nome}` : ""}`, link: m ? `/painel/monitor/${m.id}` : "/painel/monitor" };
+  });
+  const deExecucoes: Atividade[] = agendamentos.map((a) => ({ id: `execucao-${a.id}`, tipo: "execucao", quando: a.criado_em,
+    titulo: `Competência ${a.competencia.slice(5, 7)}/${a.competencia.slice(0, 4)}`,
+    detalhe: `${a.origem === "nfse" ? "NFS-e" : "SEFAZ"} agendada`, link: `/painel/agendamentos/${a.id}` }));
+  return [...deNotas, ...deExecucoes].sort((a, b) => Date.parse(b.quando) - Date.parse(a.quando)).slice(0, limite);
 }

@@ -5,6 +5,7 @@ import { formatarDocumento, formatarIe, dataHoraBR } from "@/lib/documentos";
 import { NIVEIS, pct } from "@/lib/mei";
 import { carregarMeis } from "@/lib/mei-dados";
 import { situacaoValidade } from "@/lib/nfse";
+import { ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
 import { resumoPainel, type AgendamentoPainel, type TarefaPainel } from "@/lib/painel";
 
 export type Notificacao = {
@@ -16,8 +17,6 @@ export type Notificacao = {
   link: string;
   quando: string | null;
 };
-
-const ROBO_ONLINE_SEGUNDOS = 120;
 
 /** Tudo o que pede atenção do escritório: empresas que dependem de um ajuste, MEIs perto ou acima do limite,
  *  certificados vencendo e (para o administrador) o robô desligado. Do mais grave ao mais leve. */
@@ -41,7 +40,7 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
 
   const r = resumoPainel((tarefas ?? []) as unknown as TarefaPainel[], (agendamentos ?? []) as AgendamentoPainel[]);
   for (const a of r.acoes) {
-    const doc = a.ie.length === 14 ? `CNPJ ${formatarDocumento(a.ie)}` : `IE ${formatarIe(a.ie)}`;
+    const doc = a.ie.length === 14 ? `CNPJ\u00a0${formatarDocumento(a.ie)}` : `IE\u00a0${formatarIe(a.ie)}`;
     lista.push({ id: `acao:${a.ie}:${a.quando ?? ""}`, tipo: "acao", gravidade: "erro", titulo: `${a.nome || "Empresa"} precisa da sua ação`,
       texto: `${doc}. ${a.motivo} ${a.oQueFazer}`, link: a.link, quando: a.quando });
   }

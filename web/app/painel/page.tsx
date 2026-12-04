@@ -5,15 +5,52 @@ import Link from "next/link";
 import Icone from "@/components/Icones";
 import { contexto } from "@/lib/sessao";
 import { competenciaBR, dataHoraBR, formatarDocumento, formatarIe } from "@/lib/documentos";
-import { resumoPainel, type AgendamentoPainel, type TarefaPainel } from "@/lib/painel";
-import AcoesRecolhidas from "./AcoesRecolhidas";
+import { atividadeRecente, meisEmAlerta, resumoCertificados, resumoPainel, type AgendamentoPainel, type CertificadoPainel,
+  type MeiPainel, type MonitorPainel, type NotaPainel, type TarefaPainel } from "@/lib/painel";
+import { carregarMeis } from "@/lib/mei-dados";
+import { NIVEIS } from "@/lib/mei";
+import { ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
+import css from "./visao-geral.module.css";
 
 const numero = (n: number) => n.toLocaleString("pt-BR");
+
+const ATALHOS = [
+  { href: "/painel/empresas/nova", nome: "Cadastrar empresa", icone: "empresas" },
+  { href: "/painel/certificados", nome: "Enviar certificado", icone: "certificado" },
+  { href: "/painel/agendamentos", nome: "Agendamentos", icone: "agendamentos" },
+  { href: "/painel/monitor", nome: "Monitor Fiscal", icone: "monitor" },
+  { href: "/painel/mei", nome: "Monitoramento MEI", icone: "mei" },
+];
+
+/** Início do dia de hoje em Brasília, em ISO. */
+const inicioDeHoje = () => new Date(`${new Date().toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" })}T00:00:00-03:00`).toISOString();
+
+async function meisDoAno(supabase: Awaited<ReturnType<typeof contexto>>["supabase"], ano: number): Promise<MeiPainel[] | null> {
+  try { return (await carregarMeis(supabase, ano)).meis; } catch { return null; } // sem o schema do MEI, o bloco some
+}
+
+function Pendencias({ acoes }: { acoes: ReturnType<typeof resumoPainel>["acoes"] }) {
+  return (
+    <ul className={css.pendencias}>
+      {acoes.map((a, i) => (
+        <li key={`${a.ie}-${i}`} className={css.pendencia}>
+          <div className={css.pendenciaEmpresa}>
+            <b>{a.nome || "Empresa"}</b>
+            <span>{a.ie.length === 14 ? `CNPJ\u00a0${formatarDocumento(a.ie)}` : `IE\u00a0${formatarIe(a.ie)}`}</span>
+            {a.quando && <time dateTime={a.quando}>{dataHoraBR(a.quando)}</time>}
+          </div>
+          <div className={css.pendenciaMotivo}><b>{a.motivo}</b><span>{a.oQueFazer}</span></div>
+          <Link href={a.link} className={`botao secundario pequeno ${css.pendenciaBotao}`} aria-label={`${a.botao} para ${a.nome || a.ie}`}>{a.botao}</Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export default async function Inicio() {
   const { supabase, perfil, admin } = await contexto();
   const gerencia = admin || perfil.papel === "gestor";
-  const [{ data: agendamentos }, { data: tarefas }, { data: empresasSefaz }, { data: empresasNfse }, { data: robos }, { count: pessoas }] = await Promise.all([
+  const [{ data: agendamentos }, { data: tarefas }, { data: empresasSefaz }, { data: empresasNfse }, { data: robos, error: erroRobos }, { count: pessoas }] = await Promise.all([
     supabase.from("xml_agendamentos").select("id, competencia, criado_em, origem").order("criado_em", { ascending: false }).limit(50),
     supabase.from("xml_tarefas")
       .select("id, org_id, agendamento_id, ie, nome, status, mensagem, tipos, detalhes, concluido_em, xml_empresas(xml_acessos(login))")
@@ -22,9 +59,19 @@ export default async function Inicio() {
     supabase.from("xml_nfse_empresas").select("id, org_id, cnpj"),
     // o robô é da operação: só o administrador consulta e vê
     admin ? supabase.from("xml_robos").select("id, ultimo_sinal").order("ultimo_sinal", { ascending: false }).limit(1)
-          : Promise.resolve({ data: [] as { id: string; ultimo_sinal: string }[] }),
+          : Promise.resolve({ data: [] as { id: string; ultimo_sinal: string }[], error: null }),
     supabase.from("perfis").select("id", { count: "exact", head: true }),
   ]);
+  const ano = Number(new Date().toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }).slice(0, 4));
+  const [{ data: certificados }, { data: notas }, { count: notasHoje }, { data: monitores }, meis] = await Promise.all([
+    supabase.from("xml_nfse_certificados").select("id, nome, cnpj, validade"),
+    supabase.from("xml_nfe_notas").select("org_id, cnpj, emitente_nome, valor, encontrada_em").order("encontrada_em", { ascending: false }).limit(8),
+    supabase.from("xml_nfe_notas").select("chave", { count: "exact", head: true }).gte("encontrada_em", inicioDeHoje()),
+    supabase.from("xml_nfe_monitor").select("id, org_id, cnpj, nome"),
+    meisDoAno(supabase, ano),
+  ]);
+  const certs = resumoCertificados((certificados ?? []) as CertificadoPainel[]);
+  const alertasMei = meis ? meisEmAlerta(meis) : null;
   const ags = (agendamentos ?? []) as AgendamentoPainel[];
   const cadastros = [
     ...(empresasSefaz ?? []).map((x) => ({ ...x, origem: "sefaz" })),
@@ -39,143 +86,262 @@ export default async function Inicio() {
   }), ags);
   const empresas = new Set(cadastros.map(chaveEmpresa)).size;
   const robo = robos?.[0];
+  const roboOnline = !!robo && Date.now() - Date.parse(robo.ultimo_sinal) < ROBO_ONLINE_SEGUNDOS * 1000;
+  const estadoRobo = erroRobos ? "Estado indisponível" : !robo ? "Sem comunicação" : roboOnline ? "Online" : "Offline";
 
   const passos = [
-    { feito: !!empresas, titulo: "Preencher a planilha modelo",
-      texto: "SEFAZ: inscrição estadual e login do contador. NFS-e: CNPJ e o certificado A1 em Certificados.", href: "/painel/agendar" },
+    { feito: !!empresas, titulo: "Cadastrar empresas",
+      texto: "Cadastre uma empresa ou importe a planilha pelo agendamento.", href: "/painel/empresas" },
     // ligar o robô é com a LotiVisse: só o administrador vê esse passo
     ...(admin ? [{ feito: !!robo, titulo: "Ligar o robô",
       texto: "Ele roda junto com o Chrome e busca os agendamentos sozinho.", href: "/painel/agendamentos" }] : []),
     { feito: ags.length > 0, titulo: "Agendar a primeira competência",
-      texto: "Envie a planilha e escolha o mês e a hora.", href: "/painel/agendar" },
+      texto: "Escolha as empresas, a competência e o horário de execução.", href: "/painel/agendar" },
     ...(gerencia ? [{ feito: (pessoas ?? 0) > 1, titulo: "Cadastrar a equipe",
       texto: "Cada pessoa do escritório com o próprio acesso.", href: "/painel/equipe" }] : []),
   ];
-  const pendentes = passos.filter((p) => !p.feito).length;
-  const acoes = r.acoes.length;
+  const proximoPasso = passos.find((p) => !p.feito);
+  const concluidos = passos.filter((p) => p.feito).length;
+  const acoes = r.acoes.length;  // ações/pendências: uma empresa pode ter mais de uma (ex.: ATF e NFS-e)
+  const empresasComAcao = r.empresasComAcao;
+  const finalizadas = r.realizadas + r.erros;
+  const execucoes = r.execucoes.slice(0, 10);
+  const atividade = atividadeRecente(ags, (notas ?? []) as NotaPainel[], (monitores ?? []) as MonitorPainel[]);
 
   return (
     <>
-      <AutoRefresh ativo={r.abertas > 0} segundos={10} />
-      <div className="cabeca-pagina">
-        <div>
-          <h1>Olá, {(perfil.nome || perfil.email).split(" ")[0]}</h1>
-          <p className="suave">O resumo das execuções na SEFAZ e no Portal Nacional da NFS-e.</p>
-        </div>
-        <Link href="/painel/agendar" className="botao">Agendar competência</Link>
-      </div>
+      <AutoRefresh ativo={r.abertas > 0 || admin} segundos={r.abertas > 0 ? 10 : 60} />
+      <header className={`cabeca-pagina ${css.cabeca}`}>
+        <h1>Visão geral</h1>
+        <Link href="/painel/agendar" className="botao"><Icone nome="agendar" tamanho={18} />Agendar competência</Link>
+      </header>
 
-      {pendentes > 0 && (
-        <section className="cartao">
-          <h2 className="titulo-cartao">Primeiros passos</h2>
-          <p className="suave">Falta{pendentes > 1 ? "m" : ""} {pendentes} de {passos.length} para o escritório ficar pronto.</p>
-          <ul className="passos-lista">
-            {passos.map((p) => (
-              <li key={p.titulo}>
-                <Link href={p.href}>
-                  <span className="passo-texto"><b>{p.titulo}</b><span>{p.texto}</span></span>
-                  <span className={`passo-situacao ${p.feito ? "feito" : ""}`}>{p.feito ? "Concluído" : "Pendente"}</span>
-                  <Icone nome="seta" tamanho={18} />
-                </Link>
-              </li>
-            ))}
-          </ul>
+      <nav className={css.atalhos} aria-label="Atalhos">
+        {ATALHOS.map((a) => (
+          <Link key={a.href} href={a.href} className={css.atalho}><Icone nome={a.icone} tamanho={18} /><span>{a.nome}</span></Link>
+        ))}
+      </nav>
+
+      {admin && (
+        <section className={css.robo} aria-labelledby="estado-robo">
+          <div className={css.roboEstado}>
+            <span className={roboOnline ? `${css.estado} ${css.online}` : css.estado} aria-hidden="true" />
+            <h2 id="estado-robo">Robô de consultas <span className={roboOnline ? `${css.roboRotulo} ${css.online}` : css.roboRotulo}>{estadoRobo}</span></h2>
+          </div>
+          <div className={css.roboSinal}>
+            {robo && <>Última comunicação <time dateTime={robo.ultimo_sinal}>{dataHoraBR(robo.ultimo_sinal)}</time></>}
+            {!robo && !erroRobos && "Nenhuma comunicação registrada"}
+            {erroRobos && "Consulta do estado temporariamente indisponível"}
+          </div>
+          {!roboOnline && <Link href="/painel/agendamentos" className={css.roboLink}>{erroRobos ? "Ver agendamentos" : "Ver fila de agendamentos"}</Link>}
         </section>
       )}
 
-      <div className="painel-numeros">
-        <div className="numero-cartao">
-          <span className="numero-icone"><Icone nome="empresas" /></span>
-          <span className="nome">Empresas processadas</span>
-          <span className="valor">{numero(r.empresasProcessadas)}</span>
-          <span className="suave">de {numero(empresas)} cadastradas</span>
+      <section className={css.secao} id="acoes" aria-labelledby="titulo-pendencias">
+        <div className={css.secaoTopo}>
+          <h2 id="titulo-pendencias">Pendências</h2>
+          {acoes > 0 && <span className={css.contagem}><Icone nome="alerta" tamanho={16} />{numero(empresasComAcao)} {empresasComAcao === 1 ? "empresa exige" : "empresas exigem"} intervenção{acoes !== empresasComAcao && <> · {numero(acoes)} pendências</>}</span>}
         </div>
-        <div className="numero-cartao">
-          <span className="numero-icone"><Icone nome="agendar" /></span>
-          <span className="nome">Agendamentos realizados</span>
-          <span className="valor">{numero(r.agendamentos)}</span>
-          <span className="suave">{ags[0] ? `Último: ${competenciaBR(ags[0].competencia)}` : "Nenhum ainda"}</span>
-        </div>
-        <div className="numero-cartao">
-          <span className="numero-icone"><Icone nome="tarefas" /></span>
-          <span className="nome">Tarefas realizadas</span>
-          <span className="valor">{numero(r.realizadas)}</span>
-          <span className="suave">
-            {r.realizadas ? `Nós realizamos ${numero(r.realizadas)} tarefa${r.realizadas > 1 ? "s" : ""} para você` : "Nenhuma tarefa ainda"}
-            {r.abertas > 0 && `, ${numero(r.abertas)} em andamento`}
-          </span>
-        </div>
-        <div className="numero-cartao">
-          <span className="numero-icone"><Icone nome="visto" /></span>
-          <span className="nome">Empresas em dia</span>
-          <span className="valor">{numero(r.empresasOk)}</span>
-          {acoes > 0
-            ? <a href="#acoes" className="numero-alerta">+{acoes} precisa{acoes > 1 ? "m" : ""} da sua ação</a>
-            : <span className="suave">nenhuma pendência sua</span>}
-        </div>
-        <div className="numero-cartao destaque">
-          <span className="nome">Taxa de sucesso</span>
-          <span className="valor">{r.taxa === null ? "—" : `${r.taxa}%`}</span>
-          <span className="taxa-barra" aria-hidden="true"><span style={{ width: `${r.taxa ?? 0}%` }} /></span>
-          <span className="suave">
-            {r.taxa === null ? "Aparece depois da primeira execução" : `${numero(r.realizadas)} de ${numero(r.realizadas + r.erros)} tarefas concluídas`}
-          </span>
-        </div>
-      </div>
+        {acoes ? (
+          <>
+            <Pendencias acoes={r.acoes.slice(0, 2)} />
+            {acoes > 2 && <details className={css.mais}>
+              <summary>Mais {numero(acoes - 2)} {acoes === 3 ? "pendência" : "pendências"}</summary>
+              <Pendencias acoes={r.acoes.slice(2)} />
+            </details>}
+          </>
+        ) : <p className={css.vazio}><Icone nome="visto" tamanho={17} />Nenhuma empresa exige intervenção.</p>}
+      </section>
 
-      {acoes > 0 && (
-        <AcoesRecolhidas total={acoes}>
-          <p className="suave">Empresas cujos documentos só voltam a sair depois de um ajuste seu. Estes avisos também ficam no sino, no alto da tela.</p>
-          <ul className="acoes-lista">
-            {r.acoes.map((a, i) => (
-              <li key={`${a.ie}-${i}`}>
-                <span className="acao-sinal" aria-hidden="true">!</span>
-                <span className="acao-texto">
-                  <b>{a.nome || "Empresa"}</b>
-                  <span className="suave">
-                    {a.ie.length === 14 ? `CNPJ ${formatarDocumento(a.ie)}` : `IE ${formatarIe(a.ie)}`}{a.quando ? `, ${dataHoraBR(a.quando)}` : ""}
-                  </span>
-                  <span>{a.motivo} {a.oQueFazer}</span>
-                </span>
-                <Link href={a.link} className="botao secundario">{a.botao}</Link>
-              </li>
-            ))}
-          </ul>
-        </AcoesRecolhidas>
-      )}
+      <section className={css.secao} aria-labelledby="titulo-indicadores">
+        <div className={css.secaoTopo}><h2 id="titulo-indicadores">Indicadores de processamento</h2></div>
+        <dl className={css.indicadores}>
+          <div className={css.indicador}>
+            <dt>Empresas processadas</dt>
+            <dd><strong>{numero(r.empresasProcessadas)}</strong><span className={css.indicadorNota}>de {numero(empresas)} cadastradas</span></dd>
+          </div>
+          <div className={css.indicador}>
+            <dt>Agendamentos</dt>
+            <dd><strong>{numero(r.agendamentos)}</strong><span className={css.indicadorNota}>{ags[0] ? `Última competência ${competenciaBR(ags[0].competencia)}` : "Nenhuma competência agendada"}</span></dd>
+          </div>
+          <div className={css.indicador}>
+            <dt>Tarefas realizadas</dt>
+            <dd><strong>{numero(r.realizadas)}</strong><span className={css.indicadorNota}><b>{numero(r.abertas)}</b> em andamento · <b>{numero(r.erros)}</b> com falha</span></dd>
+          </div>
+          <div className={css.indicador}>
+            <dt>Empresas em dia</dt>
+            <dd><strong>{numero(r.empresasOk)}</strong><span className={css.indicadorNota}>{acoes > 0 ? <a href="#acoes">{numero(empresasComAcao)} {empresasComAcao === 1 ? "com pendência" : "com pendências"}</a> : "Sem pendências para resolver"}</span></dd>
+          </div>
+          <div className={`${css.indicador} ${css.taxa}`}>
+            <dt>Taxa de sucesso</dt>
+            <dd>
+              <strong>{r.taxa === null ? "—" : `${r.taxa}%`}</strong>
+              {r.taxa !== null && <span className={css.taxaTrilho} aria-hidden="true"><span style={{ inlineSize: `${r.taxa}%` }} /></span>}
+              <span className={css.indicadorNota}>{r.taxa === null ? "Aguardando tarefas finalizadas" : `${numero(r.realizadas)} de ${numero(finalizadas)} finalizadas sem erro`}</span>
+            </dd>
+          </div>
+        </dl>
+      </section>
 
-      <section className="cartao">
-        <div className="cartao-topo">
-          <h2 className="titulo-cartao">Execuções</h2>
-          {ags.length > 0 && <Link href="/painel/agendamentos" className="link-discreto">Ver todos os agendamentos</Link>}
+      <section className={css.secao} aria-labelledby="titulo-execucoes">
+        <div className={css.secaoTopo}>
+          <h2 id="titulo-execucoes">Execuções</h2>
+          {ags.length > 0 && <Link href="/painel/agendamentos" className="link-discreto">Ver todos os agendamentos <Icone nome="seta" tamanho={15} /></Link>}
         </div>
-        {ags.length === 0 ? (
-          <p className="suave">Quando o primeiro agendamento rodar, o resultado de cada execução aparecerá aqui.</p>
+        {execucoes.length === 0 ? (
+          <p className={css.vazio}>Os resultados aparecerão após o primeiro agendamento.</p>
         ) : (
-          <Tabela rotulo="Agendamentos recentes">
+          <Tabela rotulo="Agendamentos recentes" className={css.execucoes}>
             <table>
               <caption className="sr">Agendamentos recentes</caption>
               <thead>
-                <tr><th scope="col">Competência</th><th scope="col">Origem</th><th scope="col">Agendado em</th><th scope="col">Empresas</th><th scope="col">Tarefas realizadas</th><th scope="col">Empresas em dia</th><th scope="col">Taxa</th><th scope="col">Sua ação</th></tr>
+                <tr>
+                  <th scope="col">Competência</th><th scope="col">Origem</th><th scope="col">Agendado em</th>
+                  <th scope="col" className={css.num}>Empresas</th><th scope="col" className={css.num}>Tarefas realizadas</th>
+                  <th scope="col" className={css.num}>Em andamento</th><th scope="col" className={css.num}>Empresas em dia</th>
+                  <th scope="col" className={css.num}>Sucesso</th><th scope="col" className={css.num}>Intervenção</th>
+                </tr>
               </thead>
               <tbody>
-                {r.execucoes.slice(0, 10).map((e) => (
-                  <tr key={e.id}>
-                    <td><Link href={`/painel/agendamentos/${e.id}`}>{competenciaBR(e.competencia)}</Link></td>
-                    <td>{e.origem === "nfse" ? "NFS-e" : "SEFAZ"}</td>
-                    <td>{dataHoraBR(e.criado_em)}</td>
-                    <td>{e.empresas}</td>
-                    <td>{e.realizadas}{e.abertas > 0 && <span className="suave"> (+{e.abertas} em andamento)</span>}</td>
-                    <td>{e.ok} de {e.empresas}</td>
-                    <td>{e.taxa === null ? "—" : `${e.taxa}%`}</td>
-                    <td>{e.acoes > 0 ? <span className="status st-alerta">{e.acoes} empresa{e.acoes > 1 ? "s" : ""}</span> : <span className="status st-ok">Nenhuma</span>}</td>
-                  </tr>
-                ))}
+                {execucoes.map((e) => {
+                  const mes = competenciaBR(e.competencia);
+                  const origem = e.origem === "nfse" ? "NFS-e" : "SEFAZ";
+                  const agendadoEm = dataHoraBR(e.criado_em);
+                  return (
+                    <tr key={e.id}>
+                      <th scope="row">
+                        <Link href={`/painel/agendamentos/${e.id}`} aria-label={`Ver execução de ${mes} · ${origem} · ${agendadoEm}`}>{mes} <Icone nome="seta" tamanho={14} /></Link>
+                      </th>
+                      <td className={css.colOrigem}>{origem}</td>
+                      <td className={css.colAgendado}><time dateTime={e.criado_em}>{agendadoEm}</time></td>
+                      <td className={css.num}>{numero(e.empresas)}</td>
+                      <td className={css.num}>{numero(e.realizadas)}</td>
+                      <td className={`${css.num} ${e.abertas ? css.emCurso : "suave"}`}>{numero(e.abertas)}</td>
+                      <td className={css.num}>{numero(e.ok)} <span className="suave">de {numero(e.empresas)}</span></td>
+                      <td className={css.num}><b>{e.taxa === null ? "—" : `${e.taxa}%`}</b></td>
+                      <td className={css.num}>{e.acoes > 0 ? <span className={css.contagem}>{numero(e.acoes)} {e.acoes === 1 ? "empresa" : "empresas"}</span> : <span className="suave">Nenhuma</span>}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </Tabela>
         )}
       </section>
+
+      <div className={css.dupla}>
+        <section className={css.secao} aria-labelledby="titulo-certificados">
+          <div className={css.secaoTopo}>
+            <h2 id="titulo-certificados">Certificados digitais</h2>
+            <Link href="/painel/certificados" className="link-discreto">Ver certificados <Icone nome="seta" tamanho={15} /></Link>
+          </div>
+          {certs.total === 0 ? (
+            <p className={css.vazio}>Nenhum certificado enviado. <Link href="/painel/certificados">Enviar o primeiro</Link></p>
+          ) : (
+            <div className={css.painelBloco}>
+              <div className={css.trilhoCert} aria-hidden="true">
+                {certs.vencidos > 0 && <span className={css.segVencido} style={{ flexGrow: certs.vencidos }} />}
+                {certs.vencendo > 0 && <span className={css.segVencendo} style={{ flexGrow: certs.vencendo }} />}
+                {certs.validos > 0 && <span className={css.segValido} style={{ flexGrow: certs.validos }} />}
+                {certs.semLeitura > 0 && <span className={css.segSem} style={{ flexGrow: certs.semLeitura }} />}
+              </div>
+              <dl className={css.legendaCert}>
+                <div><dt><i className={css.segVencido} />Vencidos</dt><dd>{numero(certs.vencidos)}</dd></div>
+                <div><dt><i className={css.segVencendo} />Vencem em 30 dias</dt><dd>{numero(certs.vencendo)}</dd></div>
+                <div><dt><i className={css.segValido} />Válidos</dt><dd>{numero(certs.validos)}</dd></div>
+                {certs.semLeitura > 0 && <div><dt><i className={css.segSem} />Validade não lida</dt><dd>{numero(certs.semLeitura)}</dd></div>}
+              </dl>
+              {certs.atencao.length > 0 && (
+                <ul className={css.listaCompacta} aria-label="Certificados que vencem primeiro">
+                  {certs.atencao.map((c) => (
+                    <li key={c.id}>
+                      <span className={css.itemNome}><b>{c.nome || "Certificado"}</b><span>{c.cnpj ? `CNPJ\u00a0${formatarDocumento(c.cnpj)}` : ""}</span></span>
+                      <span className={`status ${(c.dias ?? 0) < 0 ? "st-erro" : "st-alerta"}`}>
+                        {(c.dias ?? 0) < 0 ? "Vencido" : c.dias === 0 ? "Vence hoje" : `Vence em ${c.dias} dia${c.dias === 1 ? "" : "s"}`}
+                      </span>
+                    </li>
+                  ))}
+                  {certs.maisAtencao > 0 && (
+                    <li className={css.itemMais}><Link href="/painel/certificados">Ver {certs.maisAtencao === 1 ? "o outro" : `os outros ${numero(certs.maisAtencao)}`} em Certificados</Link></li>
+                  )}
+                </ul>
+              )}
+            </div>
+          )}
+        </section>
+
+        {alertasMei && (
+          <section className={css.secao} aria-labelledby="titulo-mei">
+            <div className={css.secaoTopo}>
+              <h2 id="titulo-mei">MEI perto do limite</h2>
+              <Link href="/painel/mei" className="link-discreto">Ver monitoramento <Icone nome="seta" tamanho={15} /></Link>
+            </div>
+            {alertasMei.total === 0 ? (
+              <p className={css.vazio}><Icone nome="visto" tamanho={17} />{meis?.length ? `Nenhum MEI perto do limite em ${ano}.` : "Nenhum MEI acompanhado ainda."}</p>
+            ) : (
+              <ul className={`${css.listaCompacta} ${css.painelBloco}`}>
+                {alertasMei.itens.map((m) => (
+                  <li key={`${m.org}-${m.ie}`} className={css.mei}>
+                    <span className={css.itemNome}>
+                      <Link href={`/painel/mei/${m.ie}?ano=${ano}${admin ? `&org=${m.org}` : ""}`}>{m.nome || "MEI"}</Link>
+                      <span>{m.medida === "compras" ? "Compras" : "Faturamento"}: {Math.round(m.pct * 100)}% do limite</span>
+                    </span>
+                    <span className={`status ${NIVEIS[m.ano.nivel].classe}`}>{NIVEIS[m.ano.nivel].nome}</span>
+                    {/* medidor do limite: escala até 120% (onde a consequência muda); o traço marca os 100% */}
+                    <span className={css.medidor} aria-hidden="true">
+                      <span className={m.pct >= 1 ? css.medidorAcima : css.medidorPerto} style={{ inlineSize: `${(Math.min(m.pct, 1.2) / 1.2) * 100}%` }} />
+                    </span>
+                  </li>
+                ))}
+                {alertasMei.total > alertasMei.itens.length && (
+                  <li className={css.itemMais}>
+                    <Link href="/painel/mei">Ver {alertasMei.total - alertasMei.itens.length === 1 ? "o outro" : `os outros ${numero(alertasMei.total - alertasMei.itens.length)}`} no monitoramento</Link>
+                  </li>
+                )}
+              </ul>
+            )}
+          </section>
+        )}
+      </div>
+
+      <section className={css.secao} aria-labelledby="titulo-atividade">
+        <div className={css.secaoTopo}>
+          <h2 id="titulo-atividade">Atividade recente</h2>
+          <span className="suave">{numero(notasHoje ?? 0)} {notasHoje === 1 ? "nota capturada" : "notas capturadas"} hoje pelo Monitor Fiscal</span>
+        </div>
+        {atividade.length === 0 ? (
+          <p className={css.vazio}>As notas encontradas e as competências agendadas aparecerão aqui.</p>
+        ) : (
+          <ol className={css.atividade}>
+            {atividade.map((a) => (
+              <li key={a.id}>
+                <span className={`${css.atividadeTipo} ${a.tipo === "nota" ? css.tipoNota : css.tipoExecucao}`}>{a.tipo === "nota" ? "NF-e" : "Execução"}</span>
+                <Link href={a.link} className={css.atividadeTitulo}>{a.titulo}</Link>
+                <span className={css.atividadeDetalhe}>{a.detalhe}</span>
+                <time dateTime={a.quando}>{dataHoraBR(a.quando)}</time>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
+
+      {proximoPasso && (
+        <details className={css.configuracao}>
+          <summary>
+            <span><b>Primeiros passos</b> <span className="suave">{concluidos} de {passos.length} concluídos</span></span>
+            <span className={css.proximo}>Próximo passo <b>{proximoPasso.titulo}</b></span>
+            <Icone nome="abaixo" tamanho={17} />
+          </summary>
+          <ol>
+            {[...passos.filter((p) => !p.feito), ...passos.filter((p) => p.feito)].map((p) => (
+              <li key={p.titulo} className={p.feito ? `${css.passo} ${css.feito}` : css.passo}>
+                <span className={css.passoSituacao}>{p.feito ? "Concluído" : "Pendente"}</span>
+                <div><Link href={p.href}>{p.titulo}</Link><p>{p.texto}</p></div>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
     </>
   );
 }
