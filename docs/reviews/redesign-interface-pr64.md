@@ -4,6 +4,38 @@ Branch `codex/redesign-interface`, base `homologacao`. Parecer de JaozinDoTI em 
 (03/12/2026): dois ajustes antes da aprovação (P2 e P3). Esta rodada resolve os dois e traz a
 `homologacao` atual, que já inclui o PR #63.
 
+## Resumo em 04/12/2026 (para a revisão)
+
+- **Preview da Vercel:** https://rpa-de-buscar-xml-git-codex-redesign-interface-gury1.vercel.app.
+  Ainda não está em produção: o fluxo é homologação primeiro e, se aprovado, `main`.
+- **Commits desde a revisão de `05ed471`, nesta ordem:**
+  1. `735d4a3`: merge da homologacao;
+  2. `de50095`: P2;
+  3. `e220f28`: P3;
+  4. `d1ece19`: revisão visual;
+  5. `1620619`: menu recolhível;
+  6. `f977aeb`: larguras de notebook;
+  7. `0e516fa`: MEI no grupo Operação;
+  8. `b040695`: nova Visão geral;
+  9. `fc16547`: paleta da marca e molduras;
+  10. `e8f6716`: medidor do limite MEI;
+  11. `8388e67`: novo logotipo.
+- **O que cada etapa fez:** está nas seções abaixo, na ordem em que aconteceu.
+- **Estado dos testes no último commit:**
+  - portal: `typecheck` ok; `node --test` 126/126; build ok; `test:interface` 17/17, com o axe nos dois
+    temas;
+  - robô: 246 passed, 20 skipped e os 2 erros já conhecidos de `test_gravador`;
+  - detector do Impeccable sem achados.
+- **Pontos para a integração com o #67:**
+  - a navegação mudou: grupos com `--itens` e "Monitoramento MEI" em Operação;
+  - a variante sem moldura de cartão agora é a classe explícita `cartao cartao-solto`;
+  - datas em tabela usam `components/ui/DataHora.tsx`.
+- **Pendências fora deste ambiente:**
+  - o total "notas capturadas hoje" precisa ser conferido com dados reais, porque o banco fictício
+    ignora o filtro de data;
+  - o símbolo foi vetorizado a partir de uma imagem; se houver o arquivo oficial, os polígonos devem
+    ser trocados.
+
 ## Base atualizada
 
 - Merge de `origin/homologacao` (19 commits, inclui o #63 e o #68) sem conflitos.
