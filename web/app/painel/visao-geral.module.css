@@ -113,3 +113,67 @@
   .proximo { order: 2; flex: 1 0 100%; }
 }
 @media (prefers-reduced-motion: reduce) { .taxaTrilho > span { transition: none; } }
+
+/* Atalhos: faixa compacta de links com ícone (não cartões), logo abaixo do título */
+.atalhos {
+  display: flex; flex-wrap: wrap; gap: 0.45rem; margin-block: -0.35rem 1.35rem;
+}
+.atalho {
+  display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2.5rem; padding: 0.45rem 0.85rem;
+  border: 1px solid var(--linha); border-radius: var(--raio); background: var(--superficie);
+  color: var(--texto); font-size: 0.875rem; font-weight: 500; text-decoration: none; white-space: nowrap;
+  transition: background-color 150ms, border-color 150ms;
+}
+.atalho :global(.icone) { color: var(--suave); }
+.atalho:hover { background: var(--carbono); border-color: var(--tinta-clara); }
+.atalho:focus-visible { outline: 2px solid var(--foco); outline-offset: 2px; }
+
+/* Certificados e MEI lado a lado; empilham em telas estreitas */
+.dupla { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1.5rem; }
+.dupla > .secao { min-width: 0; }
+.painelBloco { border-block: 1px solid var(--linha); background: var(--superficie); padding: 0.75rem 0.85rem; }
+
+/* Barra segmentada: proporção de vencidos, vencendo e válidos */
+.trilhoCert { display: flex; gap: 2px; block-size: 8px; border-radius: 4px; overflow: hidden; background: var(--carbono); }
+.trilhoCert > span { min-inline-size: 6px; }
+.segVencido { background: var(--erro); }
+.segVencendo { background: var(--alerta); }
+.segValido { background: var(--carimbo); }
+.segSem { background: var(--tinta-clara); }
+.legendaCert { display: flex; flex-wrap: wrap; gap: 0.35rem 1.4rem; margin: 0.7rem 0 0; }
+.legendaCert > div { display: flex; align-items: baseline; gap: 0.45rem; }
+.legendaCert dt { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--suave); font-size: 0.84rem; }
+.legendaCert dt i { inline-size: 8px; block-size: 8px; border-radius: 2px; }
+.legendaCert dd { margin: 0; color: var(--forte); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* Listas curtas (certificados que vencem primeiro, MEIs em alerta) */
+.listaCompacta { list-style: none; margin: 0.75rem 0 0; padding: 0; }
+.painelBloco.listaCompacta, .listaCompacta.painelBloco { margin: 0; padding-block: 0.25rem; }
+.listaCompacta li { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding-block: 0.55rem; }
+.listaCompacta li + li { border-block-start: 1px solid var(--linha); }
+.itemNome { display: grid; min-width: 0; font-size: 0.9rem; }
+.itemNome > b, .itemNome > a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.itemNome > span { color: var(--suave); font-size: 0.8rem; white-space: nowrap; }
+.listaCompacta :global(.status) { flex: none; white-space: nowrap; border-radius: 5px; font-size: 0.76rem; }
+.itemMais { color: var(--suave); font-size: 0.84rem; justify-content: flex-start !important; }
+
+/* Atividade recente: uma linha por acontecimento */
+.atividade { list-style: none; margin: 0; padding: 0; border-block: 1px solid var(--linha); background: var(--superficie); }
+.atividade li {
+  display: grid; grid-template-columns: 5.5rem minmax(10rem, 0.9fr) minmax(0, 1.6fr) auto; align-items: center;
+  gap: 0.4rem 1rem; padding: 0.6rem 0.85rem;
+}
+.atividade li + li { border-block-start: 1px solid var(--linha); }
+.atividadeTipo { justify-self: start; padding: 0.1rem 0.45rem; border-radius: 5px; font-size: 0.74rem; font-weight: 600; }
+.tipoNota { background: var(--carimbo-fundo); color: var(--carimbo); }
+.tipoExecucao { background: var(--carbono); color: var(--texto); }
+.atividadeTitulo { font-weight: 600; font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atividadeDetalhe { color: var(--suave); font-size: 0.86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atividade time { color: var(--suave); font-size: 0.82rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+@container painel (max-width: 760px) {
+  .dupla { grid-template-columns: minmax(0, 1fr); }
+  .atividade li { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .atividadeDetalhe { grid-column: 2 / -1; grid-row: 2; white-space: normal; }
+}
+@media (prefers-reduced-motion: reduce) { .atalho { transition: none; } }

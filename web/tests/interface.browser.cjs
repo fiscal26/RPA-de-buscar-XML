@@ -62,6 +62,13 @@ async function acessivel(page, seletor = 'main') {
     const pendencias = page.getByRole('region', { name: 'Pendências', exact: true });
     assert.ok(await pendencias.getByText('Mercado Sol', { exact: true }).isVisible());
     assert.equal(await pendencias.getByRole('link', { name: 'Agendar de novo para Mercado Sol' }).getAttribute('href'), '/painel/agendar');
+    const atalhos = page.getByRole('navigation', { name: 'Atalhos', exact: true });
+    assert.deepEqual(await atalhos.getByRole('link').allTextContents(), ['Cadastrar empresa', 'Enviar certificado', 'Agendamentos', 'Monitor Fiscal', 'Monitoramento MEI']);
+    const certificados = page.getByRole('region', { name: 'Certificados digitais', exact: true });
+    assert.ok(await certificados.getByText('Vencidos', { exact: true }).isVisible());
+    assert.ok(await certificados.getByRole('list', { name: 'Certificados que vencem primeiro' }).getByText('Papelaria Boa Vista').isVisible());
+    assert.ok(await page.getByRole('region', { name: 'MEI perto do limite', exact: true }).isVisible());
+    assert.ok(await page.getByRole('region', { name: 'Atividade recente', exact: true }).getByRole('link').first().isVisible());
     const taxa = page.getByRole('region', { name: 'Indicadores de processamento' }).locator('div', { has: page.getByText('Taxa de sucesso', { exact: true }) });
     assert.match(await taxa.innerText(), /159 de 160 finalizadas sem erro/);
     assert.match(await taxa.innerText(), /99%/);

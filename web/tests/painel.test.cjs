@@ -11,7 +11,7 @@ Module._resolveFilename = function (name, ...args) {
 require.extensions['.ts'] = (m, file) => m._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, file);
-const { resumoPainel } = require('../lib/painel.ts');
+const { resumoPainel, resumoCertificados, meisEmAlerta, atividadeRecente } = require('../lib/painel.ts');
 const { chaveEmpresa } = require('../lib/empresas.ts');
 const agendamentos = [{ id: 'n', origem: 'nfse' }, { id: 's', origem: 'sefaz' }];
 const chave = chaveEmpresa({org_id:'a', cnpj:'11222333000181', origem:'sefaz', id:'1'});
@@ -55,4 +55,25 @@ test('empresa com pendência em duas origens conta como uma empresa e duas açõ
   assert.equal(r.acoes.length, 2);
   assert.equal(r.empresasComAcao, 1);
   assert.equal(r.empresasOk, 0);
+});
+
+test('certificados por situação, com vencidos e vencendo primeiro', () => {
+  const agora = Date.parse('2026-12-04T12:00:00Z'); const dia = 86400000;
+  const c = (id, dias) => ({ id, nome: id, cnpj: '', validade: dias === null ? null : new Date(agora + dias * dia + 3600000).toISOString() });
+  const r = resumoCertificados([c('ok', 200), c('vence', 10), c('venceu', -3), c('logo', 30), c('sem', null)], agora);
+  assert.deepEqual([r.vencidos, r.vencendo, r.validos, r.semLeitura, r.total], [1, 2, 1, 1, 5]);
+  assert.deepEqual(r.atencao.map((x) => x.id), ['venceu', 'vence', 'logo']);
+});
+test('MEIs em alerta do mais grave para o menos grave, ignorando os em dia', () => {
+  const m = (nome, nivel, fat, comp = 0) => ({ org: 'o', ie: nome, cnpj: '', nome, ano: { ano: 2026, nivel, faturamento: { pct: fat }, compras: { pct: comp } } });
+  const r = meisEmAlerta([m('ok', 'ok', 0.3), m('perto', 'atencao', 0.85), m('passou', 'excedeu', 1.05), m('ritmo', 'ritmo', 0.6, 0.7), m('sem', 'sem_dados', 0)]);
+  assert.deepEqual(r.itens.map((x) => x.nome), ['passou', 'perto', 'ritmo']);
+  assert.equal(r.itens[2].medida, 'compras');
+});
+test('atividade recente junta notas do Monitor e execuções em ordem de tempo', () => {
+  const r = atividadeRecente([{ id: 'a', competencia: '2026-11', criado_em: '2026-12-02T10:00:00Z', origem: 'nfse' }],
+    [{ org_id: 'o', cnpj: '1', emitente_nome: 'Fornecedor', valor: 10, encontrada_em: '2026-12-03T10:00:00Z' }],
+    [{ id: 'm1', org_id: 'o', cnpj: '1', nome: 'Padaria' }]);
+  assert.deepEqual(r.map((x) => [x.tipo, x.titulo, x.link]), [['nota', 'Padaria', '/painel/monitor/m1'], ['execucao', 'Competência 11/2026', '/painel/agendamentos/a']]);
+  assert.equal(r[0].detalhe, 'NF-e recebida de Fornecedor');
 });

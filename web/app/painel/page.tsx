@@ -5,11 +5,29 @@ import Link from "next/link";
 import Icone from "@/components/Icones";
 import { contexto } from "@/lib/sessao";
 import { competenciaBR, dataHoraBR, formatarDocumento, formatarIe } from "@/lib/documentos";
-import { resumoPainel, type AgendamentoPainel, type TarefaPainel } from "@/lib/painel";
+import { atividadeRecente, meisEmAlerta, resumoCertificados, resumoPainel, type AgendamentoPainel, type CertificadoPainel,
+  type MeiPainel, type MonitorPainel, type NotaPainel, type TarefaPainel } from "@/lib/painel";
+import { carregarMeis } from "@/lib/mei-dados";
+import { NIVEIS } from "@/lib/mei";
 import { ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
 import css from "./visao-geral.module.css";
 
 const numero = (n: number) => n.toLocaleString("pt-BR");
+
+const ATALHOS = [
+  { href: "/painel/empresas/nova", nome: "Cadastrar empresa", icone: "empresas" },
+  { href: "/painel/certificados", nome: "Enviar certificado", icone: "certificado" },
+  { href: "/painel/agendamentos", nome: "Agendamentos", icone: "agendamentos" },
+  { href: "/painel/monitor", nome: "Monitor Fiscal", icone: "monitor" },
+  { href: "/painel/mei", nome: "Monitoramento MEI", icone: "mei" },
+];
+
+/** Início do dia de hoje em Brasília, em ISO. */
+const inicioDeHoje = () => new Date(`${new Date().toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" })}T00:00:00-03:00`).toISOString();
+
+async function meisDoAno(supabase: Awaited<ReturnType<typeof contexto>>["supabase"], ano: number): Promise<MeiPainel[] | null> {
+  try { return (await carregarMeis(supabase, ano)).meis; } catch { return null; } // sem o schema do MEI, o bloco some
+}
 
 function Pendencias({ acoes }: { acoes: ReturnType<typeof resumoPainel>["acoes"] }) {
   return (
@@ -44,6 +62,16 @@ export default async function Inicio() {
           : Promise.resolve({ data: [] as { id: string; ultimo_sinal: string }[], error: null }),
     supabase.from("perfis").select("id", { count: "exact", head: true }),
   ]);
+  const ano = Number(new Date().toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }).slice(0, 4));
+  const [{ data: certificados }, { data: notas }, { count: notasHoje }, { data: monitores }, meis] = await Promise.all([
+    supabase.from("xml_nfse_certificados").select("id, nome, cnpj, validade"),
+    supabase.from("xml_nfe_notas").select("org_id, cnpj, emitente_nome, valor, encontrada_em").order("encontrada_em", { ascending: false }).limit(8),
+    supabase.from("xml_nfe_notas").select("chave", { count: "exact", head: true }).gte("encontrada_em", inicioDeHoje()),
+    supabase.from("xml_nfe_monitor").select("id, org_id, cnpj, nome"),
+    meisDoAno(supabase, ano),
+  ]);
+  const certs = resumoCertificados((certificados ?? []) as CertificadoPainel[]);
+  const alertasMei = meis ? meisEmAlerta(meis) : null;
   const ags = (agendamentos ?? []) as AgendamentoPainel[];
   const cadastros = [
     ...(empresasSefaz ?? []).map((x) => ({ ...x, origem: "sefaz" })),
@@ -78,6 +106,7 @@ export default async function Inicio() {
   const empresasComAcao = r.empresasComAcao;
   const finalizadas = r.realizadas + r.erros;
   const execucoes = r.execucoes.slice(0, 10);
+  const atividade = atividadeRecente(ags, (notas ?? []) as NotaPainel[], (monitores ?? []) as MonitorPainel[]);
 
   return (
     <>
@@ -86,6 +115,12 @@ export default async function Inicio() {
         <h1>Visão geral</h1>
         <Link href="/painel/agendar" className="botao"><Icone nome="agendar" tamanho={18} />Agendar competência</Link>
       </header>
+
+      <nav className={css.atalhos} aria-label="Atalhos">
+        {ATALHOS.map((a) => (
+          <Link key={a.href} href={a.href} className={css.atalho}><Icone nome={a.icone} tamanho={18} /><span>{a.nome}</span></Link>
+        ))}
+      </nav>
 
       {admin && (
         <section className={css.robo} aria-labelledby="estado-robo">
@@ -191,6 +226,92 @@ export default async function Inicio() {
               </tbody>
             </table>
           </Tabela>
+        )}
+      </section>
+
+      <div className={css.dupla}>
+        <section className={css.secao} aria-labelledby="titulo-certificados">
+          <div className={css.secaoTopo}>
+            <h2 id="titulo-certificados">Certificados digitais</h2>
+            <Link href="/painel/certificados" className="link-discreto">Ver certificados <Icone nome="seta" tamanho={15} /></Link>
+          </div>
+          {certs.total === 0 ? (
+            <p className={css.vazio}>Nenhum certificado enviado. <Link href="/painel/certificados">Enviar o primeiro</Link></p>
+          ) : (
+            <div className={css.painelBloco}>
+              <div className={css.trilhoCert} aria-hidden="true">
+                {certs.vencidos > 0 && <span className={css.segVencido} style={{ flexGrow: certs.vencidos }} />}
+                {certs.vencendo > 0 && <span className={css.segVencendo} style={{ flexGrow: certs.vencendo }} />}
+                {certs.validos > 0 && <span className={css.segValido} style={{ flexGrow: certs.validos }} />}
+                {certs.semLeitura > 0 && <span className={css.segSem} style={{ flexGrow: certs.semLeitura }} />}
+              </div>
+              <dl className={css.legendaCert}>
+                <div><dt><i className={css.segVencido} />Vencidos</dt><dd>{numero(certs.vencidos)}</dd></div>
+                <div><dt><i className={css.segVencendo} />Vencem em 30 dias</dt><dd>{numero(certs.vencendo)}</dd></div>
+                <div><dt><i className={css.segValido} />Válidos</dt><dd>{numero(certs.validos)}</dd></div>
+                {certs.semLeitura > 0 && <div><dt><i className={css.segSem} />Validade não lida</dt><dd>{numero(certs.semLeitura)}</dd></div>}
+              </dl>
+              {certs.atencao.length > 0 && (
+                <ul className={css.listaCompacta} aria-label="Certificados que vencem primeiro">
+                  {certs.atencao.map((c) => (
+                    <li key={c.id}>
+                      <span className={css.itemNome}><b>{c.nome || "Certificado"}</b><span>{c.cnpj ? `CNPJ\u00a0${formatarDocumento(c.cnpj)}` : ""}</span></span>
+                      <span className={`status ${(c.dias ?? 0) < 0 ? "st-erro" : "st-alerta"}`}>
+                        {(c.dias ?? 0) < 0 ? "Vencido" : c.dias === 0 ? "Vence hoje" : `Vence em ${c.dias} dia${c.dias === 1 ? "" : "s"}`}
+                      </span>
+                    </li>
+                  ))}
+                  {certs.maisAtencao > 0 && <li className={css.itemMais}>e mais {numero(certs.maisAtencao)}</li>}
+                </ul>
+              )}
+            </div>
+          )}
+        </section>
+
+        {alertasMei && (
+          <section className={css.secao} aria-labelledby="titulo-mei">
+            <div className={css.secaoTopo}>
+              <h2 id="titulo-mei">MEI perto do limite</h2>
+              <Link href="/painel/mei" className="link-discreto">Ver monitoramento <Icone nome="seta" tamanho={15} /></Link>
+            </div>
+            {alertasMei.total === 0 ? (
+              <p className={css.vazio}><Icone nome="visto" tamanho={17} />{meis?.length ? `Nenhum MEI perto do limite em ${ano}.` : "Nenhum MEI acompanhado ainda."}</p>
+            ) : (
+              <ul className={`${css.listaCompacta} ${css.painelBloco}`}>
+                {alertasMei.itens.map((m) => (
+                  <li key={`${m.org}-${m.ie}`}>
+                    <span className={css.itemNome}>
+                      <Link href={`/painel/mei/${m.ie}?ano=${ano}${admin ? `&org=${m.org}` : ""}`}>{m.nome || "MEI"}</Link>
+                      <span>{m.medida === "compras" ? "Compras" : "Faturamento"}: {Math.round(m.pct * 100)}% do limite</span>
+                    </span>
+                    <span className={`status ${NIVEIS[m.ano.nivel].classe}`}>{NIVEIS[m.ano.nivel].nome}</span>
+                  </li>
+                ))}
+                {alertasMei.total > alertasMei.itens.length && <li className={css.itemMais}>e mais {numero(alertasMei.total - alertasMei.itens.length)}</li>}
+              </ul>
+            )}
+          </section>
+        )}
+      </div>
+
+      <section className={css.secao} aria-labelledby="titulo-atividade">
+        <div className={css.secaoTopo}>
+          <h2 id="titulo-atividade">Atividade recente</h2>
+          <span className="suave">{numero(notasHoje ?? 0)} {notasHoje === 1 ? "nota capturada" : "notas capturadas"} hoje pelo Monitor Fiscal</span>
+        </div>
+        {atividade.length === 0 ? (
+          <p className={css.vazio}>As notas encontradas e as competências agendadas aparecerão aqui.</p>
+        ) : (
+          <ol className={css.atividade}>
+            {atividade.map((a) => (
+              <li key={a.id}>
+                <span className={`${css.atividadeTipo} ${a.tipo === "nota" ? css.tipoNota : css.tipoExecucao}`}>{a.tipo === "nota" ? "NF-e" : "Execução"}</span>
+                <Link href={a.link} className={css.atividadeTitulo}>{a.titulo}</Link>
+                <span className={css.atividadeDetalhe}>{a.detalhe}</span>
+                <time dateTime={a.quando}>{dataHoraBR(a.quando)}</time>
+              </li>
+            ))}
+          </ol>
         )}
       </section>
 

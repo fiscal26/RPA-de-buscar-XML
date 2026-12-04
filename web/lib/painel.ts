@@ -1,4 +1,5 @@
 import { SITUACOES_ABERTAS, expandirTipos, nomeTipo, situacaoTarefa } from "@/lib/xml";
+import { NIVEIS, type Nivel } from "@/lib/mei";
 
 /** Uma empresa num agendamento (linha de xml_tarefas), com o login do ATF dela. */
 export type TarefaPainel = {
@@ -110,4 +111,52 @@ export function resumoPainel(tarefas: TarefaPainel[], agendamentos: AgendamentoP
         taxa: fim ? Math.round((g.realizadas / fim) * 100) : null };
     }),
   };
+}
+
+
+// ---------------------------------------------------------------- blocos da Visão geral
+const DIA = 86_400_000;
+
+export type CertificadoPainel = { id: string; nome: string; cnpj: string; validade: string | null };
+
+/** Certificados por situação e os que pedem atenção primeiro (vencidos e os que vencem em até 30 dias). */
+export function resumoCertificados(certs: CertificadoPainel[], agora = Date.now()) {
+  const comDias = certs.map((c) => ({ ...c, dias: c.validade ? Math.floor((Date.parse(c.validade) - agora) / DIA) : null }));
+  const vencidos = comDias.filter((c) => c.dias !== null && c.dias < 0).length;
+  const vencendo = comDias.filter((c) => c.dias !== null && c.dias >= 0 && c.dias <= 30).length;
+  const validos = comDias.filter((c) => c.dias !== null && c.dias > 30).length;
+  const atencao = comDias.filter((c) => c.dias !== null && c.dias <= 30).sort((a, b) => (a.dias ?? 0) - (b.dias ?? 0));
+  return { total: certs.length, vencidos, vencendo, validos, semLeitura: certs.length - vencidos - vencendo - validos,
+    atencao: atencao.slice(0, 4), maisAtencao: Math.max(atencao.length - 4, 0) };
+}
+
+export type MeiPainel = { org: string; ie: string; cnpj: string; nome: string;
+  ano: { ano: number; nivel: Nivel; faturamento: { pct: number }; compras: { pct: number } } };
+const EM_ALERTA: Nivel[] = ["excedeu20", "excedeu", "atencao", "ritmo"];
+
+/** MEIs perto do limite ou acima dele, do mais grave para o menos grave. */
+export function meisEmAlerta(meis: MeiPainel[], limite = 5) {
+  const lista = meis.filter((m) => EM_ALERTA.includes(m.ano.nivel))
+    .map((m) => ({ ...m, pct: Math.max(m.ano.faturamento.pct, m.ano.compras.pct),
+      medida: m.ano.compras.pct > m.ano.faturamento.pct ? "compras" as const : "faturamento" as const }))
+    .sort((a, b) => NIVEIS[b.ano.nivel].peso - NIVEIS[a.ano.nivel].peso || b.pct - a.pct);
+  return { itens: lista.slice(0, limite), total: lista.length };
+}
+
+export type NotaPainel = { org_id: string; cnpj: string; emitente_nome: string | null; valor: number | null; encontrada_em: string };
+export type MonitorPainel = { id: string; org_id: string; cnpj: string; nome: string };
+export type Atividade = { id: string; tipo: "nota" | "execucao"; quando: string; titulo: string; detalhe: string; link: string };
+
+/** Linha do tempo única: notas que o Monitor Fiscal encontrou e competências agendadas, das mais recentes para as antigas. */
+export function atividadeRecente(agendamentos: AgendamentoPainel[], notas: NotaPainel[], monitores: MonitorPainel[], limite = 8): Atividade[] {
+  const empresa = new Map(monitores.map((m) => [`${m.org_id}|${m.cnpj}`, m]));
+  const deNotas: Atividade[] = notas.map((n, i) => {
+    const m = empresa.get(`${n.org_id}|${n.cnpj}`);
+    return { id: `nota-${i}-${n.encontrada_em}`, tipo: "nota", quando: n.encontrada_em, titulo: m?.nome ?? "Empresa monitorada",
+      detalhe: `NF-e recebida${n.emitente_nome ? ` de ${n.emitente_nome}` : ""}`, link: m ? `/painel/monitor/${m.id}` : "/painel/monitor" };
+  });
+  const deExecucoes: Atividade[] = agendamentos.map((a) => ({ id: `execucao-${a.id}`, tipo: "execucao", quando: a.criado_em,
+    titulo: `Competência ${a.competencia.slice(5, 7)}/${a.competencia.slice(0, 4)}`,
+    detalhe: `${a.origem === "nfse" ? "NFS-e" : "SEFAZ"} agendada`, link: `/painel/agendamentos/${a.id}` }));
+  return [...deNotas, ...deExecucoes].sort((a, b) => Date.parse(b.quando) - Date.parse(a.quando)).slice(0, limite);
 }

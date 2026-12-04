@@ -228,3 +228,42 @@ antes de o menu abrir. As rodadas anteriores tinham olhado só 1440 e 390 px. Es
 - Detector do Impeccable: nenhum achado.
 - `typecheck` ok; `node --test` 123/123; build ok; `test:interface` 17/17. O teste do menu agora cobre
   também o recolhimento automático em 1200 px e a volta ao alargar a janela.
+
+## Menu e nova Visão geral (04/12/2026)
+
+### Menu
+
+- "Monitoramento MEI" foi para o grupo **Operação**, a pedido da Dra. Marcella.
+- No celular, um grupo com muitos itens quebra em colunas de largura mínima (Operação 3 + 2).
+- Entre 641 e 860 px, cada item com ícone tem largura de base maior, para não se sobrepor.
+
+### Visão geral
+
+A Dra. Marcella mandou como referência o painel de outro produto. A organização foi adaptada aos dados
+e à identidade do LotiVisse, sem copiar o visual. Ela escolheu os quatro blocos.
+
+- **Atalhos:** uma faixa compacta de links com ícone abaixo do título (Cadastrar empresa, Enviar
+  certificado, Agendamentos, Monitor Fiscal, Monitoramento MEI).
+- **Certificados digitais:**
+  - uma barra segmentada (vencidos, que vencem em 30 dias, válidos e validade não lida) com os números
+    ao lado;
+  - a lista dos que vencem primeiro (até 4, com "e mais N").
+  - Dados: `xml_nfse_certificados`.
+- **MEI perto do limite:**
+  - os MEIs em "Perto do limite", "No ritmo de passar", "Passou do limite" ou "Passou mais de 20%", do
+    mais grave para o menos grave, com a medida que pesa mais (faturamento ou compras);
+  - usa `carregarMeis`, como a página do MEI; se o schema do MEI não estiver aplicado, o bloco some.
+- **Atividade recente:** uma linha do tempo juntando as notas que o Monitor Fiscal encontrou
+  (`xml_nfe_notas`, ligadas à empresa monitorada) e as competências agendadas, com o total de notas
+  capturadas hoje (Brasília).
+- **O que não mudou:** robô, pendências, indicadores, execuções e primeiros passos continuam. A tabela
+  de execuções continua visível sem rolar em 1366 × 768 (teste existente).
+- **Ficou de fora:**
+  - o filtro NF-e/NFC-e da referência, que depende do #67;
+  - o "Meu plano", porque o LotiVisse não tem plano por quantidade de empresas.
+- **Cálculos testados** em `tests/painel.test.cjs`: `resumoCertificados`, `meisEmAlerta` e
+  `atividadeRecente`.
+- **Validação:**
+  - `typecheck` ok; `node --test` 126/126; build ok;
+  - `test:interface` 17/17, com verificações dos atalhos e dos três blocos;
+  - detector do Impeccable sem achados.
