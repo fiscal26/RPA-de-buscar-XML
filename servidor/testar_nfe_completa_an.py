@@ -108,7 +108,8 @@ def _baixar(page, botao: str, chave: str, saida: Path) -> None:
     print(f"\n   tentando o botão '{botao}'...")
     try:
         with page.expect_download(timeout=60_000) as baixa:
-            page.get_by_role("button", name=botao).first.click()
+            alvo = page.get_by_role("button", name=botao).first
+            (alvo if alvo.count() else page.get_by_text(botao).first).click()
         destino = saida / f"{chave}.xml"
         baixa.value.save_as(str(destino))
     except Exception as e:  # noqa: BLE001 - o teste relata o motivo e segue para o fim

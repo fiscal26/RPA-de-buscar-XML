@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 CONSULTA_NFE = "https://www.nfe.fazenda.gov.br/portal/consultaRecaptcha.aspx?tipoConsulta=resumo&tipoConteudo=7PhJ+gAVw2g="
 ORIGENS_CERTIFICADO = (
     "https://www.nfe.fazenda.gov.br",
+    "https://dfe-portal.svrs.rs.gov.br",
     "https://sso.acesso.gov.br",
     "https://certificado.sso.acesso.gov.br",
 )
@@ -80,6 +81,17 @@ def captcha(html: str) -> str:
     if "recaptcha" in baixo:
         return "reCAPTCHA"
     return ""
+
+
+_CERTIFICADO_GOVBR = re.compile(r"certificado\s+digital", re.I)
+
+
+def proximo_clique(r: "ResumoPagina") -> str | None:
+    """No login do gov.br, o botão do acesso pelo certificado digital do próprio cliente. Nada mais: com captcha na
+    tela, ou fora do gov.br, quem age é a pessoa na janela."""
+    if r.captcha or "acesso.gov.br" not in r.endereco:
+        return None
+    return next((b for b in r.botoes if _CERTIFICADO_GOVBR.search(b)), None)
 
 
 def ambiente_com_cadeia(ambiente: dict, cadeia: Path | None) -> dict:
@@ -171,7 +183,8 @@ def resumir(url: str, html: str) -> ResumoPagina:
     r.botoes = _botoes(doc)
     r.abas = _abas(doc)
     r.produtos = _produtos(doc) if r.tem_produtos else 0
-    r.download = next((b for b in r.botoes if _DOWNLOAD.search(b)), "")
+    links = [_limpo(a.text_content()) for a in doc.iter("a")]
+    r.download = next((t for t in r.botoes + links if t and _DOWNLOAD.search(t)), "")
     r.erro = _erro(doc)
     return r
 

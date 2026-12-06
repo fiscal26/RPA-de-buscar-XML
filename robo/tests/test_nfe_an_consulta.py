@@ -190,3 +190,34 @@ def test_campo_da_chave_e_o_da_nfe_e_nao_a_busca_do_site():
     assert an.resumir("https://www.nfe.fazenda.gov.br/portal/x.aspx", html).campo_chave == \
         "ctl00_ContentPlaceHolder1_txtChaveAcessoResumo"
 
+
+
+# --- login gov.br com o certificado do próprio cliente (Portal DF-e da SVRS). O teste só clica no acesso por
+# certificado; captcha, senha e autorização de dados ficam com a pessoa, na janela.
+
+def test_no_gov_br_escolhe_o_acesso_por_certificado():
+    r = an.ResumoPagina(endereco="sso.acesso.gov.br/login", botoes=["Continuar", "Seu certificado digital"])
+    assert an.proximo_clique(r) == "Seu certificado digital"
+
+
+def test_com_captcha_na_tela_nao_clica_em_nada():
+    r = an.ResumoPagina(endereco="sso.acesso.gov.br/login", captcha="hCaptcha", botoes=["Seu certificado digital"])
+    assert an.proximo_clique(r) is None
+
+
+def test_fora_do_gov_br_e_sem_botao_de_certificado_nao_clica():
+    assert an.proximo_clique(an.ResumoPagina(endereco="dfe-portal.svrs.rs.gov.br/Nfe/Consulta",
+                                             botoes=["Seu certificado digital"])) is None
+    assert an.proximo_clique(an.ResumoPagina(endereco="sso.acesso.gov.br/login", botoes=["Entrar"])) is None
+
+
+def test_reconhece_botao_de_download_do_portal_da_svrs():
+    html = '<form><input type="submit" value="Download Arquivo da NF-e"/></form>'
+    assert an.resumir("https://dfe-portal.svrs.rs.gov.br/Nfe/ConsultaCompleta", html).download == \
+        "Download Arquivo da NF-e"
+
+
+def test_download_em_link_tambem_e_reconhecido():
+    html = '<div><a href="/Nfe/Download?x=1">Download Arquivo da NF-e</a><a href="/ajuda">Ajuda</a></div>'
+    assert an.resumir("https://dfe-portal.svrs.rs.gov.br/Nfe/ConsultaCompleta", html).download == \
+        "Download Arquivo da NF-e"
