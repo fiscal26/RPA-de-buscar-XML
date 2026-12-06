@@ -32,9 +32,11 @@ captcha. A Dra. Marcella escolheu:
 | Notas | Caminho | Módulo | Teste local |
 |---|---|---|---|
 | Novas (depois que o cliente põe o CNPJ do escritório no autXML do emissor) | Distribuição DF-e com o A1 do **escritório**; o Ambiente Nacional entrega o procNFe completo a quem está no autXML (NT 2014.002) | `nfe_autxml.py` (`separar`, `rodada`) | `servidor/testar_autxml.py` |
+| Antigas, direto no Serpro (escolha de 06/12 14h) | API Consulta NF-e do Serpro: token OAuth (Consumer Key/Secret) e consulta pela chave; devolve JSON no leiaute da NF-e (não é o XML assinado). Endereços do gateway padrão, ajustáveis por `--base` | `serpro_nfe.py` (`ClienteSerpro.nota`, `resumir`) | `servidor/testar_serpro.py` |
 | Antigas (antes do autXML) | Consulta pela chave na NFE.io, base do Serpro (V3 devolve o nfeProc como o Serpro entrega). Cobrada por consulta; só as que estão "sem XML" | `nfeio.py` (`ClienteNfeio.xml`) | `servidor/testar_nfeio.py` |
 
-Segredos: senha do A1 pedida na tela; Chave de Dados da NFE.io na variável `NFEIO_CHAVE` ou na tela. Nada no Git.
+Segredos: senha do A1 pedida na tela; Chave de Dados da NFE.io na variável `NFEIO_CHAVE`, credenciais do Serpro em
+`SERPRO_CONSUMER_KEY`/`SERPRO_CONSUMER_SECRET`, ou na tela. Nada no Git.
 
 Ainda falta (depois do teste real dela): ligar as duas fontes à fila do robô e ao painel (origem da nota: autXML,
 Serpro ou enviada), guardar a Chave de Dados cifrada na configuração do escritório e, se o CNPJ do escritório
@@ -72,6 +74,7 @@ tabelas `xml_nfe_emit_monitor`, `xml_nfe_emit_series`, `xml_nfe_emit_notas` e as
 
 ## Testes
 
+- `python -m pytest -q tests/test_serpro_nfe.py`: token, renovação, 404 e erros do Serpro, com gateway de mentira.
 - `python -m pytest -q tests/test_nfe_autxml.py tests/test_nfeio.py`: autXML (separação por cliente, NSU, 656) e
   NFE.io (cabeçalho sem Bearer, 404, mensagens de erro), com serviços de mentira.
 - `python -m pytest -q tests/test_nfe_an_consulta.py`: leitura das páginas da consulta completa do Portal Nacional
