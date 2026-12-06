@@ -7,7 +7,8 @@ busca de cada chave; pedir de novo uma nota que já está na conta não é cobra
 Percurso da API v2 (cabeçalho Api-Key):
 - PUT  /v2/fd/add/{chave}     -> {"status": WAITING | SEARCHING | OK | NOT_FOUND | ERROR}; repete até sair de
   WAITING/SEARCHING. Regra do Meu Danfe: a mesma chave no máximo uma vez por segundo, senão a conta é bloqueada.
-- GET  /v2/fd/get/xml/{chave} -> {"name", "type", "format", "data"}; data é o XML.
+- GET  /v2/fd/get/xml/{chave} -> {"name", "type", "format", "data"}; data é o XML, remontado pelo Meu Danfe a partir
+  da base do Serpro: traz a nota e o protocolo, mas não a assinatura digital do emitente.
 
 A API Key fica na configuração do robô (ou na variável MEUDANFE_API_KEY), nunca no código nem no chat.
 """
@@ -19,7 +20,6 @@ import re
 import time
 
 from nfe_svrs_portal import Resultado, xml_valido
-from nfeio import tem_assinatura
 
 API = "https://api.meudanfe.com.br/v2"
 INTERVALO_MINIMO = 1.0  # segundos entre dois pedidos da mesma chave (regra do Meu Danfe)
@@ -125,8 +125,9 @@ def _conteudo(dados: dict) -> bytes:
 
 
 def baixar(cliente: ClienteMeuDanfe, chave: str) -> Resultado:
-    """O XML autorizado e assinado da chave, ou o motivo de não ter vindo. Erros que valem para todas as notas
-    (API Key, créditos) sobem como ErroMeuDanfe para a rodada parar de pedir."""
+    """O XML autorizado da chave, ou o motivo de não ter vindo. O Meu Danfe remonta o XML a partir da base do Serpro
+    (protocolo antes da nota, sem a assinatura do emitente); a Dra. Marcella decidiu em 06/12/2026 aceitá-lo assim.
+    Erros que valem para todas as notas (API Key, créditos) sobem como ErroMeuDanfe para a rodada parar de pedir."""
     try:
         conteudo = cliente.xml(chave)
     except ErroMeuDanfe as e:
@@ -136,8 +137,6 @@ def baixar(cliente: ClienteMeuDanfe, chave: str) -> Resultado:
     if conteudo is None:
         return Resultado(problema="o Meu Danfe não encontrou a nota na Receita")
     problema = xml_valido(conteudo, chave)
-    if not problema and not tem_assinatura(conteudo):
-        problema = "o XML do Meu Danfe veio sem a assinatura digital do emitente"
     if problema:
         return Resultado(problema=problema.replace("o XML baixado", "o XML do Meu Danfe"))
     return Resultado(xml=conteudo)

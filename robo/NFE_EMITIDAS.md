@@ -32,7 +32,9 @@ R$ 0,03 na primeira busca de cada chave (bem menos que o Serpro direto, R$ 0,66)
 - `PUT https://api.meudanfe.com.br/v2/fd/add/{chave}` com o cabeçalho `Api-Key`, repetido até a situação sair de
   WAITING/SEARCHING (OK, NOT_FOUND ou ERROR), com pelo menos 1 segundo entre os pedidos da mesma chave (regra do
   Meu Danfe; o robô espera 2). Depois `GET /v2/fd/get/xml/{chave}` devolve o XML.
-- O robô só aceita o XML que é o nfeProc autorizado da própria chave, do mesmo emitente e com a assinatura digital.
+- O robô só aceita o XML que é o nfeProc autorizado da própria chave e do mesmo emitente. O Meu Danfe remonta o
+  XML a partir da base do Serpro (protocolo antes da nota, sem a assinatura digital do emitente); a Dra. Marcella
+  decidiu em 06/12/2026 aceitá-lo assim, sem marcação no painel.
 - Não paga duas vezes: o robô só pede as autorizadas que ainda não estão na pasta (migração
   `20261207120000_nfe_emitidas_xml_qualquer_data.sql`, que também tira o limite de 180 dias), e o Meu Danfe não
   cobra de novo uma nota que já está em "Minhas NFs".

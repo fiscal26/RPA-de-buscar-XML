@@ -120,15 +120,16 @@ def test_sem_api_key_nao_cria_o_cliente():
         meudanfe.ClienteMeuDanfe("  ", http=HttpFalso())
 
 
-def test_baixar_confere_chave_protocolo_e_assinatura():
+def test_baixar_confere_chave_e_protocolo_e_aceita_xml_sem_assinatura():
     ch = chave(2822)
     c = _cliente(HttpFalso(Resposta(200, {"status": "OK"}), _xml(ch)))[0]
     r = meudanfe.baixar(c, ch)
     assert r.xml == assinado(ch) and r.problema == ""
 
+    # o Meu Danfe remonta o XML a partir da base do Serpro, sem a assinatura: aceito (decisão de 06/12/2026)
     c = _cliente(HttpFalso(Resposta(200, {"status": "OK"}), _xml(ch, proc(ch))))[0]
     r = meudanfe.baixar(c, ch)
-    assert r.xml is None and "assinatura" in r.problema
+    assert r.xml == proc(ch) and r.problema == ""
 
     c = _cliente(HttpFalso(Resposta(200, {"status": "OK"}), _xml(ch, assinado(chave(2821)))))[0]
     r = meudanfe.baixar(c, ch)
