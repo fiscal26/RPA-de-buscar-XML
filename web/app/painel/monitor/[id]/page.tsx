@@ -5,6 +5,7 @@ import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
 import { SITUACAO_MONITOR, SITUACAO_NOTA, reaisMonitor } from "@/lib/monitor";
 import { alternarCiencia } from "../actions";
+import MensagemRobo from "@/components/ui/MensagemRobo";
 
 type Nota = {
   chave: string; numero: string; serie: string; emitente_cnpj: string; emitente_nome: string; emitente_uf: string;
@@ -46,7 +47,7 @@ export default async function HistoricoMonitor({ params, searchParams }: {
             CNPJ {formatarDocumento(m.cnpj)} · <span className={`status ${s.classe}`}>{s.nome}</span>
             {m.ultima_consulta && <> · última consulta {dataHoraBR(m.ultima_consulta)}</>} · próxima {dataHoraBR(m.proxima_consulta)}
           </p>
-          {m.mensagem && <p className="suave">{m.mensagem}</p>}
+          {m.mensagem && <div className="suave mensagem-bloco"><MensagemRobo texto={m.mensagem} /></div>}
           <form action={alternarCiencia} className="suave">
             <input type="hidden" name="id" value={m.id} />
             <input type="hidden" name="ligar" value={m.ciencia ? "0" : "1"} />

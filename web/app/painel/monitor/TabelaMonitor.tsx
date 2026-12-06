@@ -11,6 +11,7 @@ import BotaoRemover from "../empresas/BotaoRemover";
 import { dataBR, formatarDocumento } from "@/lib/documentos";
 import { SITUACAO_MONITOR, reaisMonitor, somarNotasMonitor, type MonitorLinha, type ResumoNotasMonitor } from "@/lib/monitor";
 import { consultarAgora, removerMonitor } from "./actions";
+import MensagemRobo from "@/components/ui/MensagemRobo";
 
 export type LinhaTabela = MonitorLinha & ResumoNotasMonitor & {
   organizacao: string;
@@ -105,7 +106,7 @@ function ListaMonitor({ linhas, visiveis, filtro, pagina, gerencia, admin, aoFil
                   <td className="monitor-data">{x.ultima_nota_em ? <DataHora iso={x.ultima_nota_em} /> : <span className="suave">—</span>}</td>
                   <td>
                     <span className={`status ${s.classe}`}>{s.nome}</span>
-                    {x.mensagem && <details className="tarefa-detalhe"><summary>Ver detalhe<span className="sr"> de {x.nome}</span></summary><p>{x.mensagem}</p></details>}
+                    {x.mensagem && <details className="tarefa-detalhe"><summary>Ver detalhe<span className="sr"> de {x.nome}</span></summary><div className="tarefa-texto"><MensagemRobo texto={x.mensagem} /></div></details>}
                   </td>
                   <td className="monitor-data">{x.status === "processando" ? <span className="suave">agora</span> : <DataHora iso={x.proxima_consulta} />}</td>
                   <td>

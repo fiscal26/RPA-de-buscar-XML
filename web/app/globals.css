@@ -801,7 +801,9 @@ input[type="file"]::file-selector-button:hover { background: var(--carbono); }
 .grafico-mei .referencia.fraca { opacity: 0.55; } .grafico-mei .referencia.fraca line { stroke-dasharray: 3 4; }
 .dica { position: absolute; top: 8px; transform: translateX(14px); background: var(--superficie); border: 1px solid var(--linha); border-radius: 10px; padding: 0.6rem 0.8rem; box-shadow: 0 12px 28px -12px var(--sombra); font-size: 0.82rem; min-width: 200px; pointer-events: none; z-index: 2; }
 .dica.esquerda { transform: translateX(calc(-100% - 14px)); }
-.dica b { text-transform: capitalize; color: var(--forte); }
+/* o mês fica numa linha e a observação ("ainda não consultado") na de baixo */
+.dica > b { display: block; text-transform: capitalize; color: var(--forte); }
+.dica > .suave { display: block; margin-top: 0.15rem; font-size: 0.8rem; }
 .dica dl { display: grid; grid-template-columns: 1fr auto; gap: 0.15rem 0.9rem; margin: 0.35rem 0 0; }
 .dica dt { display: flex; align-items: center; gap: 0.35rem; color: var(--forte); font-weight: 600; }
 .dica dt i { width: 9px; height: 9px; border-radius: 2px; } .dica dt i.s-fat { background: var(--s-fat); } .dica dt i.s-comp { background: var(--s-comp); }
@@ -1278,7 +1280,7 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   .tabela-adaptavel .tarefa-detalhe { display: inline-block; max-inline-size: 100%; text-align: start; }
   .tabela-adaptavel .tarefa-detalhe summary { justify-content: flex-end; margin: 0; }
   .tabela-adaptavel .tarefa-detalhe[open] { display: block; }
-  .tabela-adaptavel .tarefa-detalhe p { min-inline-size: 0; max-inline-size: none; clear: both; }
+  .tabela-adaptavel .tarefa-detalhe :is(p, .tarefa-texto) { min-inline-size: 0; max-inline-size: none; clear: both; }
   .tabela-adaptavel .celula-tarefa { min-inline-size: 0; }
   .tabela-adaptavel tbody .data-hora { justify-items: end; }
 }
@@ -1293,7 +1295,7 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 .tarefa-detalhe summary::after { content: "+"; font: 500 1rem var(--fonte-caminho); }
 .tarefa-detalhe[open] summary::after { content: "−"; }
 .tarefa-ver { font-size: 0.72rem; text-decoration: underline; text-underline-offset: 3px; }
-.tarefa-detalhe p { margin: 0.5rem 0 0; max-width: 30rem; min-inline-size: 10rem; padding: 0.65rem; border-inline-start: 3px solid var(--linha); background: var(--papel); color: var(--texto); font-size: 0.85rem; white-space: normal; overflow-wrap: anywhere; }
+.tarefa-detalhe :is(p, .tarefa-texto) { margin: 0.5rem 0 0; max-width: 30rem; min-inline-size: 10rem; padding: 0.65rem; border-inline-start: 3px solid var(--linha); background: var(--papel); color: var(--texto); font-size: 0.85rem; white-space: normal; overflow-wrap: anywhere; }
 .listagem-busca { margin-block-end: 1rem; }
 .listagem-busca label { margin-top: 0; font-size: 0.85rem; }
 .listagem-busca input { max-inline-size: 26rem; margin-bottom: 0; }
@@ -1545,3 +1547,11 @@ a.item-menu .icone { color: var(--suave); }
 .texto-vago { padding: 0.75rem 0.9rem; white-space: normal; min-width: 280px; max-width: 360px; font-size: 0.86rem; }
 .texto-vago p { margin: 0 0 0.5rem; }
 .tabela-nfce .detalhe-vago { margin-left: 0.3rem; }
+
+/* Mensagem do robô: frase simples na tela; o erro técnico original fica recolhido para o suporte */
+.mensagem-robo { display: inline; }
+.mensagem-bloco { margin: 0.25rem 0 0.5rem; }
+.detalhe-tecnico { margin: 0.35rem 0 0; font-size: 0.8rem; }
+.detalhe-tecnico summary { display: inline-flex; margin: 0; font-weight: 500; font-size: 0.8rem; color: var(--suave); text-decoration: underline; text-underline-offset: 3px; }
+.detalhe-tecnico code { display: block; margin-top: 0.35rem; padding: 0.5rem 0.65rem; max-inline-size: 70ch; border-inline-start: 3px solid var(--linha);
+  background: var(--papel); color: var(--suave); font: 400 0.75rem/1.5 var(--fonte-caminho); white-space: pre-wrap; overflow-wrap: anywhere; text-align: start; }

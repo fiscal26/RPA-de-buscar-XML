@@ -413,3 +413,18 @@ Rodada pedida pela Dra. Marcella a partir de prints do preview do PR #64 (tema e
   entra com o cabeçalho `x-interface-equipe: completa`, para não mudar os "Primeiros passos".
 - Detector do Impeccable (`detect --changed`): sem achados.
 - Não testado: aparelho físico (iOS/Android), apenas emulação do Chromium; robô (não foi alterado).
+
+### Ajustes depois da primeira revisão (06/12/2026)
+
+- **Dica do gráfico do MEI:** o nome do mês fica numa linha e a observação ("ainda não consultado") na de
+  baixo; antes saía "Dezembroainda não consultado". Teste de interface confere as duas linhas.
+- **Erro técnico do robô na tela:** o Monitor Fiscal mostrava o erro bruto do Python (HTTPSConnectionPool,
+  SSLError, CERTIFICATE_VERIFY_FAILED). `lib/mensagens.ts` (`mensagemParaTela`) troca por uma frase
+  simples ("a ciência da operação ainda não pôde ser registrada (sem contato com o Ambiente Nacional da
+  NF-e). O robô tenta de novo na próxima consulta.") e `components/ui/MensagemRobo.tsx` guarda o texto
+  original num "Detalhes técnicos (para o suporte)" recolhido. Aplicado no histórico da empresa do Monitor
+  NF-e, no "Ver detalhe" da lista do Monitor, no aviso do Monitor NFC-e e nas mensagens das tarefas de
+  Agendamentos. Mensagens comuns não mudam. Testes: `tests/mensagens.test.cjs` (3) e um teste de interface.
+- **Achado no robô (não alterado aqui):** o erro original mostra que o servidor do robô não confia no
+  certificado de `www.nfe.fazenda.gov.br` (serviço `NFeRecepcaoEvento4`, ciência da operação): falta a
+  cadeia ICP-Brasil no ambiente Python da VPS. Enquanto isso, as notas ficam "Só resumo".

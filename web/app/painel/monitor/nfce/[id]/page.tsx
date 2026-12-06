@@ -10,6 +10,7 @@ import { SITUACAO_EMPRESA_NFCE, competenciaBR, limitesMes, mesAnterior, mesDe, r
 import { consultarAgoraNfce, reconsultarNfce, removerNfce } from "../actions";
 import AdicionarNfce from "../AdicionarNfce";
 import TabelaNotasNfce from "./TabelaNotasNfce";
+import MensagemRobo from "@/components/ui/MensagemRobo";
 
 const dia = /^\d{4}-\d{2}-\d{2}$/;
 const numero = (n: number) => n.toLocaleString("pt-BR");
@@ -103,7 +104,7 @@ export default async function NotasNfce({ params, searchParams }: {
       </div>
       {empresa.mensagem && empresa.status !== "ok" && (
         <div className="faixa alerta faixa-com-acao">
-          <span>{empresa.mensagem}</span>
+          <MensagemRobo texto={empresa.mensagem} />
           {gerencia && empresa.status === "referencia" && <AdicionarNfce cnpj={empresa.cnpj} rotulo="Informar notas de referência" secundario />}
         </div>
       )}

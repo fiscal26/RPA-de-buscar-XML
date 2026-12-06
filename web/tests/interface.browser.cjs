@@ -548,9 +548,35 @@ async function acessivel(page, seletor = 'main') {
     }
     const legenda = page.getByRole('list', { name: 'Linhas de referência' });
     assert.deepEqual((await legenda.getByRole('listitem').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Média do limite de faturamento: R$ 6.750/mês', 'Média do limite de compras: R$ 5.400/mês']);
+    // dica de um mês sem consulta (dezembro): o nome do mês numa linha, a observação na linha de baixo
+    const area = page.locator('.grafico-area');
+    const caixa = await area.boundingBox();
+    await page.mouse.move(caixa.x + caixa.width - 30, caixa.y + caixa.height / 2);
+    const dica = page.locator('.dica');
+    await dica.waitFor();
+    const [mes, obs] = await dica.evaluate((el) => [el.querySelector(':scope > b'), el.querySelector(':scope > .suave')].map((x) => x.getBoundingClientRect().toJSON()));
+    assert.match(await dica.innerText(), /^Dezembro\nainda não consultado$/);
+    assert.ok(obs.top >= mes.bottom - 1, JSON.stringify({ mes, obs }));
     await page.getByRole('tab', { name: 'Acumulado no ano' }).click();
     assert.equal(await legenda.getByRole('listitem').count(), 3);
     await acessivel(page);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Erro técnico do robô aparece em português simples, com o original recolhido para o suporte', async () => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${url}/painel/monitor/empresa-3`);
+    const main = page.locator('main');
+    await main.getByText('a ciência da operação ainda não pôde ser registrada', { exact: false }).waitFor();
+    const visivel = await main.evaluate((el) => el.innerText);
+    assert.doesNotMatch(visivel, /HTTPSConnectionPool|SSLError|CERTIFICATE_VERIFY_FAILED|asmx/, 'nada técnico à vista');
+    const detalhe = main.locator('details.detalhe-tecnico');
+    assert.equal(await detalhe.getAttribute('open'), null);
+    await detalhe.locator('summary').click();
+    assert.match(await detalhe.locator('code').innerText(), /CERTIFICATE_VERIFY_FAILED/);
+    await acessivel(page);
+    await page.goto(`${url}/painel/monitor`);
+    await page.getByRole('searchbox').first().fill('Padaria Central').catch(() => {});
+    assert.doesNotMatch(await page.locator('main').evaluate((el) => el.innerText), /HTTPSConnectionPool/);
     await page.setViewportSize({ width: 1440, height: 1000 });
   });
   await teste('Falha de notificações mostra erro e permite tentar novamente', async () => {
