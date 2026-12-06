@@ -177,3 +177,14 @@ def test_cliente_guarda_os_dados_do_download_sem_o_conteudo():
     c = _cliente(HttpFalso(Resposta(200, {"status": "OK"}), _xml(ch)))[0]
     c.xml(ch)
     assert c.ultimo_download == {"name": f"{ch}.xml", "type": "NFE", "format": "xml"}
+
+
+def test_uso_conta_os_downloads_e_guarda_o_aviso_de_creditos():
+    ch = chave(2822)
+    uso = meudanfe.Uso()
+    meudanfe.baixar(_cliente(HttpFalso(Resposta(200, {"status": "OK"}), _xml(ch)))[0], ch, uso=uso)
+    meudanfe.baixar(_cliente(HttpFalso(Resposta(200, {"status": "NOT_FOUND"})))[0], ch, uso=uso)
+    assert uso.baixados == 1 and uso.aviso is None
+    with pytest.raises(meudanfe.ErroMeuDanfe):
+        meudanfe.baixar(_cliente(HttpFalso(Resposta(402)))[0], ch, uso=uso)
+    assert "créditos" in uso.aviso

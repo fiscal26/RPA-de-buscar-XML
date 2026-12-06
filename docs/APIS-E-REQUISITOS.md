@@ -72,6 +72,7 @@ que pode ser rodado de novo sem perder dados):
 2. `20261206120000_monitor_nfe_emitidas.sql`: tabelas `xml_nfe_emit_*` e funções da fila das NF-e emitidas.
 3. `20261207120000_nfe_emitidas_xml_qualquer_data.sql`: o robô passa a pedir o XML das emitidas de qualquer data (antes,
    só 180 dias). Nota que já tem XML na pasta não é pedida de novo, então não é paga duas vezes.
+4. `20261207130000_saldos_api.sql`: painel de saldos das APIs pagas.
 
 ## 5. Novidades de 06/12/2026: NF-e (55) emitidas
 
@@ -90,7 +91,22 @@ que pode ser rodado de novo sem perder dados):
 - **Testes locais no Windows:** `servidor/testar_meudanfe.py --chave "chave1,chave2"`. No PowerShell, as chaves vão
   entre aspas. Guia: `como-testar-no-windows.md` nos arquivos do projeto.
 
-## 6. Pendências conhecidas
+## 6. Painel de saldos das APIs pagas (acesso de administrador)
+
+Na Visão geral, o administrador vê o saldo de cada API paga; quando algum precisa de atenção, aparece um aviso na faixa
+do robô que leva aos cartões.
+
+| Serviço | Como o saldo chega | Alerta |
+|---|---|---|
+| Meu Danfe | Não há consulta de saldo na API. O robô grava os XML baixados no mês (estimativa: R$ 0,03 cada) e o aviso de créditos esgotados (402) ou de API Key recusada | "Créditos esgotados" ou "Precisa de atenção" |
+| 2Captcha | O robô lê o saldo a cada 30 minutos (`res.php?action=getbalance`), se `monitor_nfce.doiscaptcha_chave` estiver no config.json | Baixo abaixo de US$ 3; esgotado até US$ 0,05; sem leitura há 2 h = robô parado |
+| Brevo | O portal lê `GET /v3/account` com a `BREVO_API_KEY`, só no servidor | Baixo abaixo de 50 envios |
+
+Banco: migração `20261207130000_saldos_api.sql` (tabela `xml_api_saldos`, só o administrador lê; só o robô grava, pela
+função `xml_api_registrar_saldo`). Código: `web/lib/saldos-api.ts`, `web/app/painel/SaldosApi.tsx`,
+`robo/robo_xml.py` (`registrar_saldos`, `registrar_uso_meudanfe`).
+
+## 7. Pendências conhecidas
 
 - Ciência da Operação: `CERTIFICATE_VERIFY_FAILED` em `www.nfe.fazenda.gov.br` (falta cadeia ICP-Brasil na VPS); notas
   recebidas ficam "Só resumo".

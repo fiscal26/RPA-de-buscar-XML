@@ -349,6 +349,14 @@ button.perigo:hover { background: var(--erro-fundo); }
 .lateral a:hover { background: var(--lateral-hover, var(--carbono)); }
 .lateral a[aria-current="page"] { background: var(--selecionado); color: var(--selecao-texto); font-weight: 600; }
 .lateral a[aria-current="page"] .icone { color: currentColor; }
+/* Ícones do menu no estilo do símbolo LV: petróleo do L, ocre do V; o recorte acompanha o fundo do item */
+.icone-marca { flex: none; }
+.icone-marca .pe { fill: var(--logo-l); }
+.icone-marca .oc { fill: var(--logo-seta); }
+.icone-marca .vz { fill: var(--lateral-fundo, var(--superficie)); }
+.lateral a:hover .icone-marca .vz, .lateral .lateral-pai:hover .icone-marca .vz, .lateral-recolher:hover .icone-marca .vz { fill: var(--lateral-hover, var(--carbono)); }
+.lateral a[aria-current="page"] .icone-marca .pe { fill: currentColor; }
+.lateral a[aria-current="page"] .icone-marca .vz { fill: var(--selecionado); }
 .lateral-recolher {
   margin-block-start: auto; display: flex; align-items: center; gap: 0.6rem; inline-size: 100%; min-height: 2.5rem;
   padding: 0.5rem 0.6rem; background: transparent; color: var(--suave); border: 1px solid transparent;
@@ -1625,3 +1633,6 @@ button.interruptor:hover { border-color: var(--forte); }
 .tabela-emitidas td, .tabela-emitidas th { padding-left: 0.75rem; padding-right: 0.75rem; }
 .tabela-emitidas .cel-natureza { min-width: 150px; }
 .tabela-nfce-empresas td.situacao { white-space: normal; }
+
+/* Ícones do menu no estilo LV: depois das regras gerais do menu (mesma especificidade, vence pela ordem) */
+.lateral a .icone-marca, .lateral .lateral-pai .icone-marca:first-child, .lateral-recolher .icone-marca { width: 1.25rem; height: 1.25rem; }

@@ -11,6 +11,7 @@ import { carregarMeis } from "@/lib/mei-dados";
 import { NIVEIS } from "@/lib/mei";
 import { ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
 import css from "./visao-geral.module.css";
+import SaldosApi, { carregarSaldos, textoAlerta } from "./SaldosApi";
 
 const numero = (n: number) => n.toLocaleString("pt-BR");
 
@@ -62,6 +63,7 @@ export default async function Inicio() {
           : Promise.resolve({ data: [] as { id: string; ultimo_sinal: string }[], error: null }),
     supabase.from("perfis").select("id", { count: "exact", head: true }),
   ]);
+  const saldos = admin ? await carregarSaldos(supabase) : null;
   const ano = Number(new Date().toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }).slice(0, 4));
   const [{ data: certificados }, { data: notas }, { count: notasHoje }, { data: monitores }, meis] = await Promise.all([
     supabase.from("xml_nfse_certificados").select("id, nome, cnpj, validade"),
@@ -134,6 +136,9 @@ export default async function Inicio() {
             {erroRobos && "Consulta do estado temporariamente indisponível"}
           </div>
           {!roboOnline && <Link href="/painel/agendamentos" className={css.roboLink}>{erroRobos ? "Ver agendamentos" : "Ver fila de agendamentos"}</Link>}
+          {saldos && saldos.alertas.length > 0 && (
+            <a href="#saldos" className={css.roboSaldo}><Icone nome="alerta" tamanho={16} />{textoAlerta(saldos.alertas.length)}</a>
+          )}
         </section>
       )}
 
@@ -347,6 +352,8 @@ export default async function Inicio() {
           </ol>
         </details>
       )}
+
+      {saldos && <SaldosApi saldos={saldos} />}
     </>
   );
 }

@@ -658,6 +658,45 @@ async function acessivel(page, seletor = 'main') {
     assert.equal(await nfe.getAttribute('aria-current'), 'page');
     assert.equal(await nfce.getAttribute('aria-current'), null);
   });
+  await teste('Administrador vê os saldos das APIs pagas e o alerta quando um saldo acaba', async () => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`${url}/painel`);
+    const secao = page.getByRole('region', { name: 'Saldos das APIs pagas' });
+    await secao.waitFor();
+    const cartoes = secao.locator('li');
+    assert.equal(await cartoes.count(), 3);
+    assert.match(await secao.innerText(), /2 serviços pagos precisam de atenção/);
+    assert.ok(await page.getByRole('link', { name: '2 serviços pagos precisam de atenção' }).isVisible(), 'aviso no topo leva aos saldos');
+    assert.match(await cartoes.nth(0).innerText(), /Meu Danfe[\s\S]*Créditos esgotados[\s\S]*R\$\s?1,20 no mês/);
+    assert.match(await cartoes.nth(1).innerText(), /2Captcha[\s\S]*Saldo baixo[\s\S]*US\$\s?1,80/);
+    assert.match(await cartoes.nth(2).innerText(), /Brevo[\s\S]*BREVO_API_KEY/);
+    const link = cartoes.nth(0).getByRole('link', { name: /Comprar créditos no Meu Danfe/ });
+    assert.equal(await link.getAttribute('target'), '_blank');
+    assert.ok((await link.boundingBox()).height >= 44, 'link de recarga com área de toque de 44 px');
+    await acessivel(page);
+    await secao.screenshot({ path: '/tmp/saldos-1280.png' });
+    const menu = page.locator('nav#menu-painel');
+    assert.equal(await menu.locator('svg.icone-marca').count() >= 8, true, 'menu lateral com os ícones no estilo do símbolo LV');
+    await menu.screenshot({ path: '/tmp/menu-1280.png' });
+    const nitido = await navegador.newContext({ viewport: { width: 1280, height: 900 }, locale: 'pt-BR', reducedMotion: 'reduce', deviceScaleFactor: 2 });
+    const foto = await nitido.newPage();
+    fs.mkdirSync('/tmp/capturas-visual', { recursive: true });
+    for (const tema of ['escuro', 'claro']) {
+      await foto.goto(`${url}/painel`);
+      await foto.evaluate((t) => { document.documentElement.dataset.tema = t; }, tema);
+      await foto.getByRole('region', { name: 'Saldos das APIs pagas' }).screenshot({ path: `/tmp/capturas-visual/saldos-${tema}.png` });
+      await foto.locator('nav#menu-painel').screenshot({ path: `/tmp/capturas-visual/menu-${tema}.png` });
+      await foto.goto(`${url}/painel/agendamentos`);
+      await foto.evaluate((t) => { document.documentElement.dataset.tema = t; }, tema);
+      await foto.getByRole('region', { name: 'Lista de agendamentos' }).screenshot({ path: `/tmp/capturas-visual/agendamentos-${tema}.png` });
+    }
+    await nitido.close();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await secao.scrollIntoViewIfNeeded();
+    const largura = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    assert.ok(largura, 'sem rolagem lateral no celular');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
   await teste('NF-e (55) separa recebidas e emitidas; emitidas mostram séries, nota sem XML e o ZIP da competência', async () => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`${url}/painel/monitor`);
