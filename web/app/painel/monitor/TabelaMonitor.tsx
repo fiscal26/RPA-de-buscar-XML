@@ -119,8 +119,8 @@ function ListaMonitor({ linhas, visiveis, filtro, pagina, gerencia, admin, aoFil
                         </button>
                       </form>
                       <Link href={`/painel/monitor/${x.id}`} className="botao secundario botao-icone" aria-label={`Notas de ${x.nome}`}
-                        data-dica="Histórico">
-                        <Icone nome="info" tamanho={18} />
+                        data-dica="Ver notas">
+                        <Icone nome="seta" tamanho={18} />
                       </Link>
                       {gerencia && (
                         <form action={removerMonitor}>

@@ -510,6 +510,9 @@ async function acessivel(page, seletor = 'main') {
     const titulo = page.getByRole('region', { name: 'Lista de agendamentos' }).locator('tbody tr').first().locator('td.cel-titulo');
     assert.equal(await titulo.evaluate((td) => getComputedStyle(td, '::before').content), 'none');
     assert.equal(await titulo.evaluate((td) => td.getBoundingClientRect().top - td.closest('tr').getBoundingClientRect().top < 20), true, 'a competência abre o cartão');
+    const detalhe = page.getByRole('region', { name: 'Lista de agendamentos' }).locator('tbody tr').first().locator('td.cel-acoes a');
+    assert.equal(await detalhe.evaluate((a) => a.classList.contains('secundario') && a.querySelectorAll('svg path').length === 1), true,
+      'detalhes do agendamento usam a seta, como na seleção de empresas do Monitor NFC-e');
     await acessivel(page);
     await page.setViewportSize({ width: 1440, height: 1000 });
   });
