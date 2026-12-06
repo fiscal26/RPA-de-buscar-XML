@@ -4,6 +4,7 @@ import { empresasComCnpj } from "@/lib/cadastro-nfse";
 import { situacaoValidade } from "@/lib/nfse";
 import { horaBR, somarNotasMonitor } from "@/lib/monitor";
 import { carregarEmpresasMonitor, carregarResumoMonitor } from "@/lib/monitor-dados";
+import AbasNfe from "./AbasNfe";
 import AdicionarMonitor from "./AdicionarMonitor";
 import HorarioMonitor from "./HorarioMonitor";
 import TabelaMonitor, { type LinhaTabela } from "./TabelaMonitor";
@@ -45,12 +46,13 @@ export default async function MonitorFiscal() {
       <div className="cabeca-pagina">
         <div>
           <p className="sobretitulo">Monitor Fiscal</p>
-          <h1>NF-e (55) <span className="titulo-detalhe">· Notas de entrada</span></h1>
+          <h1>NF-e (55) <span className="titulo-detalhe">· Recebidas</span></h1>
           <p className="suave">
             O robô consulta o Ambiente Nacional às {hora} (horário de Brasília) e traz o XML e o DANFE das NF-e destinadas às empresas monitoradas.
           </p>
         </div>
       </div>
+      <AbasNfe atual="recebidas" />
       {gerencia && (
         <div className="monitor-ferramentas">
           <details className="config-monitor">

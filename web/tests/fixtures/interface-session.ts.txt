@@ -27,7 +27,7 @@ function consulta(tabela:string, substitutas?: any[]) {
  if(estadoGlobal.__meiInterface)Object.assign(dados,estadoGlobal.__meiInterface);
  let linhas=[...(substitutas ?? dados[tabela] ?? [])],unica=false,novo:any=null;
  let intervalo: [number, number] | undefined;
- const q:any={select:()=>q,order:()=>q,eq:(k:string,v:unknown)=>{linhas=linhas.filter(x=>x[k]===v);return q},neq:(k:string,v:unknown)=>{linhas=linhas.filter(x=>x[k]!==v);return q},in:(k:string,v:unknown[])=>{linhas=linhas.filter(x=>v.includes(x[k]));return q},limit:(n:number)=>{linhas=linhas.slice(0,n);return q},range:(a:number,b:number)=>{intervalo=[a,b];return q},gte:(k:string,v:string)=>{if(tabela==='xml_nfce_notas')linhas=linhas.filter(x=>x[k]>=v);return q},lte:()=>q,lt:(k:string,v:string)=>{if(tabela==='xml_nfce_notas')linhas=linhas.filter(x=>x[k]!=null&&x[k]<v);return q},not:()=>q,is:()=>q,contains:()=>{linhas=[];return q},maybeSingle:()=>{unica=true;return q},single:()=>{unica=true;return q},then:(resolve:any,reject:any)=>{if(novo){if(!['xml_empresas','xml_nfse_empresas','xml_acessos'].includes(tabela))throw Error('Escrita fictícia não prevista');const chave=tabela==='xml_empresas'?'ie':tabela==='xml_nfse_empresas'?'cnpj':'login';if((dados[tabela]??[]).some((e:any)=>e.org_id===novo.org_id&&e[chave]===novo[chave]))return Promise.resolve({data:null,error:{code:'23505',message:'Duplicado'}}).then(resolve,reject);const registro={...novo,id:'individual-'+Date.now(),organizacoes:{nome:orgs[0].nome},xml_acessos:{login:'contador.exemplo'}};dados[tabela]??=[];dados[tabela].push(registro);linhas=[registro];novo=null;}const pagina=intervalo?linhas.slice(intervalo[0],intervalo[1]+1):linhas;return Promise.resolve({data:unica?pagina[0]??null:tabela==='xml_nfe_monitor'?pagina.slice(0,1000):pagina,error:null,count:linhas.length}).then(resolve,reject)},insert:(r:any)=>{novo=r;return q},update:()=>{throw Error('Comparação: escrita desativada')},delete:()=>{throw Error('Comparação: escrita desativada')},upsert:()=>{throw Error('Comparação: escrita desativada')}};return q;
+ const q:any={select:()=>q,order:()=>q,eq:(k:string,v:unknown)=>{linhas=linhas.filter(x=>x[k]===v);return q},neq:(k:string,v:unknown)=>{linhas=linhas.filter(x=>x[k]!==v);return q},in:(k:string,v:unknown[])=>{linhas=linhas.filter(x=>v.includes(x[k]));return q},limit:(n:number)=>{linhas=linhas.slice(0,n);return q},range:(a:number,b:number)=>{intervalo=[a,b];return q},gte:(k:string,v:string)=>{if(['xml_nfce_notas','xml_nfe_emit_notas'].includes(tabela))linhas=linhas.filter(x=>x[k]>=v);return q},lte:()=>q,lt:(k:string,v:string)=>{if(['xml_nfce_notas','xml_nfe_emit_notas'].includes(tabela))linhas=linhas.filter(x=>x[k]!=null&&x[k]<v);return q},not:()=>q,is:()=>q,contains:()=>{linhas=[];return q},maybeSingle:()=>{unica=true;return q},single:()=>{unica=true;return q},then:(resolve:any,reject:any)=>{if(novo){if(!['xml_empresas','xml_nfse_empresas','xml_acessos'].includes(tabela))throw Error('Escrita fictícia não prevista');const chave=tabela==='xml_empresas'?'ie':tabela==='xml_nfse_empresas'?'cnpj':'login';if((dados[tabela]??[]).some((e:any)=>e.org_id===novo.org_id&&e[chave]===novo[chave]))return Promise.resolve({data:null,error:{code:'23505',message:'Duplicado'}}).then(resolve,reject);const registro={...novo,id:'individual-'+Date.now(),organizacoes:{nome:orgs[0].nome},xml_acessos:{login:'contador.exemplo'}};dados[tabela]??=[];dados[tabela].push(registro);linhas=[registro];novo=null;}const pagina=intervalo?linhas.slice(intervalo[0],intervalo[1]+1):linhas;return Promise.resolve({data:unica?pagina[0]??null:tabela==='xml_nfe_monitor'?pagina.slice(0,1000):pagina,error:null,count:linhas.length}).then(resolve,reject)},insert:(r:any)=>{novo=r;return q},update:()=>{throw Error('Comparação: escrita desativada')},delete:()=>{throw Error('Comparação: escrita desativada')},upsert:()=>{throw Error('Comparação: escrita desativada')}};return q;
 }
 export async function contexto() {
  const h = await headers();
@@ -97,11 +97,53 @@ else {
          consumidor_nome:k%4===1?nomesConsumidor[k%4]:'',pdf_sefaz:!(i===2&&k>=qtd-2&&m===mesN),danfce:!(i===2&&k>=qtd-2&&m===mesN),
          xml_pronto:pronto,xml_importacao:pronto?`<nfeProc><NFe><infNFe Id="NFe${chave}"><total><ICMSTot><vNF>${valor.toFixed(2)}</vNF></ICMSTot></total></infNFe></NFe></nfeProc>`:null,reler:false,conferencia:conferir?'itens R$ 4.712,00 - descontos R$ 40,00 não fecham com o total R$ 4.800,00':'',reaproveitada:reap});}}
    dados.xml_nfce_series.push({monitor_id:`nfce-${i+1}`,serie,maior_numero:numero,menor_consultado:numero-300,vagos,atualizado_em:agora.toISOString()});});});
+ // NF-e emitidas: uma empresa em dia (série 1 com um vago e uma nota sem XML), uma esperando a nota de referência
+ const emitentes=[{e:empresas[1],status:'ok',series:['001']},{e:empresas[3],status:'referencia',series:[]}];
+ dados.xml_nfe_emit_monitor=emitentes.map((l,i)=>({id:`emit-${i+1}`,org_id:'org-1',cnpj:l.e.cnpj,nome:l.e.nome,codigo:l.e.codigo,uf:'RN',ie:i===0?'200123456':'',ativo:true,baixar_xml:true,reconsultar:false,status:l.status,
+   mensagem:l.status==='referencia'?'Falta nota de referência: informe a chave (ou o XML) de uma NF-e emitida de cada série.':'',
+   ultima_consulta:new Date(agora.getTime()-2*3600e3).toISOString(),proxima_consulta:new Date(agora.getTime()+22*3600e3).toISOString(),
+   ultima_nota_em:l.series.length?new Date(agora.getTime()-4*3600e3).toISOString():null,organizacoes:{nome:orgs[0].nome}}));
+ dados.xml_nfe_emit_notas=[];dados.xml_nfe_emit_series=[];
+ const clientesNfe=[['78592532002015','LEAO DIESEL LTDA - RECIFE'],['11444777000161','Comercial Potiguar de Peças Ltda'],['12345678909','João Batista Ferreira'],['33000167000101','Transportes Litoral Norte S/A']];
+ const naturezas=['VENDA DE MERCADORIA','VENDA DE MERCADORIA','DEVOLUCAO DE COMPRA','REMESSA PARA CONSERTO'];
+ let numeroNfe=6985;const vagosNfe:number[]=[];
+ for(const m of [mesN-1,mesN]){const dias=m===mesN?Math.max(1,agora.getUTCDate()-1):27;const qtd=m===mesN?7:6;
+   for(let k=0;k<qtd;k++){numeroNfe++;if(m===mesN&&k===3){vagosNfe.push(numeroNfe);numeroNfe++;}
+     const d=new Date(Date.UTC(ano,m,1+Math.floor(k*dias/qtd),12+k%6,(k*13)%60));
+     const chave=`24${String(d.getUTCFullYear()).slice(2)}${String(d.getUTCMonth()+1).padStart(2,'0')}${emitentes[0].e.cnpj}55001${String(numeroNfe).padStart(9,'0')}1${String(20000000+numeroNfe*7919%79999999).slice(0,8)}${numeroNfe%10}`;
+     const [doc,nomeCli]=clientesNfe[k%4];const valor=[3257.74,12480,860.5,1520.3,47210.9,299][k%6];
+     const cancelada=m===mesN&&k===2;const semXml=m===mesN&&k===qtd-1;
+     dados.xml_nfe_emit_notas.push({org_id:'org-1',cnpj:emitentes[0].e.cnpj,chave,serie:'001',numero:numeroNfe,emissao:d.toISOString(),valor:semXml?null:valor,
+       situacao:cancelada?'cancelada':'autorizada',protocolo:`2242600${String(numeroNfe).padStart(8,'0')}`,autorizacao:d.toISOString(),
+       destinatario_doc:semXml?'':doc,destinatario_nome:semXml?'':nomeCli,natureza:semXml?'':naturezas[k%4],danfe:!semXml,arquivos:!semXml,
+       problema_xml:semXml?'o portal da SVRS não mostrou o download do XML':'',reaproveitada:false,xml_pronto:!semXml,
+       xml:semXml?null:`<nfeProc><NFe><infNFe Id="NFe${chave}"><total><ICMSTot><vNF>${valor.toFixed(2)}</vNF></ICMSTot></total></infNFe></NFe></nfeProc>`});}}
+ const refNfe=dados.xml_nfe_emit_notas[2].chave;
+ dados.xml_nfe_emit_series.push({monitor_id:'emit-1',serie:'001',chave_referencia:refNfe,ativa:true,maior_numero:numeroNfe,menor_consultado:numeroNfe-100,vagos:vagosNfe,atualizado_em:new Date(agora.getTime()-6*86400e3).toISOString()});
  dados.xml_mei_acompanhamento=[];dados.xml_mei_sincronizacoes=[];dados.xml_mei_sincronizacao_itens=[];
  estadoGlobal.__meiInterface=dados;
 }
 export const interfaceDb={from:consulta,async rpc(nome:string,p:Record<string,any>) {
  const estado=estadoGlobal.__meiInterface!;
+ if (nome === 'xml_nfe_emit_resumo') {
+   const porEmpresa = new Map<string, any>();
+   for (const n of estado.xml_nfe_emit_notas ?? []) {
+     if (!(n.emissao >= p.p_inicio && n.emissao < p.p_fim)) continue;
+     const k = `${n.org_id}:${n.cnpj}`;
+     const r = porEmpresa.get(k) ?? { org_id: n.org_id, cnpj: n.cnpj, notas: 0, valor: 0, canceladas: 0, sem_xml: 0, ultima: null, series: [] };
+     r.notas++; if (n.situacao === 'autorizada') r.valor += n.valor ?? 0; if (n.situacao === 'cancelada') r.canceladas++;
+     if (n.situacao === 'autorizada' && !n.xml_pronto) r.sem_xml++;
+     if (!r.ultima || n.emissao > r.ultima) r.ultima = n.emissao; if (!r.series.includes(n.serie)) r.series.push(n.serie);
+     porEmpresa.set(k, r);
+   }
+   return { data: [...porEmpresa.values()], error: null };
+ }
+ if (['xml_nfe_emit_consultar_agora', 'xml_nfe_emit_pedir_reconsulta'].includes(nome)) {
+   const m = (estado.xml_nfe_emit_monitor ?? []).find((x: any) => x.id === p.p_id);
+   if (m && nome === 'xml_nfe_emit_pedir_reconsulta') m.reconsultar = true;
+   if (m) { m.proxima_consulta = new Date().toISOString(); if (m.status !== 'processando') m.status = 'fila'; }
+   return { data: !!m, error: null };
+ }
  if (nome === 'xml_nfce_resumo') {
    const porEmpresa = new Map<string, any>();
    for (const n of estado.xml_nfce_notas ?? []) {

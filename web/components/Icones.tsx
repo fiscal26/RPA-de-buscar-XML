@@ -20,6 +20,8 @@ const caminhos: Record<string, React.ReactNode> = {
   lixeira: <><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12" /><path d="M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7" /></>,
   info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><circle cx="12" cy="7.75" r="0.6" fill="currentColor" /></>,
   seta: <path d="m9 6 6 6-6 6" />,
+  saida: <><path d="M12 19V5" /><path d="m6 11 6-6 6 6" /></>,
+  entrada: <><path d="M12 5v14" /><path d="m6 13 6 6 6-6" /></>,
   recolher: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /><path d="m15.5 9.5-2.5 2.5 2.5 2.5" /></>,
   abaixo: <path d="m6 9 6 6 6-6" />,
   acima: <path d="m6 15 6-6 6 6" />,

@@ -466,7 +466,7 @@ async function acessivel(page, seletor = 'main') {
   });
   await teste('Celular: telas sem rolagem lateral em 360, 390 e 430 px, nos temas claro e escuro', async () => {
     const rotas = ['/painel', '/painel/agendar', '/painel/agendamentos', '/painel/agendamentos/execucao-outubro', '/painel/empresas',
-      '/painel/empresas/nova', '/painel/certificados', '/painel/monitor', '/painel/monitor/nfce', '/painel/mei', '/painel/mei/161234567',
+      '/painel/empresas/nova', '/painel/certificados', '/painel/monitor', '/painel/monitor/emitidas', '/painel/monitor/emitidas/emit-1', '/painel/monitor/nfce', '/painel/mei', '/painel/mei/161234567',
       '/painel/mei/gerenciar', '/painel/equipe', '/painel/perfil'];
     for (const tema of ['escuro', 'claro']) {
       const sessao = await navegador.newContext({ viewport: { width: 360, height: 800 }, locale: 'pt-BR', reducedMotion: 'reduce' });
@@ -654,6 +654,49 @@ async function acessivel(page, seletor = 'main') {
     await page.waitForURL('**/painel/monitor');
     assert.equal(await nfe.getAttribute('aria-current'), 'page');
     assert.equal(await nfce.getAttribute('aria-current'), null);
+  });
+  await teste('NF-e (55) separa recebidas e emitidas; emitidas mostram séries, nota sem XML e o ZIP da competência', async () => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`${url}/painel/monitor`);
+    const abas = page.getByRole('navigation', { name: 'NF-e recebidas ou emitidas' });
+    assert.equal(await abas.getByRole('link', { name: /NF-e Recebidas/ }).getAttribute('aria-current'), 'page');
+    await abas.getByRole('link', { name: /NF-e Emitidas/ }).click();
+    await page.getByRole('heading', { name: /NF-e \(55\).*Emitidas/ }).waitFor();
+    const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
+    assert.equal(await menu.getByRole('link', { name: /^NF-e \(55\)/ }).getAttribute('aria-current'), 'page');
+    assert.equal(await abas.getByRole('link', { name: /NF-e Emitidas/ }).getAttribute('aria-current'), 'page');
+    const tabela = page.getByRole('table', { name: 'Empresas com captura de NF-e emitidas' });
+    assert.ok(await tabela.getByText('Falta nota de referência', { exact: true }).isVisible());
+    assert.ok(await tabela.getByText('1 sem XML', { exact: true }).isVisible());
+    await acessivel(page);
+    await tabela.getByRole('link', { name: 'Mercado Sol', exact: true }).click();
+    await page.getByRole('heading', { name: 'Captura por série' }).waitFor();
+    const serie = page.getByRole('switch', { name: 'Captura da série 1' });
+    assert.equal(await serie.getAttribute('aria-checked'), 'true');
+    assert.ok(await page.getByText('1 série ativa', { exact: true }).isVisible());
+    assert.ok(await page.getByPlaceholder('Adicionar série ou trocar a referência: chave de uma NF-e emitida').isVisible());
+    const notas = page.getByRole('table', { name: 'NF-e emitidas pela empresa' });
+    assert.ok(await notas.getByText('VENDA DE MERCADORIA').first().isVisible());
+    assert.ok(await notas.getByText('Sem XML', { exact: true }).isVisible());
+    await acessivel(page);
+    const pacote = page.getByRole('link', { name: /NF-e emitidas \d{4}-\d{2}\.zip/ });
+    const resposta = await contexto.request.get(`${url}${await pacote.getAttribute('href')}`);
+    assert.equal(resposta.status(), 200);
+    const zip = await resposta.body();
+    let arquivos = 0;
+    for (let i = 0; zip.readUInt32LE(i) === 0x04034b50; arquivos++) {
+      i += 30 + zip.readUInt16LE(i + 26) + zip.readUInt16LE(i + 28) + zip.readUInt32LE(i + 18);
+    }
+    assert.equal(arquivos, 5); // 7 do mês: uma cancelada e uma sem XML ficam de fora
+    // chave errada aparece no próprio campo, sem sair da página
+    await page.getByPlaceholder('Adicionar série ou trocar a referência: chave de uma NF-e emitida').fill('123');
+    await page.getByRole('button', { name: 'Salvar', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: 'precisa de 44' }).waitFor();
+    for (const width of [1024, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px`);
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
   });
   assert.deepEqual(erros, [], 'Erros de execução no navegador');
   console.log(`${resultados.length} verificações de interface aprovadas.`);

@@ -58,6 +58,8 @@ escolhe a competência e o horário, e o robô no seu PC executa.
 
 Passo a passo de implantação: **[web/IMPLANTACAO.md](web/IMPLANTACAO.md)**.
 
+Serviços externos, APIs, chaves de configuração e migrações: [docs/APIS-E-REQUISITOS.md](docs/APIS-E-REQUISITOS.md).
+
 ## Planilha modelo
 
 O modelo já vem com **X** em todas as opções (ATIVA e serviços) nas linhas 2 a 101: o cliente

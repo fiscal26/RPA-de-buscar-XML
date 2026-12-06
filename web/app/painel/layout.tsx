@@ -17,7 +17,7 @@ const GRUPOS = [
       { href: "/painel/agendar", nome: "Agendar", icone: "agendar" },
       { href: "/painel/agendamentos", nome: "Agendamentos", icone: "agendamentos" },
       { href: "/painel/monitor", nome: "Monitor Fiscal", icone: "monitor", filhos: [
-        { href: "/painel/monitor", nome: "NF-e (55)", detalhe: "Notas de entrada" },
+        { href: "/painel/monitor", nome: "NF-e (55)", detalhe: "Recebidas e emitidas" },
         { href: "/painel/monitor/nfce", nome: "NFC-e (65)", detalhe: "Cupons de venda" },
       ] },
       { href: "/painel/mei", nome: "Monitoramento MEI", icone: "mei" },

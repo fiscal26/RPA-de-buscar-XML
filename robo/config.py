@@ -233,6 +233,22 @@ PADRAO = {
         # chave da API do 2Captcha, para o captcha numérico da consulta pública (sem ela, só chaves e situação)
         "doiscaptcha_chave": "",
     },
+    "monitor_nfe_emitidas": {
+        # Monitor Fiscal · NF-e (55) emitidas: numeração das séries na SVRS NF-e e XML pela chave na API do Meu Danfe
+        # (sem a API Key, tenta a consulta completa do Portal DF-e da SVRS com o A1). Veja NFE_EMITIDAS.md.
+        "ambiente": "1",
+        "intervalo": 2.0,             # segundos entre uma consulta e outra
+        "limite_consultas": 150,      # por empresa e por rodada; a próxima rodada continua de onde parou
+        "historico": 100,             # na primeira vez, quantos números olhar para trás da nota de referência
+        "tolerancia": 5,              # números seguidos sem nota antes de parar de procurar para a frente
+        "xml_por_rodada": 30,         # XML baixados por empresa e por rodada
+        "baixar_xml": True,           # False = só chaves, situação e protocolo
+        "pdf": True,                  # DANFE gerado do XML
+        # API Key do Meu Danfe (Área do Cliente > API / Integração). R$ 0,03 na primeira busca de cada chave.
+        # Também pode vir da variável de ambiente MEUDANFE_API_KEY, que vale mais que esta.
+        "meudanfe_chave": "",
+        "intervalo_meudanfe": 2.0,    # segundos entre os pedidos da mesma chave (o Meu Danfe exige no mínimo 1)
+    },
     "mei": {
         # Dossiê MEI: na competência, o robô busca também os meses do ano que ainda não estão no
         # acompanhamento (de janeiro em diante). True = busca todos de novo (o mesmo que --mei-ano).
@@ -257,6 +273,9 @@ PADRAO = {
         # Monitor Fiscal · NFC-e: notas emitidas pela numeração das séries (SVRS) e DANFE da consulta pública
         "monitor_nfce": True,
         "paralelo_nfce": 2,
+        # Monitor Fiscal · NF-e (55) emitidas (saída). Ligue depois de rodar a migração 20261206120000 no Supabase.
+        "monitor_nfe_emitidas": False,
+        "paralelo_nfe_emitidas": 2,
         # Endereço do portal: o robô avisa quando grava o Dossiê MEI, e a equipe recebe o alerta de limite na hora
         "site": "https://xml.lotivisse.com.br",
     },
