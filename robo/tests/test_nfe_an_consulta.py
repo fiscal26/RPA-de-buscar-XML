@@ -181,3 +181,12 @@ def test_juntar_pem_mantem_a_icp_e_acrescenta_as_acs_do_site(tmp_path):
     texto = destino.read_bytes()
     assert texto.count(b"BEGIN CERTIFICATE") == 2  # a raiz repetida entra uma vez só
     assert {c.subject for c in an.ler_certificados(texto)} == {raiz.subject, inter.subject}
+
+
+def test_campo_da_chave_e_o_da_nfe_e_nao_a_busca_do_site():
+    # visto em 06/12/2026: o portal tem a busca do site (txtPalavraChave) antes do campo da chave de acesso
+    html = ('<form><input type="text" id="ctl00_txtPalavraChave" name="ctl00$txtPalavraChave"/>'
+            '<input type="text" id="ctl00_ContentPlaceHolder1_txtChaveAcessoResumo" maxlength="44"/></form>')
+    assert an.resumir("https://www.nfe.fazenda.gov.br/portal/x.aspx", html).campo_chave == \
+        "ctl00_ContentPlaceHolder1_txtChaveAcessoResumo"
+

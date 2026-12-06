@@ -27,6 +27,8 @@ _ERRO = re.compile(r"erro|mensage|alert|aviso", re.I)
 _PRODUTOS = re.compile(r"produtos\s+e\s+servi", re.I)
 _DOWNLOAD = re.compile(r"download|baixar", re.I)
 _CHAVE = re.compile(r"chave", re.I)
+_CHAVE_ACESSO = re.compile(r"chave\s*_?acesso", re.I)
+_BUSCA = re.compile(r"palavra|busca", re.I)
 
 
 @dataclass
@@ -123,12 +125,15 @@ def _abas(doc) -> list[str]:
 
 
 def _campo_chave(doc) -> str:
-    for el in doc.iter("input"):
-        if (el.get("type") or "text").lower() != "text":
-            continue
-        nome = (el.get("id") or "") + " " + (el.get("name") or "")
-        if _CHAVE.search(nome) or el.get("maxlength") == "44":
-            return el.get("id") or el.get("name") or ""
+    """O campo da chave de acesso: maxlength 44 ou nome com "ChaveAcesso". A busca do site (txtPalavraChave) também
+    tem "chave" no nome e vem antes na página, por isso fica só como último recurso."""
+    candidatos = [el for el in doc.iter("input") if (el.get("type") or "text").lower() == "text"]
+    nomes = [((el.get("id") or "") + " " + (el.get("name") or ""), el) for el in candidatos]
+    for teste in (lambda n, el: el.get("maxlength") == "44" or _CHAVE_ACESSO.search(n),
+                  lambda n, el: _CHAVE.search(n) and not _BUSCA.search(n)):
+        for nome, el in nomes:
+            if teste(nome, el):
+                return el.get("id") or el.get("name") or ""
     return ""
 
 
