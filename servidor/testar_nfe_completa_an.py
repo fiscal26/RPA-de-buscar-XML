@@ -1,4 +1,4 @@
-"""Teste local da CONSULTA COMPLETA da NF-e (55) no Portal Nacional (www.nfe.fazenda.gov.br), com o A1 do emitente.
+"""Teste local da consulta da NF-e (55) no Portal Nacional (www.nfe.fazenda.gov.br), com o A1 do emitente.
 
 Pergunta que ele responde: com o certificado da empresa emitente, o Portal Nacional mostra a nota inteira
 (produtos, impostos, transporte) e/ou deixa baixar o XML? Pede captcha ou login gov.br no caminho?
@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import importlib.metadata
+import os
 import re
 import sys
 import time
@@ -30,6 +31,7 @@ AQUI = Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI.parent / "robo"))
 
 import nfce  # noqa: E402
+import nfe  # noqa: E402
 import nfe_an_consulta as an  # noqa: E402
 import nfe_svrs_portal  # noqa: E402
 import nfse  # noqa: E402
@@ -103,6 +105,11 @@ def main() -> int:
     saida = AQUI.parent.parent / "teste_nfe_emitidas" / "an_completa" / chave
     saida.mkdir(parents=True, exist_ok=True)
 
+    cadeia = nfe.cadeia_icp_brasil(saida.parent.parent)
+    if cadeia is None:
+        print("Aviso: não consegui baixar a cadeia ICP-Brasil do ITI; o navegador pode recusar o site da Receita.")
+    os.environ.update(an.ambiente_com_cadeia(dict(os.environ), cadeia))
+
     from playwright.sync_api import Error as ErroPlaywright
     from playwright.sync_api import sync_playwright
 
@@ -113,8 +120,8 @@ def main() -> int:
             client_certificates=[{"origin": o, "pfxPath": str(pfx), "passphrase": senha} for o in an.ORIGENS_CERTIFICADO])
         page = contexto.new_page()
         try:
-            print(f"\nConsulta completa do Portal Nacional para a chave {chave}")
-            page.goto(an.CONSULTA_COMPLETA, wait_until="domcontentloaded", timeout=60_000)
+            print(f"\nConsulta da NF-e no Portal Nacional para a chave {chave}")
+            page.goto(an.CONSULTA_NFE, wait_until="domcontentloaded", timeout=60_000)
             n = 1
             r = _registrar(page, saida, n)
             if r.campo_chave:

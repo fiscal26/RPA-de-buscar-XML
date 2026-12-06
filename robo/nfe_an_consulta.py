@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import urlparse
 
-CONSULTA_COMPLETA = "https://www.nfe.fazenda.gov.br/portal/consultaRecaptcha.aspx?tipoConsulta=completa&tipoConteudo=XbSeqxE8pl8="
+# A consulta "resumo" do portal mostra a nota inteira e o botão "Download do documento" (pede o certificado);
+# foi o caminho que funcionou à mão em 06/12/2026.
+CONSULTA_NFE = "https://www.nfe.fazenda.gov.br/portal/consultaRecaptcha.aspx?tipoConsulta=resumo&tipoConteudo=7PhJ+gAVw2g="
 ORIGENS_CERTIFICADO = (
     "https://www.nfe.fazenda.gov.br",
     "https://sso.acesso.gov.br",
@@ -75,6 +78,14 @@ def captcha(html: str) -> str:
     if "recaptcha" in baixo:
         return "reCAPTCHA"
     return ""
+
+
+def ambiente_com_cadeia(ambiente: dict, cadeia: Path | None) -> dict:
+    """O Playwright confere o servidor com a lista do próprio Node, que não tem a ICP-Brasil (é o erro "unable to get
+    local issuer certificate"). Acrescenta a cadeia oficial do ITI, sem desligar a conferência."""
+    if cadeia is None:
+        return dict(ambiente)
+    return {**ambiente, "NODE_EXTRA_CA_CERTS": str(cadeia)}
 
 
 def playwright_aceita_certificado(versao: str) -> bool:

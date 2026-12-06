@@ -72,3 +72,16 @@ def test_versao_do_playwright_precisa_aceitar_certificado():
 def test_origens_do_certificado_cobrem_o_portal_e_o_login_gov_br():
     assert "https://www.nfe.fazenda.gov.br" in an.ORIGENS_CERTIFICADO
     assert all(o.startswith("https://") for o in an.ORIGENS_CERTIFICADO)
+
+
+def test_cadeia_icp_brasil_vai_para_o_node_do_playwright_sem_apagar_outras(tmp_path):
+    pem = tmp_path / "icp-brasil.pem"
+    assert an.ambiente_com_cadeia({"PATH": "x"}, pem) == {"PATH": "x", "NODE_EXTRA_CA_CERTS": str(pem)}
+
+
+def test_sem_cadeia_o_ambiente_fica_como_esta():
+    assert an.ambiente_com_cadeia({"PATH": "x"}, None) == {"PATH": "x"}
+
+
+def test_comeca_pela_consulta_que_funciona_a_mao():
+    assert an.CONSULTA_NFE == "https://www.nfe.fazenda.gov.br/portal/consultaRecaptcha.aspx?tipoConsulta=resumo&tipoConteudo=7PhJ+gAVw2g="
