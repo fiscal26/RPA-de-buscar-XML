@@ -89,9 +89,9 @@ export default async function Agendamentos() {
                       </td>
                       <td>{c.xml}</td>
                       <td className="cel-acoes">
-                        <Link className="botao-icone discreto" href={`/painel/agendamentos/${a.id}`} data-dica="Detalhes"
+                        <Link className="botao secundario botao-icone" href={`/painel/agendamentos/${a.id}`} data-dica="Ver detalhes"
                           aria-label={`Detalhes do agendamento de ${competenciaBR(a.competencia)}`}>
-                          <Icone nome="info" tamanho={18} />
+                          <Icone nome="seta" tamanho={18} />
                         </Link>
                       </td>
                     </tr>

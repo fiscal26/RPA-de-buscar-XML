@@ -18,7 +18,6 @@ const caminhos: Record<string, React.ReactNode> = {
   certificado: <><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M7 8.5h10M7 12h5" /><circle cx="16.5" cy="16.5" r="2.5" /><path d="m15 18.5-1 3.5 2.5-1.2L19 22l-1-3.5" /></>,
   mei: <><path d="M3 20h18" /><path d="M5 16l4.5-5 3.5 3 6-7" /><path d="M15 7h4v4" /></>,
   lixeira: <><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12" /><path d="M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7" /></>,
-  info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><circle cx="12" cy="7.75" r="0.6" fill="currentColor" /></>,
   seta: <path d="m9 6 6 6-6 6" />,
   saida: <><path d="M12 19V5" /><path d="m6 11 6-6 6 6" /></>,
   entrada: <><path d="M12 5v14" /><path d="m6 13 6 6 6-6" /></>,
@@ -38,7 +37,28 @@ const caminhos: Record<string, React.ReactNode> = {
   externo: <><path d="M14 4h6v6M20 4l-9 9" /><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10" /></>,
 };
 
-export default function Icone({ nome, tamanho = 20 }: { nome: keyof typeof caminhos | string; tamanho?: number }) {
+
+/** Menu lateral no estilo do símbolo LV (escolha de 06/12/2026): formas cheias e retas, com o petróleo do "L" (.pe),
+ *  o ocre do "V" e da seta (.oc) e recortes na cor do fundo (.vz). As cores vêm do globals.css (.icone-marca). */
+const marca: Record<string, React.ReactNode> = {
+  inicio: <><path className="pe" d="M5 12v9h5.2v-5.6h3.6V21H19v-9l-7-5.8z" /><path className="oc" d="M12 2.8 1.9 11.2l1.5 1.8L12 5.9l8.6 7.1 1.5-1.8z" /></>,
+  agendar: <><path className="oc" d="M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2.6H3z" /><path className="pe" d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM6.8 2.5h2.4v5H6.8zM14.8 2.5h2.4v5h-2.4z" /><path className="vz" d="M11 13h2v2.5h2.5v2H13V20h-2v-2.5H8.5v-2H11z" /></>,
+  agendamentos: <><path className="pe" d="M9 4.8h12v2.6H9zM9 10.7h12v2.6H9zM9 16.6h12v2.6H9z" /><path className="oc" d="M3 4.3h3.6v3.6H3zM3 10.2h3.6v3.6H3zM3 16.1h3.6v3.6H3z" /></>,
+  monitor: <><path className="pe" d="M12 2a10 10 0 1 0 10 10h-2.6A7.4 7.4 0 1 1 12 4.6zM12 8a4 4 0 1 0 4 4h-2.6A1.4 1.4 0 1 1 12 10.6z" /><path className="oc" d="M11.1 14.8 9.2 12.9l7.4-7.4-2.3-1.6L22 2l-1.9 7.7-1.6-2.3z" /></>,
+  mei: <><path className="pe" d="M2.5 14.5h3.8V21H2.5zM8.5 11.5h3.8V21H8.5zM14.5 13.5h3.8V21h-3.8z" /><path className="oc" d="M2.6 10.2 9.3 5l4 3.2 4.9-4.5-2.3-1.6L22.5 1l-1.6 6.6-2-1.8-5.5 5-4-3.2-5.4 4.2z" /></>,
+  empresas: <><path className="pe" d="M3.5 3h11v18h-11zM15.5 8h5v13h-5z" /><path className="vz" d="M6 6h2.4v2.4H6zM9.6 6H12v2.4H9.6zM6 10.5h2.4v2.4H6zM9.6 10.5H12v2.4H9.6zM17 10.5h2v2.2h-2zM17 14.5h2v2.2h-2z" /><path className="oc" d="M7.6 16h3.8v5H7.6z" /></>,
+  certificado: <><path className="pe" d="M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v7.2a5.2 5.2 0 0 0-8.4 4.8H5a2 2 0 0 1-2-2z" /><path className="vz" d="M6 7.5h12v2H6zM6 11h6v2H6z" /><circle className="oc" cx="17.3" cy="16.4" r="3.3" /><path className="oc" d="m15 19.4-1 3.1 3.3-1.4 3.2 1.4-1-3.1z" /></>,
+  equipe: <><circle className="pe" cx="9" cy="7.5" r="3.8" /><path className="pe" d="M1.8 21a7.2 7.2 0 0 1 14.4 0z" /><circle className="oc" cx="17.2" cy="8.3" r="2.9" /><path className="oc" d="M17.5 13.2a5.5 5.5 0 0 1 4.9 7.8h-4.6a8.6 8.6 0 0 0-2.6-7.5 5.7 5.7 0 0 1 2.3-.3z" /></>,
+  recolher: <><path className="pe" d="M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zm7.5.4v11.2h8.1V6.4z" /><path className="oc" d="m17.3 8.3 1.6 1.6-2.1 2.1 2.1 2.1-1.6 1.6-3.7-3.7z" /></>,
+};
+
+export default function Icone({ nome, tamanho = 20, variante }: { nome: keyof typeof caminhos | string; tamanho?: number;
+  variante?: "marca" }) {
+  if (variante === "marca" && marca[nome]) {
+    return (
+      <svg width={tamanho} height={tamanho} viewBox="0 0 24 24" aria-hidden="true" className="icone icone-marca">{marca[nome]}</svg>
+    );
+  }
   return (
     <svg width={tamanho} height={tamanho} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="icone">

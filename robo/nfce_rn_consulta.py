@@ -411,6 +411,14 @@ class DoisCaptcha:
                 raise RuntimeError(f"2Captcha: {d.get('request')}")
         raise RuntimeError("2Captcha não respondeu em 2 minutos")
 
+    def saldo(self) -> float:
+        """Saldo da conta do 2Captcha, em dólares (rota getbalance)."""
+        d = self.http.get(f"{DOISCAPTCHA}/res.php", timeout=30, params={
+            "key": self.chave_api, "action": "getbalance", "json": 1}).json()
+        if d.get("status") != 1:
+            raise RuntimeError(f"o 2Captcha recusou a chave da API ({d.get('request')}); confira a chave no config.json")
+        return float(d["request"])
+
     def errou(self) -> None:
         if self.ultimo_id:
             try:

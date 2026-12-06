@@ -96,7 +96,7 @@ export default function MenuLateral({ grupos }: { grupos: Grupo[] }) {
           <div className="lateral-itens">
             {itens.map((item) => item.filhos?.length ? <Modulos key={item.href} item={item} caminho={caminho} /> : (
               <Link key={item.href} href={item.href} aria-current={ativo(item.href) ? "page" : undefined}>
-                <Icone nome={item.icone} />
+                <Icone nome={item.icone} variante="marca" />
                 <span>{item.nome}</span>
               </Link>
             ))}
@@ -104,7 +104,7 @@ export default function MenuLateral({ grupos }: { grupos: Grupo[] }) {
         </div>
       ))}
       <button type="button" className="lateral-recolher" onClick={alternar}>
-        <Icone nome="recolher" />
+        <Icone nome="recolher" variante="marca" />
         <span>{recolhido ? "Manter menu aberto" : "Recolher menu"}</span>
       </button>
     </nav>
@@ -128,7 +128,7 @@ function Modulos({ item, caminho }: { item: Item; caminho: string }) {
   return (
     <div className={`lateral-modulos${dentro ? " dentro" : ""}`}>
       <button type="button" className="lateral-pai" aria-expanded={aberto} aria-controls={id} onClick={() => setAberto((a) => !a)}>
-        <Icone nome={item.icone} />
+        <Icone nome={item.icone} variante="marca" />
         <span>{item.nome}</span>
         <span className="lateral-seta"><Icone nome="abaixo" tamanho={16} /></span>
       </button>

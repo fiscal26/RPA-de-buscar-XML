@@ -69,7 +69,8 @@ else {
    saidas:v,entradas:comp[i],qtd_saidas:3,qtd_entradas:comp[i]?2:0,cartao:0,qtd_cartao:0,sem_movimento:false,simei:true,inicio_atividade:'2023-01-01',itens:[],consultado_em:`${anoMei}-${String(i+2).padStart(2,'0')}-05T12:00:00Z`}));}
  // Equipe: só a pessoa logada (o passo "Cadastrar a equipe" segue pendente na Visão geral). Com o cabeçalho
  // x-interface-equipe: completa entra também um colaborador (linha com Desativar, Senha e Excluir).
- dados.perfis=[{id:'usuario-exemplo',org_id:'org-1',nome:'Marina Oliveira',email:'marina@example.invalid',papel:'admin',ativo:true,criado_em:'2026-10-21T12:00:00Z'}];
+ dados.xml_api_saldos=[{servico:'2captcha',saldo:1.8,unidade:'USD',uso_mes:0,mes:new Date().toISOString().slice(0,7),aviso:'',aviso_em:null,atualizado_em:new Date().toISOString()},{servico:'meudanfe',saldo:null,unidade:'BRL',uso_mes:40,mes:new Date().toISOString().slice(0,7),aviso:'acabaram os créditos do Meu Danfe; adicione créditos na Área do Cliente e o robô continua na próxima rodada',aviso_em:new Date().toISOString(),atualizado_em:new Date().toISOString()}];
+dados.perfis=[{id:'usuario-exemplo',org_id:'org-1',nome:'Marina Oliveira',email:'marina@example.invalid',papel:'admin',ativo:true,criado_em:'2026-10-21T12:00:00Z'}];
  dados.xml_mei_worker=[{ultimo_sinal:new Date().toISOString()}];
  // Monitor NFC-e: cupons fictícios no mês atual e no anterior (numeração com um vago, um reaproveitado e um cancelado)
  const lojasNfce=[{e:empresas[1],uf:'RN',status:'ok',series:['001']},{e:empresas[2],uf:'RN',status:'ok',series:['001','002']},

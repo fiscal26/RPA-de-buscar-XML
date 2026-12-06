@@ -60,6 +60,7 @@ from navegador import Chrome, ChromeIndisponivel
 
 VERSAO = "0.5-atf-contexto"
 FALHA_NO_RETORNO = "O ATF não devolveu os XML. Tente agendar novamente mais tarde."
+SALDOS_SEGUNDOS = 30 * 60  # leitura do saldo das APIs pagas (2Captcha) para o painel do administrador
 
 ERROS_ARMAZENAMENTO = (IdentidadeArmazenamentoInvalida, ArmazenamentoOcupado, OSError)
 
@@ -1056,6 +1057,12 @@ class Portal:
             "p_mensagem": (r.get("mensagem") or "")[:500], "p_espera_minutos": r.get("espera_minutos") or 0,
             "p_reconsultado": bool(r.get("reconsultado"))}).json()
 
+    def registrar_saldo(self, servico: str, saldo: float | None, unidade: str, usos: int, aviso: str | None):
+        """Painel de saldos das APIs pagas (só o administrador vê)."""
+        self._r("POST", "/rest/v1/rpc/xml_api_registrar_saldo", json={
+            "p_servico": servico, "p_saldo": saldo, "p_unidade": unidade, "p_usos": int(usos),
+            "p_aviso": None if aviso is None else aviso[:300]})
+
     def sinal(self, robo: str, info: dict):
         self._r("POST", "/rest/v1/xml_robos", json={"id": robo, "ultimo_sinal": agora(), "versao": VERSAO, "info": info},
                 headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
@@ -1100,6 +1107,7 @@ class Robo:
         self.tarefas_atuais: list[dict] = []
         self.aguardando: dict[int, dict] = {}  # trabalho -> tarefa à espera da última leitura das mensagens
         self.ultimo_sinal = 0.0
+        self.ultimo_saldo = 0.0
         self.chrome_ok = True
         self.parar = False
         # filas de API (NFS-e e Monitor Fiscal): várias empresas ao mesmo tempo, em paralelo com o ATF
@@ -1202,6 +1210,12 @@ class Robo:
                 if not falhou:
                     log.warning("Sinal de vida ao portal falhou (o robô continua trabalhando): %s", e)
                 falhou = True
+            if time.time() - getattr(self, "ultimo_saldo", 0.0) > SALDOS_SEGUNDOS:
+                self.ultimo_saldo = time.time()
+                try:
+                    registrar_saldos(self.portal, self.cfg)
+                except Exception as e:  # o painel de saldos não pode parar o sinal de vida
+                    log.warning("Saldo das APIs pagas não gravado no portal: %s", e)
             for _ in range(30):
                 if self.parar:
                     return
@@ -1423,9 +1437,11 @@ class Robo:
             if self.parar or not self.portal.confirmar_nfe_emitidas(m):
                 raise ReservaNfcePerdida
 
+        import meudanfe
+        uso = meudanfe.Uso()
         try:
             confirmar_reserva()
-            r = executar_nfe_emitidas(self.cfg, m, self.privada, confirmar_reserva=confirmar_reserva)
+            r = executar_nfe_emitidas(self.cfg, m, self.privada, confirmar_reserva=confirmar_reserva, uso_meudanfe=uso)
         except ReservaNfcePerdida:
             log.info("   Monitor NF-e emitidas de %s perdeu a reserva.", m["nome"])
             return
@@ -1433,6 +1449,10 @@ class Robo:
             log.exception("Erro inesperado no Monitor NF-e emitidas de %s", m["nome"])
             r = {"status": "erro", "mensagem": "Falha inesperada na consulta; o robô tenta de novo em 1 hora.",
                  "series": [], "notas": [], "espera_minutos": 61}
+        try:
+            registrar_uso_meudanfe(self.portal, uso)
+        except Exception as e:  # o painel de saldos não pode impedir a gravação das notas
+            log.warning("   Uso do Meu Danfe não gravado no portal: %s", e)
         try:
             novas = self.portal.concluir_nfe_emitidas(m, r)
         except Exception as e:
@@ -1783,7 +1803,30 @@ def executar_nfce(cfg: dict, m: dict, privada, sessao_falsa=None, captcha_falso=
 
 
 # ====================================================================== Monitor NF-e emitidas
-def portal_das_emitidas(opc: dict, sessao, ambiente=None, *, http=None, dormir=time.sleep):
+def registrar_saldos(portal, cfg: dict, *, doiscaptcha=None) -> None:
+    """Lê o saldo das APIs pagas que têm consulta de saldo (hoje, o 2Captcha) e grava no portal, para o painel do
+    administrador. Uma chave recusada vira aviso no painel."""
+    chave = str((cfg.get("monitor_nfce") or {}).get("doiscaptcha_chave") or "").strip()
+    if not chave:
+        return
+    if doiscaptcha is None:
+        import nfce_rn_consulta
+        doiscaptcha = nfce_rn_consulta.DoisCaptcha
+    try:
+        saldo, aviso = doiscaptcha(chave).saldo(), ""
+    except (RuntimeError, ValueError, requests.RequestException) as e:
+        saldo, aviso = None, str(e)
+    portal.registrar_saldo("2captcha", saldo, "USD", 0, aviso)
+
+
+def registrar_uso_meudanfe(portal, uso) -> None:
+    """XML baixados no Meu Danfe nesta rodada e o aviso de créditos/API Key. Download que volta a dar certo limpa o aviso."""
+    if uso.aviso is None and not uso.baixados:
+        return
+    portal.registrar_saldo("meudanfe", None, "BRL", uso.baixados, uso.aviso if uso.aviso is not None else "")
+
+
+def portal_das_emitidas(opc: dict, sessao, ambiente=None, *, http=None, dormir=time.sleep, uso=None):
     """De onde vem o XML das NF-e emitidas: a API do Meu Danfe, se há API Key (variável MEUDANFE_API_KEY ou
     `meudanfe_chave` na configuração); senão, o Portal DF-e da SVRS com o A1. None = download desligado."""
     import meudanfe
@@ -1796,12 +1839,12 @@ def portal_das_emitidas(opc: dict, sessao, ambiente=None, *, http=None, dormir=t
     if api_key:
         cliente = meudanfe.ClienteMeuDanfe(api_key, http=http, dormir=dormir,
                                            intervalo=float(opc.get("intervalo_meudanfe", 2.0)))
-        return lambda chave: meudanfe.baixar(cliente, chave)
+        return lambda chave: meudanfe.baixar(cliente, chave, uso=uso)
     return lambda chave: nfe_svrs_portal.baixar_xml(sessao, chave)
 
 
 def executar_nfe_emitidas(cfg: dict, m: dict, privada, sessao_falsa=None, portal_falso=None, *,
-                          confirmar_reserva=None) -> dict:
+                          confirmar_reserva=None, uso_meudanfe=None) -> dict:
     """Uma empresa do Monitor NF-e emitidas: abre o A1 (só na memória), procura as notas novas de cada série na
     SVRS NF-e, consulta a situação, baixa o XML (Meu Danfe ou Portal DF-e da SVRS) e devolve o que gravar no portal."""
     import nfce
@@ -1836,7 +1879,7 @@ def executar_nfe_emitidas(cfg: dict, m: dict, privada, sessao_falsa=None, portal
             cliente = nfe_emitidas.ClienteSvrsNfe(sessao, ambiente=str(opc.get("ambiente", "1")),
                                                   intervalo=float(opc.get("intervalo", 2.0)),
                                                   limite=int(opc.get("limite_consultas", 150)))
-            portal = portal_falso if portal_falso is not None else portal_das_emitidas(opc, sessao)
+            portal = portal_falso if portal_falso is not None else portal_das_emitidas(opc, sessao, uso=uso_meudanfe)
             r = nfe_emitidas.monitorar(cliente, m, cfg["pastas"]["destino"], opc, portal=portal,
                                        confirmar_reserva=confirmar_reserva)
     except (nfse.ErroADN, nfce.ErroNfce) as e:

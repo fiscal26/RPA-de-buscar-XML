@@ -18,6 +18,7 @@ import base64
 import binascii
 import re
 import time
+from dataclasses import dataclass
 
 from nfe_svrs_portal import Resultado, xml_valido
 
@@ -124,7 +125,15 @@ def _conteudo(dados: dict) -> bytes:
         raise ErroMeuDanfe("o Meu Danfe deu uma resposta inesperada (o download não é um XML)") from None
 
 
-def baixar(cliente: ClienteMeuDanfe, chave: str) -> Resultado:
+@dataclass
+class Uso:
+    """O que a rodada gastou no Meu Danfe, para o painel de saldos: XML baixados (R$ 0,03 cada, se a nota era nova
+    na conta) e o aviso que vale para todas as notas (créditos, API Key)."""
+    baixados: int = 0
+    aviso: str | None = None
+
+
+def baixar(cliente: ClienteMeuDanfe, chave: str, uso: Uso | None = None) -> Resultado:
     """O XML autorizado da chave, ou o motivo de não ter vindo. O Meu Danfe remonta o XML a partir da base do Serpro
     (protocolo antes da nota, sem a assinatura do emitente); a Dra. Marcella decidiu em 06/12/2026 aceitá-lo assim.
     Erros que valem para todas as notas (API Key, créditos) sobem como ErroMeuDanfe para a rodada parar de pedir."""
@@ -132,6 +141,8 @@ def baixar(cliente: ClienteMeuDanfe, chave: str) -> Resultado:
         conteudo = cliente.xml(chave)
     except ErroMeuDanfe as e:
         if e.interromper:
+            if uso is not None:
+                uso.aviso = str(e)
             raise
         return Resultado(problema=str(e))
     if conteudo is None:
@@ -139,6 +150,8 @@ def baixar(cliente: ClienteMeuDanfe, chave: str) -> Resultado:
     problema = xml_valido(conteudo, chave)
     if problema:
         return Resultado(problema=problema.replace("o XML baixado", "o XML do Meu Danfe"))
+    if uso is not None:
+        uso.baixados += 1
     return Resultado(xml=conteudo)
 
 
