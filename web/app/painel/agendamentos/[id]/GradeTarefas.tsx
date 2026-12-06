@@ -5,6 +5,7 @@ import Tabela from "@/components/ui/Tabela";
 import Paginacao from "@/components/ui/Paginacao";
 import { formatarDocumento, formatarIe } from "@/lib/documentos";
 import { nomeTipo, SITUACAO } from "@/lib/xml";
+import MensagemRobo from "@/components/ui/MensagemRobo";
 
 export type LinhaGrade = { id: string; nome: string; codigo: string; ie: string; aviso: string;
   celulas: ({ chave: string; mensagem: string } | null)[] };
@@ -25,12 +26,12 @@ export default function GradeTarefas({ linhas, colunas, filtro }: { linhas: Linh
           className={filtro ? e.celulas.some((c) => c?.chave === filtro) ? "linha-filtrada" : "linha-apagada" : undefined}>
           <th scope="row" className="grade-empresa"><b>{e.nome}</b>
             <span>{e.codigo && `${e.codigo} · `}{e.ie.length === 14 ? `CNPJ\u00a0${formatarDocumento(e.ie)}` : `IE\u00a0${formatarIe(e.ie)}`}</span>
-            {e.aviso && <span className="grade-aviso">{e.aviso}</span>}
+            {e.aviso && <span className="grade-aviso"><MensagemRobo texto={e.aviso} /></span>}
           </th>
           {e.celulas.map((c, i) => <td key={colunas[i]} data-vazio={!c || undefined}>
             {c ? c.mensagem ? <details className="tarefa-detalhe"><summary aria-label={`${nomeTipo(colunas[i])}: ${SITUACAO[c.chave]?.nome ?? c.chave}. Ver detalhe de ${e.nome}`}>
               <span className={`celula-tarefa status ${SITUACAO[c.chave]?.classe ?? "st-neutro"}${filtro === c.chave ? " destaque" : ""}`}>{SITUACAO[c.chave]?.nome ?? c.chave}</span>
-              <span className="tarefa-ver">Ver detalhe</span></summary><p>{c.mensagem}</p></details>
+              <span className="tarefa-ver">Ver detalhe</span></summary><div className="tarefa-texto"><MensagemRobo texto={c.mensagem} /></div></details>
               : <span className={`celula-tarefa status ${SITUACAO[c.chave]?.classe ?? "st-neutro"}`}>{SITUACAO[c.chave]?.nome ?? c.chave}</span>
               : <span className="suave">—</span>}
           </td>)}

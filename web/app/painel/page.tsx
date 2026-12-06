@@ -213,7 +213,7 @@ export default async function Inicio() {
                         <Link href={`/painel/agendamentos/${e.id}`} aria-label={`Ver execução de ${mes} · ${origem} · ${agendadoEm}`}>{mes} <Icone nome="seta" tamanho={14} /></Link>
                       </th>
                       <td className={css.colOrigem}>{origem}</td>
-                      <td className={css.colAgendado}><time dateTime={e.criado_em}>{agendadoEm}</time></td>
+                      <td><time dateTime={e.criado_em}>{agendadoEm}</time></td>
                       <td className={css.num}>{numero(e.empresas)}</td>
                       <td className={css.num}>{numero(e.realizadas)}</td>
                       <td className={`${css.num} ${e.abertas ? css.emCurso : "suave"}`}>{numero(e.abertas)}</td>
@@ -266,6 +266,11 @@ export default async function Inicio() {
                   )}
                 </ul>
               )}
+              {/* rodapé no fim do quadro: com a coluna do MEI mais alta, o quadro estica e o rodapé desce junto */}
+              <p className={css.blocoRodape}>
+                {certs.atencao.length === 0 && <span>Nenhum certificado vence nos próximos 30 dias.</span>}
+                <Link href="/painel/certificados">Enviar ou renovar um certificado</Link>
+              </p>
             </div>
           )}
         </section>

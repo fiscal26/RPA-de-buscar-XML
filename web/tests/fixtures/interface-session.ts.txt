@@ -8,7 +8,9 @@ const empresas=Array.from({length:62},(_,i)=>({id:`empresa-${i+1}`,org_id:'org-1
 const ags=[{id:'execucao-outubro',org_id:'org-1',nome_arquivo:'empresas_outubro.xlsx',competencia:'2026-10',criado_em:'2026-11-15T11:30:00Z',executar_em:'2026-11-15T12:00:00Z',origem:'sefaz',total:empresas.length,organizacoes:{nome:orgs[0].nome}},{id:'execucao-nfse',org_id:'org-1',nome_arquivo:'servicos_outubro.xlsx',competencia:'2026-10',criado_em:'2026-11-14T11:30:00Z',executar_em:'2026-11-14T12:00:00Z',origem:'nfse',total:6,organizacoes:{nome:orgs[0].nome}}];
 const tarefas=empresas.map((e,i)=>({...e,empresa_id:e.id,agendamento_id:ags[0].id,status:i===1?'erro':i===2?'processando':i>40?'pendente':'concluido',qtd_xml:i<40?12:0,concluido_em:i<40?'2026-11-15T12:10:00Z':null,mensagem:'',detalhes:Object.fromEntries(e.tipos.map((tipo,j)=>[tipo,{situacao:i===1&&j===1?'erro':i===2&&j<2?'aguardando':i>40?'fila':i===2?'andamento':'concluido',mensagem:i===1&&j===1?'O ATF não entregou o XML em Minhas Mensagens. Reprocesse este serviço após a liberação.':i===2?'Consulta enviada. Aguardando o ATF disponibilizar os arquivos.':i>40?'':'Arquivos salvos na pasta da empresa.'}]))}));
 const certs=empresas.slice(0,12).map((e,i)=>({id:`cert-${i}`,org_id:e.org_id,cnpj:e.cnpj,nome:e.nome,procurador:i===0,atualizado_em:'2026-11-13T12:00:00Z',validade:i===3?'2026-10-01T00:00:00Z':'2027-10-01T00:00:00Z'}));
-const monitores=empresas.slice(0,32).map((e,i)=>({...e,ciencia:true,ativo:true,status:i===1?'erro':'ok',mensagem:i===1?'O Ambiente Nacional está temporariamente indisponível. Uma nova consulta será realizada no horário programado.':'Consulta concluída. XML e DANFE organizados na pasta da empresa.',proxima_consulta:'2026-11-16T14:00:00Z',ultima_consulta:'2026-11-15T14:00:00Z',ultima_nota_em:'2026-11-15T13:45:00Z'}));
+// mensagem crua do robô (erro de conexão com o Ambiente Nacional): a tela mostra a versão simples
+const ERRO_TECNICO="0 nota(s) com XML, 4 aguardando o XML completo, ciência da operação não registrada: sem contato com o Ambiente Nacional da NF-e: HTTPSConnectionPool(host='www.nfe.fazenda.gov.br', port=443): Max retries exceeded with url: /NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx (Caused by SSLError(SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1001)')))";
+const monitores=empresas.slice(0,32).map((e,i)=>({...e,ciencia:true,ativo:true,status:i===1?'erro':'ok',mensagem:i===1?'O Ambiente Nacional está temporariamente indisponível. Uma nova consulta será realizada no horário programado.':i===2?ERRO_TECNICO:'Consulta concluída. XML e DANFE organizados na pasta da empresa.',proxima_consulta:'2026-11-16T14:00:00Z',ultima_consulta:'2026-11-15T14:00:00Z',ultima_nota_em:'2026-11-15T13:45:00Z'}));
 const notasMonitor=empresas.slice(0,32).flatMap((e, j) => Array.from({length:3}, (_, i) => ({
   org_id:e.org_id, cnpj:e.cnpj, chave:String(j*3+i+1).padStart(44,'0'), numero:String(j*3+i+1), serie:'1',
   emitente_cnpj:empresas[0].cnpj, emitente_nome:'Fornecedor de teste', emitente_uf:'PB',
@@ -33,7 +35,8 @@ export async function contexto() {
  const perfil: Perfil = {id:"usuario-exemplo",org_id:"org-1",nome:"Marina Oliveira",email:"marina@example.invalid",papel:admin ? "admin" : "usuario",ativo:true};
  const sinal = h.get("x-interface-sinal");
  const robos = sinal === "ausente" ? [] : [{id:"Robô XML",ultimo_sinal:new Date(Date.now() - 600_000).toISOString()}];
- const db = sinal ? {...interfaceDb,from:(tabela: string) => consulta(tabela,tabela === "xml_robos" ? robos : undefined)} : interfaceDb;
+ const equipe = h.get("x-interface-equipe") === "completa" ? [...dados.perfis,{id:'colaborador-exemplo',org_id:'org-1',nome:'Rafael Souza',email:'rafael@example.invalid',papel:'usuario',ativo:true,criado_em:'2026-10-29T12:00:00Z'}] : null;
+ const db = sinal || equipe ? {...interfaceDb,from:(tabela: string) => consulta(tabela,tabela === "xml_robos" && sinal ? robos : tabela === "perfis" && equipe ? equipe : undefined)} : interfaceDb;
  return {supabase:db as unknown as SupabaseClient,user:{id:perfil.id},perfil,org:orgs[0],admin};
 }
 export type Perfil={id:string;org_id:string|null;nome:string;email:string;papel:'admin'|'gestor'|'usuario';ativo:boolean};
@@ -60,6 +63,13 @@ else {
    for (const origem of caso.origens) dados[origem === 'nfse' ? 'xml_nfse_empresas' : 'xml_empresas'].push(empresa);
    dados.xml_mei_cadastros.push({ ...empresa, ativo: true, inicio_atividade: '2024-01-01', inicio_mei: '2024-01-01', fim_mei: null });
  }
+ // MEI com faturamento alto em alguns meses (gráfico "Mês a mês"): barras acima das linhas de referência
+ {const anoMei=new Date().getUTCFullYear();const fat=[3000,5300,7600,4600,4500,3400,7900,28300,4800,39200,5600];const comp=[5000,2300,0,0,0,0,0,0,0,0,0];
+  dados.xml_mei_meses=fat.map((v,i)=>({org_id:'org-1',ie:'161234567',nome:'MEI Gráfico Exemplo',competencia:`${anoMei}-${String(i+1).padStart(2,'0')}-01`,
+   saidas:v,entradas:comp[i],qtd_saidas:3,qtd_entradas:comp[i]?2:0,cartao:0,qtd_cartao:0,sem_movimento:false,simei:true,inicio_atividade:'2023-01-01',itens:[],consultado_em:`${anoMei}-${String(i+2).padStart(2,'0')}-05T12:00:00Z`}));}
+ // Equipe: só a pessoa logada (o passo "Cadastrar a equipe" segue pendente na Visão geral). Com o cabeçalho
+ // x-interface-equipe: completa entra também um colaborador (linha com Desativar, Senha e Excluir).
+ dados.perfis=[{id:'usuario-exemplo',org_id:'org-1',nome:'Marina Oliveira',email:'marina@example.invalid',papel:'admin',ativo:true,criado_em:'2026-10-21T12:00:00Z'}];
  dados.xml_mei_worker=[{ultimo_sinal:new Date().toISOString()}];
  // Monitor NFC-e: cupons fictícios no mês atual e no anterior (numeração com um vago, um reaproveitado e um cancelado)
  const lojasNfce=[{e:empresas[1],uf:'RN',status:'ok',series:['001']},{e:empresas[2],uf:'RN',status:'ok',series:['001','002']},

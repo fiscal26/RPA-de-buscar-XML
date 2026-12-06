@@ -87,14 +87,14 @@ export default async function Equipe() {
                     const podeMexer = x.id !== perfil.id && (admin || x.papel === "usuario");
                     return (
                       <tr key={x.id}>
-                        <td>{x.nome || "—"}{x.id === perfil.id && <span className="suave"> (você)</span>}</td>
+                        <td className="cel-titulo">{x.nome || "—"}{x.id === perfil.id && <span className="suave"> (você)</span>}</td>
                         <td>{x.email}</td>
                         <td>{PAPEL[x.papel] ?? x.papel}</td>
                         <td><span className={`status ${x.ativo ? "st-ok" : "st-neutro"}`}>{x.ativo ? "Ativo" : "Desativado"}</span></td>
                         <td>{dataHoraBR(x.criado_em).slice(0, 10)}</td>
-                        <td className="acoes-linha">
+                        <td className="cel-acoes">
                           {podeMexer && (
-                            <>
+                            <div className="acoes-linha">
                               <form action={alternarAcesso}>
                                 <input type="hidden" name="id" value={x.id} />
                                 <button type="submit" className={x.ativo ? "perigo pequeno" : "secundario pequeno"}>
@@ -106,7 +106,7 @@ export default async function Equipe() {
                                 <FormSenha id={x.id} />
                               </details>
                               <ExcluirPessoa id={x.id} nome={x.nome || x.email} />
-                            </>
+                            </div>
                           )}
                         </td>
                       </tr>

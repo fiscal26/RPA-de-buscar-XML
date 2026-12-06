@@ -361,3 +361,70 @@ Pedido da Dra. Marcella: o texto do bloco "MEI perto do limite" encostava na bor
 - **Validação:**
   - portal: `typecheck` ok; `node --test` 126/126; build ok; `test:interface` 17/17;
   - robô: 246 passed, 20 skipped e os 2 erros já conhecidos de `test_gravador`.
+
+## Quebras de tela e experiência no celular (06/12/2026)
+
+Rodada pedida pela Dra. Marcella a partir de prints do preview do PR #64 (tema escuro e claro). Branch
+`claude/project-thread-1exu2p`, base `homologacao` (`b49850b`).
+
+### Problemas apontados e causa
+
+| Tela | O que aparecia | Causa | Correção |
+|---|---|---|---|
+| Visão geral | Espaço vazio embaixo de "Certificados digitais", ao lado de "MEI perto do limite" | as duas colunas tinham alturas independentes | colunas em `flex`: o quadro de cada uma estica até a altura da mais alta; certificados ganham um rodapé ("Enviar ou renovar um certificado") no pé do quadro |
+| Equipe | Linha da pessoa logada terminava antes da borda e a divisória não ia até o fim | a célula de ações tinha `display: flex` (`.acoes-linha` no `<td>`), deixava de ser célula de tabela; sem botões, a linha ficava curta | `.acoes-linha` passou para um `<div>` dentro do `<td class="cel-acoes">` |
+| Meu perfil | "Seus dados" curto com vazio embaixo; "Alertas por e-mail" só depois do fim de "Senha" | grade de 2 colunas com 3 quadros e `align-items: start` | `.colunas-quadros`: Seus dados + Alertas numa coluna, Senha na outra; o último quadro de cada coluna estica e as duas terminam juntas. Equipe (administrador) usa `.duas-colunas` com `align-items: stretch` |
+| MEI, "Mês a mês" | Gráfico com a altura da tela; rótulos das linhas de referência sobre as barras de Out/Nov, o primeiro cortado | SVG com `viewBox` fixo (720 × 300) e `width: 100%`: em 1900 px tudo era ampliado 2,6 vezes, inclusive o texto | o gráfico mede o espaço (`ResizeObserver`) e é desenhado em pixels reais; altura entre 240 e 340 px; os rótulos saíram do desenho e viraram legenda embaixo (`.grafico-referencias`) |
+| Celular, Empresas | Colunas estreitíssimas, "Origem e serviços" quebrando letra por letra | no cartão, as células herdavam `width: 13%/32%/17%` das colunas da tabela (seletor mais forte que o do cartão) | `.empresas-tabela tbody td[class] { width: auto }` e cartão em ficha |
+| Celular, execução | "Ver detalhe +" cortado na borda direita | cartão em duas colunas com o estado e o link lado a lado | cartão em ficha: rótulo à esquerda, estado e "Ver detalhe" à direita, numa linha |
+| Celular, menu | Menu superior em grade, ocupando meia tela antes do conteúdo | grupos do menu lateral reorganizados em grade | gaveta |
+
+### Experiência no celular (até 860 px)
+
+- **Menu em gaveta:** botão de 44 px à esquerda do logotipo (`BotaoMenu` em `components/MenuLateral.tsx`)
+  abre o mesmo menu do computador por cima da página, com fundo escurecido. Fecha com Esc (o foco volta
+  ao botão), ao tocar fora e ao trocar de página; ao abrir, o foco vai para a página atual. Fechada, a
+  gaveta fica com `visibility: hidden` (fora do Tab e dos leitores de tela). A página não rola por baixo.
+- **Barra superior:** até 480 px o nome da pessoa sai da barra (o avatar abre o mesmo menu), e o
+  logotipo não encosta mais no sino.
+- **Tabelas viram fichas:** em `.tabela-adaptavel`, cada linha é um cartão; o título (`th` da linha ou
+  `td.cel-titulo`) abre o cartão sem rótulo; os demais campos ficam um por linha, rótulo à esquerda e valor
+  à direita; ações (`td.cel-acoes` ou com `.acoes-icone`) vão para o pé, à direita. Antes eram duas
+  colunas de rótulos empilhados. Títulos marcados: competência (Agendamentos), titular (Certificados),
+  nome (Equipe), razão social (Monitor NF-e e NFC-e), número (NFC-e), emitente (notas), mês (MEI).
+  Abaixo de 300 px o rótulo volta para cima do valor.
+- **Visão geral:** cada execução abre com a competência e a origem na mesma linha.
+- **MEI:** a régua do limite esconde as marcas de apoio (25% e 50%) e a palavra "limite" em telas
+  estreitas, para as marcas não encostarem; botões do cabeçalho alinham à esquerda quando descem.
+
+### Testes
+
+- `cd web && npm run typecheck`: ok. `npm run build`: ok. `node --test tests/*.test.cjs`: 136/136.
+- `npm run test:interface` (Chromium em `/opt/pw-browsers/chromium`): **23/23** (eram 18). Novos:
+  1. gaveta do celular (abre, foco, Esc, fecha ao trocar de página e ao tocar fora, axe);
+  2. sem rolagem lateral em 14 telas × 360/390/430 px × tema claro e escuro;
+  3. cartões: células de Empresas com mais de 80% da largura, "Ver detalhe" dentro da borda, rótulo e
+     valor na mesma linha, competência abrindo o cartão;
+  4. em 1024/1280/1920 px: certificados e MEI terminam juntos, colunas do perfil terminam juntas, todas
+     as linhas da tabela da equipe vão até a borda;
+  5. gráfico do MEI em 1024 a 2560 px: altura ≤ 340 px, desenho sem ampliação, texto do eixo < 18 px,
+     nenhum rótulo sobre as barras, legenda com os valores.
+- Fixture de interface: um MEI com faturamento alto (`161234567`) e a tabela `perfis`; o colaborador só
+  entra com o cabeçalho `x-interface-equipe: completa`, para não mudar os "Primeiros passos".
+- Detector do Impeccable (`detect --changed`): sem achados.
+- Não testado: aparelho físico (iOS/Android), apenas emulação do Chromium; robô (não foi alterado).
+
+### Ajustes depois da primeira revisão (06/12/2026)
+
+- **Dica do gráfico do MEI:** o nome do mês fica numa linha e a observação ("ainda não consultado") na de
+  baixo; antes saía "Dezembroainda não consultado". Teste de interface confere as duas linhas.
+- **Erro técnico do robô na tela:** o Monitor Fiscal mostrava o erro bruto do Python (HTTPSConnectionPool,
+  SSLError, CERTIFICATE_VERIFY_FAILED). `lib/mensagens.ts` (`mensagemParaTela`) troca por uma frase
+  mensagem de erro curta, por decisão da Dra. Marcella: "Não foi possível contato com o Ambiente Nacional
+  da NF-e." (ou com a SEFAZ / o Portal Nacional, conforme o serviço do erro), em vermelho, e `components/ui/MensagemRobo.tsx` guarda o texto
+  original num "Detalhes técnicos (para o suporte)" recolhido. Aplicado no histórico da empresa do Monitor
+  NF-e, no "Ver detalhe" da lista do Monitor, no aviso do Monitor NFC-e e nas mensagens das tarefas de
+  Agendamentos. Mensagens comuns não mudam. Testes: `tests/mensagens.test.cjs` (3) e um teste de interface.
+- **Achado no robô (não alterado aqui):** o erro original mostra que o servidor do robô não confia no
+  certificado de `www.nfe.fazenda.gov.br` (serviço `NFeRecepcaoEvento4`, ciência da operação): falta a
+  cadeia ICP-Brasil no ambiente Python da VPS. Enquanto isso, as notas ficam "Só resumo".

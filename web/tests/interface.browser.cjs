@@ -93,6 +93,8 @@ async function acessivel(page, seletor = 'main') {
     assert.ok(celulas.agendadoLargura > celulas.linhaLargura * 0.7, JSON.stringify(celulas));
     await tabela.getByRole('link', { name: /Ver execução de 10\/2026 · SEFAZ/ }).waitFor();
     await tabela.getByRole('link', { name: /Ver execução de 10\/2026 · NFS-e/ }).waitFor();
+    // no celular o menu fica numa gaveta fechada (teste próprio adiante); a ordem dos grupos se confere no computador
+    await page.setViewportSize({ width: 1440, height: 1000 });
     const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
     assert.ok(await menu.evaluate(el => el.scrollWidth <= el.clientWidth));
     for (const [grupo, links] of [
@@ -431,6 +433,152 @@ async function acessivel(page, seletor = 'main') {
     assert.equal(await menu.getByRole('button', { name: /menu/ }).isVisible(), false, 'no celular o menu não recolhe');
     await page.setViewportSize({ width: 1440, height: 1000 });
   });
+  await teste('Celular: menu em gaveta abre pelo botão, fecha com Esc e ao trocar de página', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${url}/painel`);
+    const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
+    const botao = page.getByRole('button', { name: 'Abrir menu', exact: true });
+    assert.equal(await menu.isVisible(), false, 'a gaveta começa fechada');
+    assert.equal(await botao.getAttribute('aria-expanded'), 'false');
+    // o logotipo não encosta no sino nem no avatar
+    const caixas = await page.evaluate(() => ['.barra .marca', '.sino-botao', '.perfil-botao'].map((s) => document.querySelector(s).getBoundingClientRect().toJSON()));
+    assert.ok(caixas[0].right + 8 <= caixas[1].left, JSON.stringify(caixas));
+    await botao.click();
+    await page.getByRole('button', { name: 'Fechar menu', exact: true }).waitFor();
+    assert.ok(await menu.isVisible());
+    assert.ok(await menu.evaluate((el) => el.contains(document.activeElement)), 'o foco entra na gaveta');
+    assert.equal(await menu.getByRole('link', { name: 'Início', exact: true }).getAttribute('aria-current'), 'page');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    assert.equal(await menu.isVisible(), false);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'botao-menu-painel', 'o foco volta ao botão');
+    await botao.click();
+    await menu.getByRole('link', { name: 'Empresas', exact: true }).click();
+    await page.waitForURL('**/painel/empresas');
+    await page.waitForTimeout(300);
+    assert.equal(await menu.isVisible(), false, 'fecha ao abrir outra página');
+    await botao.click();
+    await acessivel(page, '.lateral');
+    await page.locator('.lateral-fundo').click({ position: { x: 370, y: 400 } });
+    await page.waitForTimeout(300);
+    assert.equal(await menu.isVisible(), false, 'fecha ao tocar fora');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Celular: telas sem rolagem lateral em 360, 390 e 430 px, nos temas claro e escuro', async () => {
+    const rotas = ['/painel', '/painel/agendar', '/painel/agendamentos', '/painel/agendamentos/execucao-outubro', '/painel/empresas',
+      '/painel/empresas/nova', '/painel/certificados', '/painel/monitor', '/painel/monitor/nfce', '/painel/mei', '/painel/mei/161234567',
+      '/painel/mei/gerenciar', '/painel/equipe', '/painel/perfil'];
+    for (const tema of ['escuro', 'claro']) {
+      const sessao = await navegador.newContext({ viewport: { width: 360, height: 800 }, locale: 'pt-BR', reducedMotion: 'reduce' });
+      await sessao.addInitScript((t) => localStorage.setItem('tema', t), tema);
+      const p = await sessao.newPage();
+      for (const width of [360, 390, 430]) {
+        await p.setViewportSize({ width, height: 800 });
+        for (const rota of rotas) {
+          await p.goto(`${url}${rota}`);
+          await p.locator('main h1').first().waitFor();
+          const [rolagem, largura] = await p.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
+          assert.ok(rolagem <= largura, `${rota} em ${width}px (${tema}): ${rolagem}px`);
+        }
+      }
+      await sessao.close();
+    }
+  });
+  await teste('Celular: cartões das tabelas usam a largura toda e nada sai pela borda', async () => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto(`${url}/painel/empresas`);
+    // antes, as células herdavam a largura percentual das colunas (13%) e "Origem e serviços" quebrava letra por letra
+    const empresa = await page.locator('.empresas-tabela tbody tr').first().evaluate((tr) => {
+      const linha = tr.getBoundingClientRect().width;
+      return [...tr.querySelectorAll('td.col-origem, td.col-acesso, td.col-mei')].map((td) => td.getBoundingClientRect().width / linha);
+    });
+    assert.ok(empresa.every((f) => f > 0.8), JSON.stringify(empresa));
+    await page.goto(`${url}/painel/agendamentos/execucao-outubro`);
+    const grade = page.getByRole('region', { name: 'Tarefas por empresa e serviço' });
+    const sobra = await grade.evaluate((el) => {
+      const borda = el.getBoundingClientRect().right;
+      return Math.max(...[...el.querySelectorAll('.tarefa-detalhe summary, .celula-tarefa')].map((x) => x.getBoundingClientRect().right - borda));
+    });
+    assert.ok(sobra <= 0, `"Ver detalhe" passa ${sobra}px da borda`);
+    // rótulo e valor na mesma linha (ficha), não em duas colunas de rótulos
+    const ficha = await grade.locator('tbody td[data-label]:not([data-vazio])').first().evaluate((td) => {
+      const r = td.getBoundingClientRect(), s = td.querySelector('summary, .celula-tarefa').getBoundingClientRect();
+      return { largura: r.width / td.closest('tr').getBoundingClientRect().width, mesmaLinha: s.top - r.top < 20 };
+    });
+    assert.ok(ficha.largura > 0.9 && ficha.mesmaLinha, JSON.stringify(ficha));
+    await page.goto(`${url}/painel/agendamentos`);
+    const titulo = page.getByRole('region', { name: 'Lista de agendamentos' }).locator('tbody tr').first().locator('td.cel-titulo');
+    assert.equal(await titulo.evaluate((td) => getComputedStyle(td, '::before').content), 'none');
+    assert.equal(await titulo.evaluate((td) => td.getBoundingClientRect().top - td.closest('tr').getBoundingClientRect().top < 20), true, 'a competência abre o cartão');
+    await acessivel(page);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Computador: quadros lado a lado terminam juntos e a tabela da equipe vai até a borda', async () => {
+    for (const width of [1024, 1280, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`${url}/painel`);
+      const [cert, mei] = await page.evaluate(() => ['titulo-certificados', 'titulo-mei'].map((id) =>
+        Math.round(document.getElementById(id).closest('section').lastElementChild.getBoundingClientRect().bottom)));
+      assert.ok(Math.abs(cert - mei) <= 1, `Visão geral em ${width}px: certificados ${cert}, MEI ${mei}`);
+      await page.goto(`${url}/painel/perfil`);
+      const colunas = await page.locator('.colunas-quadros > div').evaluateAll((cols) => cols.map((c) => Math.round(c.lastElementChild.getBoundingClientRect().bottom)));
+      assert.ok(Math.abs(colunas[0] - colunas[1]) <= 1, `Meu perfil em ${width}px: ${colunas}`);
+      const equipe = await navegador.newContext({ viewport: { width, height: 900 }, extraHTTPHeaders: { 'x-interface-equipe': 'completa' } });
+      const pe = await equipe.newPage();
+      await pe.goto(`${url}/painel/equipe`);
+      const linhas = await pe.getByRole('region', { name: 'Integrantes da equipe' }).first().evaluate((el) =>
+        [...el.querySelectorAll('tbody tr')].map((tr) => [Math.round(tr.lastElementChild.getBoundingClientRect().right), Math.round(tr.getBoundingClientRect().right)]));
+      assert.ok(linhas.length >= 2 && linhas.every(([celula, linha]) => celula === linha && linha === linhas[0][1]), `Equipe em ${width}px: ${JSON.stringify(linhas)}`);
+      await equipe.close();
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Gráfico do MEI tem altura limitada, texto no tamanho real e legenda fora das barras', async () => {
+    for (const [width, height] of [[1024, 768], [1280, 800], [1920, 1080], [2560, 1440]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(`${url}/painel/mei/161234567`);
+      const svg = page.getByRole('img', { name: 'Faturamento e compras por mês' });
+      await svg.waitFor();
+      const g = await svg.evaluate((el) => ({ altura: el.getBoundingClientRect().height, largura: el.getBoundingClientRect().width,
+        vb: el.viewBox.baseVal.width, fonte: el.querySelector('.eixo').getBoundingClientRect().height, textos: el.querySelectorAll('.referencia text').length }));
+      assert.ok(g.altura <= 340 && g.altura < height * 0.5, `${width}px: gráfico com ${g.altura}px de altura`);
+      assert.ok(Math.abs(g.largura - g.vb) <= 1, `${width}px: o desenho não é ampliado (${g.largura} x ${g.vb})`);
+      assert.ok(g.fonte < 18, `${width}px: rótulo do eixo com ${g.fonte}px`);
+      assert.equal(g.textos, 0, 'os rótulos das linhas de referência saíram de cima das barras');
+    }
+    const legenda = page.getByRole('list', { name: 'Linhas de referência' });
+    assert.deepEqual((await legenda.getByRole('listitem').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Média do limite de faturamento: R$ 6.750/mês', 'Média do limite de compras: R$ 5.400/mês']);
+    // dica de um mês sem consulta (dezembro): o nome do mês numa linha, a observação na linha de baixo
+    const area = page.locator('.grafico-area');
+    const caixa = await area.boundingBox();
+    await page.mouse.move(caixa.x + caixa.width - 30, caixa.y + caixa.height / 2);
+    const dica = page.locator('.dica');
+    await dica.waitFor();
+    const [mes, obs] = await dica.evaluate((el) => [el.querySelector(':scope > b'), el.querySelector(':scope > .suave')].map((x) => x.getBoundingClientRect().toJSON()));
+    assert.match(await dica.innerText(), /^Dezembro\nainda não consultado$/);
+    assert.ok(obs.top >= mes.bottom - 1, JSON.stringify({ mes, obs }));
+    await page.getByRole('tab', { name: 'Acumulado no ano' }).click();
+    assert.equal(await legenda.getByRole('listitem').count(), 3);
+    await acessivel(page);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Erro técnico do robô aparece em português simples, com o original recolhido para o suporte', async () => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${url}/painel/monitor/empresa-3`);
+    const main = page.locator('main');
+    await main.getByText('Não foi possível contato com o Ambiente Nacional da NF-e.', { exact: true }).waitFor();
+    const visivel = await main.evaluate((el) => el.innerText);
+    assert.doesNotMatch(visivel, /HTTPSConnectionPool|SSLError|CERTIFICATE_VERIFY_FAILED|asmx/, 'nada técnico à vista');
+    const detalhe = main.locator('details.detalhe-tecnico');
+    assert.equal(await detalhe.getAttribute('open'), null);
+    await detalhe.locator('summary').click();
+    assert.match(await detalhe.locator('code').innerText(), /CERTIFICATE_VERIFY_FAILED/);
+    await acessivel(page);
+    await page.goto(`${url}/painel/monitor`);
+    await page.getByRole('searchbox').first().fill('Padaria Central').catch(() => {});
+    assert.doesNotMatch(await page.locator('main').evaluate((el) => el.innerText), /HTTPSConnectionPool/);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
   await teste('Falha de notificações mostra erro e permite tentar novamente', async () => {
     await page.route('**/api/notificacoes', (route) => route.fulfill({ status: 503, body: '{}' }));
     await page.locator('.sino-botao').click();
@@ -465,6 +613,7 @@ async function acessivel(page, seletor = 'main') {
     for (const width of [1440, 390, 320]) {
       await page.setViewportSize({ width, height: 900 });
       const larguraInicial = await page.evaluate(() => document.documentElement.scrollWidth);
+      if (width < 861) await page.getByRole('button', { name: 'Abrir menu', exact: true }).click(); // no celular, o menu é uma gaveta
       await botao.press('Enter');
       assert.equal(await botao.getAttribute('aria-expanded'), 'true');
       await nfce.waitFor();
@@ -475,7 +624,9 @@ async function acessivel(page, seletor = 'main') {
       await botao.press('Enter');
       assert.equal(await botao.getAttribute('aria-expanded'), 'false');
       assert.equal(await nfce.count(), 0);
+      if (width < 861) await page.keyboard.press('Escape');
     }
+    await page.setViewportSize({ width: 1440, height: 900 });
     await botao.press('Enter');
     await nfce.press('Enter');
     await page.getByRole('heading', { name: /NFC-e \(65\).*Cupons de venda/ }).waitFor();

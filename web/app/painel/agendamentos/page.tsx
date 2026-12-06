@@ -78,7 +78,7 @@ export default async function Agendamentos() {
                     <tr key={a.id}>
                       <td><DataHora iso={a.criado_em} /></td>
                       {admin && <td>{a.organizacoes?.nome}</td>}
-                      <td>{competenciaBR(a.competencia)}</td>
+                      <td className="cel-titulo">{competenciaBR(a.competencia)}</td>
                       <td title={a.origem === "nfse" ? "Portal Nacional da NFS-e" : "SEFAZ do estado"}>{a.origem === "nfse" ? "NFS-e" : "SEFAZ"}</td>
                       <td className="suave">{a.nome_arquivo}</td>
                       <td><DataHora iso={a.executar_em} /></td>
@@ -88,7 +88,7 @@ export default async function Agendamentos() {
                         {c.problemas > 0 && <span className="status st-erro" style={{ marginLeft: 6 }}>{c.problemas} com problema</span>}
                       </td>
                       <td>{c.xml}</td>
-                      <td>
+                      <td className="cel-acoes">
                         <Link className="botao-icone discreto" href={`/painel/agendamentos/${a.id}`} data-dica="Detalhes"
                           aria-label={`Detalhes do agendamento de ${competenciaBR(a.competencia)}`}>
                           <Icone nome="info" tamanho={18} />

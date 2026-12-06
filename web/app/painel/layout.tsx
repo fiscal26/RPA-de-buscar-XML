@@ -3,7 +3,7 @@ import Link from "next/link";
 import Logo from "@/components/Logo";
 import MenuPerfil from "@/components/MenuPerfil";
 import Notificacoes from "@/components/Notificacoes";
-import MenuLateral from "@/components/MenuLateral";
+import MenuLateral, { BotaoMenu } from "@/components/MenuLateral";
 import Inatividade from "@/components/Inatividade";
 import { contexto } from "@/lib/sessao";
 
@@ -44,7 +44,10 @@ export default async function LayoutPainel({ children }: { children: React.React
     <div className="painel-moldura">
       <a className="pular-conteudo" href="#conteudo-painel">Pular para o conteúdo</a>
       <header className="barra">
-        <Link href="/painel" className="marca marca-clara" aria-label="LotiVisse, início do painel"><Logo /></Link>
+        <div className="barra-esquerda">
+          <BotaoMenu />
+          <Link href="/painel" className="marca marca-clara" aria-label="LotiVisse, início do painel"><Logo /></Link>
+        </div>
         <div className="barra-direita">
           <Notificacoes />
           <MenuPerfil nome={nome} detalhe={admin ? "Administrador" : org?.nome} />

@@ -31,8 +31,9 @@ export default function BarraLimite({ titulo, medida, serie, detalhe }: {
       </div>
       <div className="barra-limite-escala" aria-hidden="true">
         {marcas.map((m) => (
-          <span key={m} style={{ left: x(medida.limite * m) }} className={m === 1 ? "limite" : ""}>
-            {m === 0 ? "0" : m === 1 ? `limite ${mil(medida.limite)}` : m === 1.2 ? "+20%" : `${Math.round(m * 100)}%`}
+          // 25% e 50% são marcas de apoio: somem em telas estreitas, onde encostariam umas nas outras
+          <span key={m} style={{ left: x(medida.limite * m) }} className={m === 1 ? "limite" : m === 0.25 || m === 0.5 ? "apoio" : ""}>
+            {m === 0 ? "0" : m === 1 ? <><span className="escala-palavra">limite </span>{mil(medida.limite)}</> : m === 1.2 ? "+20%" : `${Math.round(m * 100)}%`}
           </span>
         ))}
       </div>
