@@ -23,9 +23,12 @@ import getpass
 import importlib.metadata
 import os
 import re
+import socket
+import ssl
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 AQUI = Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI.parent / "robo"))
@@ -55,6 +58,41 @@ def _abrir_navegador(p):
             falhas.append(f"{canal or 'chromium do playwright'}: {str(e).splitlines()[0]}")
     sys.exit("Não consegui abrir nenhum navegador.\n  " + "\n  ".join(falhas)
              + "\nInstale o Google Chrome ou rode: .venv\\Scripts\\python.exe -m playwright install chromium")
+
+
+def _cadeia_do_site(pasta: Path) -> Path | None:
+    """ACs que o navegador do teste precisa para confiar no site da Receita: a lista da ICP-Brasil (ITI) e as
+    intermediárias que o site não manda, buscadas pelo AIA. Só entrega ao navegador depois de conferir, com a
+    verificação ligada, que a cadeia fecha numa raiz já confiável."""
+    import requests
+
+    endereco = urlparse(an.CONSULTA_NFE)
+    host, porta = endereco.hostname or "", endereco.port or 443
+    icp = nfe.cadeia_icp_brasil(pasta)
+    if icp is None:
+        print("Aviso: não consegui baixar a lista ICP-Brasil do ITI.")
+    try:
+        pem = ssl.get_server_certificate((host, porta), timeout=30)  # só lê o certificado público do site
+    except OSError as e:
+        print(f"Aviso: não consegui ler o certificado de {host}: {e}")
+        return icp
+    folha = an.ler_certificados(pem.encode())[0]
+    print(f"Site {host}: certificado emitido por {folha.issuer.rfc4514_string()}")
+    extras, avisos = an.subir_cadeia(folha, lambda url: requests.get(url, timeout=30).content)
+    for aviso in avisos:
+        print(f"   aviso: {aviso}")
+    for c in extras:
+        print(f"   AC intermediária buscada: {c.subject.rfc4514_string()}")
+    destino = an.juntar_pem(pasta / "cadeia-navegador.pem", [icp] if icp else [], extras)
+    ctx = ssl.create_default_context()
+    ctx.load_verify_locations(cafile=str(destino))
+    try:
+        with socket.create_connection((host, porta), timeout=30) as bruto, ctx.wrap_socket(bruto, server_hostname=host):
+            print("   cadeia conferida: OK (com a verificação ligada)")
+    except (ssl.SSLError, OSError) as e:
+        print(f"   cadeia conferida: FALHOU ({getattr(e, 'verify_message', '') or e})")
+        return None
+    return destino
 
 
 def _registrar(page, saida: Path, n: int) -> an.ResumoPagina:
@@ -105,9 +143,7 @@ def main() -> int:
     saida = AQUI.parent.parent / "teste_nfe_emitidas" / "an_completa" / chave
     saida.mkdir(parents=True, exist_ok=True)
 
-    cadeia = nfe.cadeia_icp_brasil(saida.parent.parent)
-    if cadeia is None:
-        print("Aviso: não consegui baixar a cadeia ICP-Brasil do ITI; o navegador pode recusar o site da Receita.")
+    cadeia = _cadeia_do_site(saida.parent.parent)
     os.environ.update(an.ambiente_com_cadeia(dict(os.environ), cadeia))
 
     from playwright.sync_api import Error as ErroPlaywright

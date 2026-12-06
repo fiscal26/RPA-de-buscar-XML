@@ -85,3 +85,99 @@ def test_sem_cadeia_o_ambiente_fica_como_esta():
 
 def test_comeca_pela_consulta_que_funciona_a_mao():
     assert an.CONSULTA_NFE == "https://www.nfe.fazenda.gov.br/portal/consultaRecaptcha.aspx?tipoConsulta=resumo&tipoConteudo=7PhJ+gAVw2g="
+
+
+# --- cadeia do servidor: o site da Receita não manda a AC intermediária; o navegador comum a busca pelo endereço
+# "caIssuers" (AIA) do próprio certificado, o Node do Playwright não. O teste completa a cadeia do mesmo jeito.
+
+def _cert(cn, emissor=None, chave_emissor=None, aia=None, ca=True):
+    from datetime import datetime, timedelta, timezone
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import AuthorityInformationAccessOID, NameOID
+
+    chave = ec.generate_private_key(ec.SECP256R1())
+    nome = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+    agora = datetime.now(timezone.utc)
+    b = (x509.CertificateBuilder().subject_name(nome).issuer_name(emissor.subject if emissor else nome)
+         .public_key(chave.public_key()).serial_number(x509.random_serial_number())
+         .not_valid_before(agora - timedelta(days=1)).not_valid_after(agora + timedelta(days=30))
+         .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True))
+    if aia:
+        b = b.add_extension(x509.AuthorityInformationAccess(
+            [x509.AccessDescription(AuthorityInformationAccessOID.CA_ISSUERS, x509.UniformResourceIdentifier(aia))]),
+            critical=False)
+    return b.sign(chave_emissor or chave, hashes.SHA256()), chave
+
+
+def _cadeia():
+    raiz, k_raiz = _cert("Raiz Exemplo")
+    inter, k_inter = _cert("AC Intermediaria Exemplo", raiz, k_raiz, aia="http://ac.exemplo/raiz.crt")
+    folha, _ = _cert("www.exemplo.gov.br", inter, k_inter, aia="http://ac.exemplo/inter.p7c", ca=False)
+    return raiz, inter, folha
+
+
+def _der(c):
+    from cryptography.hazmat.primitives.serialization import Encoding
+    return c.public_bytes(Encoding.DER)
+
+
+def _pem(c):
+    from cryptography.hazmat.primitives.serialization import Encoding
+    return c.public_bytes(Encoding.PEM)
+
+
+def _p7(*certs):
+    from cryptography.hazmat.primitives.serialization import Encoding, pkcs7
+    return pkcs7.serialize_certificates(list(certs), Encoding.DER)
+
+
+def test_le_certificado_em_pem_der_e_pkcs7():
+    raiz, inter, _ = _cadeia()
+    for dados in (_pem(inter), _der(inter), _p7(inter)):
+        assert [c.subject for c in an.ler_certificados(dados)] == [inter.subject]
+    assert an.ler_certificados(b"lixo") == []
+
+
+def test_endereco_do_emissor_vem_do_aia():
+    raiz, inter, folha = _cadeia()
+    assert an.endereco_do_emissor(folha) == "http://ac.exemplo/inter.p7c"
+    assert an.endereco_do_emissor(raiz) == ""
+
+
+def test_completa_a_cadeia_pelo_aia_sem_confiar_na_raiz_baixada():
+    raiz, inter, folha = _cadeia()
+    arquivos = {"http://ac.exemplo/inter.p7c": _p7(inter), "http://ac.exemplo/raiz.crt": _der(raiz)}
+    pedidos = []
+
+    def baixar(url):
+        pedidos.append(url)
+        return arquivos[url]
+
+    certs, avisos = an.subir_cadeia(folha, baixar)
+    assert [c.subject for c in certs] == [inter.subject]
+    assert pedidos == ["http://ac.exemplo/inter.p7c", "http://ac.exemplo/raiz.crt"]
+    assert avisos == []
+
+
+def test_falha_ao_baixar_vira_aviso_e_para():
+    _, _, folha = _cadeia()
+
+    def baixar(url):
+        raise OSError("sem rede")
+
+    certs, avisos = an.subir_cadeia(folha, baixar)
+    assert certs == []
+    assert avisos == ["não consegui baixar http://ac.exemplo/inter.p7c: sem rede"]
+
+
+def test_juntar_pem_mantem_a_icp_e_acrescenta_as_acs_do_site(tmp_path):
+    raiz, inter, _ = _cadeia()
+    icp = tmp_path / "icp-brasil.pem"
+    icp.write_bytes(_pem(raiz))
+    destino = an.juntar_pem(tmp_path / "cadeia-navegador.pem", [icp, tmp_path / "nao-existe.pem"], [inter, raiz])
+    texto = destino.read_bytes()
+    assert texto.count(b"BEGIN CERTIFICATE") == 2  # a raiz repetida entra uma vez só
+    assert {c.subject for c in an.ler_certificados(texto)} == {raiz.subject, inter.subject}

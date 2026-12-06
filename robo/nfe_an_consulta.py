@@ -169,3 +169,89 @@ def resumir(url: str, html: str) -> ResumoPagina:
     r.download = next((b for b in r.botoes if _DOWNLOAD.search(b)), "")
     r.erro = _erro(doc)
     return r
+
+
+# --- cadeia do servidor -----------------------------------------------------------------------------------------
+# O site da Receita não manda a AC intermediária junto com o próprio certificado. Edge e Chrome a buscam sozinhos
+# pelo endereço "caIssuers" (AIA) gravado no certificado; o Node do Playwright não, e recusa o site ("unable to get
+# local issuer certificate"). Aqui seguimos o mesmo AIA e entregamos as ACs ao Node: a conferência continua ligada.
+
+MAX_NIVEIS = 4
+
+
+def ler_certificados(dados: bytes) -> list:
+    """Certificados de um arquivo de AC em PEM (um ou vários), DER ou PKCS#7 (.p7c/.p7b)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import pkcs7
+
+    leitores = (x509.load_pem_x509_certificates, lambda d: [x509.load_der_x509_certificate(d)],
+                pkcs7.load_der_pkcs7_certificates, pkcs7.load_pem_pkcs7_certificates)
+    for ler in leitores:
+        try:
+            certs = ler(dados)
+        except ValueError:
+            continue
+        if certs:
+            return list(certs)
+    return []
+
+
+def endereco_do_emissor(cert) -> str:
+    from cryptography import x509
+    from cryptography.x509.oid import AuthorityInformationAccessOID
+
+    try:
+        aia = cert.extensions.get_extension_for_class(x509.AuthorityInformationAccess).value
+    except x509.ExtensionNotFound:
+        return ""
+    for desc in aia:
+        if desc.access_method == AuthorityInformationAccessOID.CA_ISSUERS:
+            return desc.access_location.value
+    return ""
+
+
+def _autoassinado(cert) -> bool:
+    return cert.issuer == cert.subject
+
+
+def subir_cadeia(cert, baixar) -> tuple[list, list[str]]:
+    """Segue o AIA a partir do certificado do site e devolve as ACs intermediárias, sem a raiz. `baixar(url) -> bytes`.
+    As intermediárias não bastam sozinhas: a cadeia ainda precisa fechar numa raiz que já é confiável."""
+    achados, avisos = [], []
+    atual = cert
+    for _ in range(MAX_NIVEIS):
+        if _autoassinado(atual):
+            break
+        url = endereco_do_emissor(atual)
+        if not url:
+            break
+        try:
+            certs = ler_certificados(baixar(url))
+        except OSError as e:
+            avisos.append(f"não consegui baixar {url}: {e}")
+            break
+        emissor = next((c for c in certs if c.subject == atual.issuer), None)
+        if emissor is None:
+            avisos.append(f"{url} não trouxe a AC que emitiu {atual.subject.rfc4514_string()}")
+            break
+        if _autoassinado(emissor):
+            break  # raiz só vale se já for confiável (Windows, Node ou ITI); nunca a que veio pelo AIA
+        achados.append(emissor)
+        atual = emissor
+    return achados, avisos
+
+
+def juntar_pem(destino: Path, arquivos: list[Path], extras: list) -> Path:
+    """Um PEM só, sem repetição, com as ACs dos arquivos que existirem e as achadas pelo AIA."""
+    from cryptography.hazmat.primitives.serialization import Encoding
+
+    vistos, blocos = set(), []
+    certs = [c for a in arquivos if a and Path(a).exists() for c in ler_certificados(Path(a).read_bytes())]
+    for c in certs + list(extras):
+        pem = c.public_bytes(Encoding.PEM)
+        if pem not in vistos:
+            vistos.add(pem)
+            blocos.append(pem)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_bytes(b"".join(blocos))
+    return destino
