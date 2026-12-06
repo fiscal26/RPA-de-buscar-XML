@@ -1,6 +1,7 @@
 // Monitor Fiscal · NFC-e (65): cupons de venda emitidos pela empresa.
 // O robô descobre as notas pela numeração de cada série (consulta de protocolo da SVRS com o A1 do emitente),
 // confere a situação, baixa o DANFE da consulta pública da SEFAZ e monta o XML de importação para o sistema contábil.
+import { SVRS_NFCE, ufsAtendidas } from "./ufs-svrs";
 
 export type EmpresaNfce = {
   id: string; org_id: string; cnpj: string; nome: string; codigo: string; uf: string; ativo: boolean; danfe?: boolean;
@@ -119,8 +120,11 @@ export function conferirChave(texto: string, cnpj: string): { ok?: ChaveReferenc
   return { ok: { chave, serie: chave.slice(22, 25), numero: Number(chave.slice(25, 34)), cuf: chave.slice(0, 2) } };
 }
 
-/** UF pelo código da chave (só as atendidas pela consulta da SVRS e pela consulta pública já testada). */
-export const UF_NFCE: Record<string, string> = { "24": "RN" };
+/**
+ * UF pelo código da chave: o RN e as UFs da SVRS liberadas em NFCE_UFS_LIBERADAS (só no servidor). Fora do RN o robô
+ * traz chaves e situação; o DANFE da consulta pública com captcha existe só para o RN.
+ */
+export const UF_NFCE: Record<string, string> = ufsAtendidas(SVRS_NFCE, process.env.NFCE_UFS_LIBERADAS);
 
 /** Lê do XML autorizado de referência o emitente e o modelo, sem interpretar o resto. */
 export function lerXmlReferencia(xml: string): { cnpj?: string; nome?: string; erro?: string } {

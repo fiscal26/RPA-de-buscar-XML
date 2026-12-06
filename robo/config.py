@@ -232,6 +232,8 @@ PADRAO = {
         "documentos_por_rodada": 30,  # DANFE da consulta pública (captcha) por empresa e por rodada
         # chave da API do 2Captcha, para o captcha numérico da consulta pública (sem ela, só chaves e situação)
         "doiscaptcha_chave": "",
+        # UFs da SVRS além do RN (siglas, ex.: ["PB", "CE"]). Fora do RN vêm chave, situação e protocolo, sem DANFE.
+        "ufs_liberadas": [],
     },
     "monitor_nfe_emitidas": {
         # Monitor Fiscal · NF-e (55) emitidas: numeração das séries na SVRS NF-e e XML pela chave na API do Meu Danfe
@@ -248,6 +250,8 @@ PADRAO = {
         # Também pode vir da variável de ambiente MEUDANFE_API_KEY, que vale mais que esta.
         "meudanfe_chave": "",
         "intervalo_meudanfe": 2.0,    # segundos entre os pedidos da mesma chave (o Meu Danfe exige no mínimo 1)
+        # UFs da SVRS além do RN, já testado (siglas, ex.: ["PB", "CE"]). Vazio = só o RN.
+        "ufs_liberadas": [],
     },
     "mei": {
         # Dossiê MEI: na competência, o robô busca também os meses do ano que ainda não estão no
@@ -362,4 +366,14 @@ def carregar(*, preparar_pastas: bool = True) -> dict:
     if formato not in ("MMAAAA", "AAAA-MM"):
         raise ConfigInvalida(f'"pastas" > "formato_competencia" no config.json aceita MMAAAA ou AAAA-MM (veio: {formato}).')
     cfg["pastas"]["formato_competencia"] = formato
+    _conferir_ufs(cfg)
     return cfg
+
+
+def _conferir_ufs(cfg: dict) -> None:
+    import nfce
+    for secao, lista in (("monitor_nfce", nfce.SVRS_NFCE), ("monitor_nfe_emitidas", nfce.SVRS_NFE)):
+        try:
+            nfce.ufs_atendidas(lista, cfg[secao].get("ufs_liberadas"))
+        except ValueError as e:
+            raise ConfigInvalida(f'"{secao}" > "ufs_liberadas" no config.json: {e}') from e

@@ -37,11 +37,37 @@ log = logging.getLogger("robo_xml")
 SVRS = {"1": "https://nfce.svrs.rs.gov.br/ws/NfeConsulta/NfeConsulta4.asmx",
         "2": "https://nfce-homologacao.svrs.rs.gov.br/ws/NfeConsulta/NfeConsulta4.asmx"}
 _ACAO = "http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4/nfeConsultaNF"
-UFS_ATENDIDAS = {"24": "RN"}  # descoberta pela SVRS e documentos pela consulta pública já testados
+# UFs (código da chave) cuja autorizadora é a SVRS. NF-e e NFC-e têm listas diferentes: BA e PE autorizam a NF-e
+# na própria SEFAZ e MA na SVAN, mas as três autorizam a NFC-e na SVRS. Fontes: docs/APIS-E-REQUISITOS.md.
+# Mesmas listas do portal (web/lib/ufs-svrs.ts).
+SVRS_NFE = {"12": "AC", "27": "AL", "16": "AP", "23": "CE", "53": "DF", "32": "ES", "15": "PA", "25": "PB",
+            "22": "PI", "33": "RJ", "24": "RN", "11": "RO", "14": "RR", "42": "SC", "28": "SE", "17": "TO"}
+SVRS_NFCE = {**SVRS_NFE, "29": "BA", "21": "MA", "26": "PE"}
+UFS_ATENDIDAS = {"24": "RN"}  # testada com nota real (descoberta pela SVRS e documentos pela consulta pública)
 PASTA_EMITIDAS = "NFC-e Emitidas"
 AUTORIZADA = {"100", "150"}
 CANCELADA = {"101", "151", "155"}
 _FUSO = timezone(timedelta(hours=-3))
+
+
+def ufs_atendidas(svrs: dict[str, str], liberadas) -> dict[str, str]:
+    """O RN e as UFs da SVRS liberadas em `ufs_liberadas` (lista de siglas, ou texto separado por vírgula).
+    Sigla que não usa a SVRS é erro de configuração: a consulta pela numeração só existe lá."""
+    if isinstance(liberadas, str):
+        liberadas = re.split(r"[\s,;]+", liberadas)
+    pedidas = {str(s).strip().upper() for s in (liberadas or []) if str(s).strip()}
+    por_sigla = {sigla: cuf for cuf, sigla in svrs.items()}
+    fora = sorted(pedidas - set(por_sigla))
+    if fora:
+        raise ValueError(f"{', '.join(fora)} não usa a SVRS para este documento; "
+                         f"aceitas: {', '.join(sorted(por_sigla))}.")
+    return {**UFS_ATENDIDAS, **{por_sigla[s]: s for s in pedidas}}
+
+
+def lista_ufs(ufs: dict[str, str]) -> str:
+    """"o RN" ou "CE, PB e RN", para as mensagens de UF não atendida."""
+    siglas = sorted(ufs.values())
+    return f"o {siglas[0]}" if len(siglas) == 1 else f"{', '.join(siglas[:-1])} e {siglas[-1]}"
 
 
 class ErroNfce(Exception):
@@ -415,7 +441,10 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
 
     # documentos: as novas autorizadas e as que esperam (PDF ainda não baixado ou leitura pedida)
     if empresa.get("danfe", True) and res.status == "ok":
-        if not captcha:
+        if str(empresa.get("cuf") or "24") != "24":
+            partes.append("o DANFE da consulta pública com captcha existe só para o RN; nesta UF vêm a chave, a situação "
+                          "e o protocolo")
+        elif not captcha:
             partes.append("DANFE não baixado: falta a chave do 2Captcha no config.json do robô")
         else:
             modelo = None

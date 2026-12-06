@@ -46,6 +46,7 @@ no autXML).
 | Cron da Vercel | Alertas diários | `CRON_SECRET` |
 | Cifragem das senhas | O portal cifra senhas e certificados com a chave pública do robô | `XML_CHAVE_PUBLICA` |
 | Site | Endereço e verificação do Google | `NEXT_PUBLIC_SITE_URL`, `GOOGLE_SITE_VERIFICATION` |
+| Ampliação para outras UFs (seção 8) | Estados da SVRS aceitos no cadastro, além do RN | `NFE_EMITIDAS_UFS_LIBERADAS`, `NFCE_UFS_LIBERADAS` (vazias = só o RN) |
 
 ## 3. Configuração do robô (`config.json` na VPS, fora do Git)
 
@@ -58,6 +59,7 @@ no autXML).
 | `chaves.privada` | Chave privada que abre senhas e certificados cifrados pelo portal |
 | `monitor_nfce.doiscaptcha_chave` | Chave da API do 2Captcha |
 | **`monitor_nfe_emitidas.meudanfe_chave`** | **API Key do Meu Danfe.** A variável de ambiente `MEUDANFE_API_KEY`, se existir, vale mais. Sem ela, o robô tenta o Portal DF-e da SVRS, que pede login gov.br e hoje não entrega o XML |
+| `monitor_nfe_emitidas.ufs_liberadas`, `monitor_nfce.ufs_liberadas` | Estados da SVRS atendidos além do RN (seção 8). Vazio = só o RN. Sigla que não usa a SVRS impede o robô de iniciar, com a lista das aceitas |
 | `monitor_nfe_emitidas.xml_por_rodada`, `intervalo_meudanfe`, `historico`, `tolerancia`, `pdf` | Ritmo e limites da captura das emitidas |
 
 Segredos (senha do A1, API Keys, chave do 2Captcha) nunca vão no chat nem no Git. Nos testes locais, o script pede na
@@ -119,10 +121,40 @@ Capturas (dados fictícios da bateria de testes) em `docs/capturas/2026-12-06/`.
 Método: testes escritos antes do código (TDD); conferência na bateria de interface (`test:interface`, 26 verificações:
 seta, ícones, cartões, alerta, toque de 44 px, sem rolagem lateral em 390 px) e capturas em 2x nos dois temas.
 
-## 8. Pendências conhecidas
+## 8. Ampliação para os demais estados da SVRS (preparada, desligada)
+
+Pronta desde 06/12/2026, para ligar depois que o RN estiver validado na main. Sem configuração, nada muda: só o RN.
+
+**Estados autorizados pela SVRS** (a consulta da numeração só existe nela; NF-e e NFC-e são listas diferentes):
+
+| Documento | Estados na SVRS | Fora da SVRS |
+|---|---|---|
+| NF-e (55) | AC, AL, AP, CE, DF, ES, PA, PB, PI, RJ, RN, RO, RR, SC, SE, TO (16) | AM, BA, GO, MG, MS, MT, PE, PR, RS e SP (próprias); MA (SVAN) |
+| NFC-e (65) | as 16 da NF-e + BA, MA e PE (19) | AM, GO, MG, MS, MT, PR, RS e SP |
+
+Fontes: página oficial de serviços da NFC-e da SVRS (dfe-portal.svrs.rs.gov.br/Nfce/Servicos), que lista como
+autorizadoras próprias da NFC-e AM, GO, MS, MT, PR, RS e SP; a tabela de autorizadores da biblioteca NFePHP
+(sped-nfe, `storage/autorizadores.json`) para as demais. A página oficial da NF-e (nfe.fazenda.gov.br) é bloqueada na
+nuvem: conferir a UF lá antes de ligar. MG ficou fora da NFC-e porque as duas fontes divergem.
+
+**Como ligar um estado** (ex.: PB), nas duas pontas:
+1. Vercel: `NFE_EMITIDAS_UFS_LIBERADAS=PB` (ou `NFCE_UFS_LIBERADAS=PB`) e novo deploy. O cadastro passa a aceitar a chave
+   da PB e a mensagem de UF não atendida lista os estados ligados.
+2. VPS: `"ufs_liberadas": ["PB"]` em `monitor_nfe_emitidas` (ou `monitor_nfce`) no config.json e reiniciar o robô.
+3. Testar com uma empresa real do estado antes de ligar o próximo.
+
+**O que funciona fora do RN:**
+- NF-e emitidas: tudo (numeração e situação na SVRS; XML pelo Meu Danfe, que é nacional; DANFE gerado do XML).
+- NFC-e: chave, situação e protocolo. O DANFE e o XML de importação dependem da consulta pública com captcha, que hoje
+  existe só para a SEFAZ-RN; fora do RN o robô avisa na mensagem e não tenta.
+
+Código: `robo/nfce.py` (`SVRS_NFE`, `SVRS_NFCE`, `ufs_atendidas`), `robo/config.py` (`_conferir_ufs`),
+`web/lib/ufs-svrs.ts`. Testes: `robo/tests/test_ufs_svrs.py`, `web/tests/ufs-svrs.test.cjs`.
+
+## 9. Pendências conhecidas
 
 - Ciência da Operação: `CERTIFICATE_VERIFY_FAILED` em `www.nfe.fazenda.gov.br` (falta cadeia ICP-Brasil na VPS); notas
   recebidas ficam "Só resumo".
 - Monitor Fiscal das recebidas (`nfe.monitorar`) para de ler a fila quando o 137 vem no meio dela.
 - A1 do escritório (usado no autXML) vence em 22/12/2026.
-- NF-e emitidas atendem hoje só o RN (`nfe_emitidas.UFS_ATENDIDAS`).
+- NF-e e NFC-e emitidas atendem hoje só o RN; os demais estados da SVRS estão prontos e desligados (seção 8).

@@ -114,7 +114,7 @@ export default async function NotasEmitidas({ params, searchParams }: {
         <div className="faixa alerta"><MensagemRobo texto={empresa.mensagem} /></div>
       )}
 
-      <SeriesEmitidas empresaId={empresa.id} series={series} gerencia={gerencia} ie={empresa.ie} />
+      <SeriesEmitidas empresaId={empresa.id} series={series} gerencia={gerencia} ie={empresa.ie} uf={empresa.uf} />
 
       <div className="painel-numeros nfce-numeros">
         <div className="numero-cartao">

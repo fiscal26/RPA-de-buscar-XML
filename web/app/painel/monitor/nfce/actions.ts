@@ -6,6 +6,7 @@ import { clienteAdmin } from "@/lib/supabase/admin";
 import { empresasComCnpj } from "@/lib/cadastro-nfse";
 import { cnpjValido, soDigitos } from "@/lib/documentos";
 import { UF_NFCE, conferirChave, lerXmlReferencia, type ChaveReferencia } from "@/lib/nfce";
+import { listaUfs } from "@/lib/ufs-svrs";
 
 export type EstadoNfce = { ok?: string; erro?: string; campo?: string } | undefined;
 
@@ -39,7 +40,7 @@ export async function adicionarEmpresaNfce(_: EstadoNfce, form: FormData): Promi
   }
   const cuf = series[0].cuf;
   if (series.some((s) => s.cuf !== cuf)) return { erro: "As chaves são de estados diferentes. Confira o CNPJ e as notas.", campo: "chave" };
-  if (!UF_NFCE[cuf]) return { erro: `A busca de NFC-e ainda não atende a UF de código ${cuf}. Hoje ela funciona para o RN.`, campo: "chave" };
+  if (!UF_NFCE[cuf]) return { erro: `A busca de NFC-e ainda não atende a UF de código ${cuf}. Hoje ela funciona para ${listaUfs(UF_NFCE)}.`, campo: "chave" };
 
   const db = clienteAdmin();
   const { data: atual } = await db.from("xml_nfce_monitor").select("id, xml_referencia").eq("org_id", orgId).eq("cnpj", cnpj).maybeSingle();

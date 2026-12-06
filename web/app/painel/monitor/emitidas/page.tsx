@@ -4,6 +4,8 @@ import Icone from "@/components/Icones";
 import { contexto } from "@/lib/sessao";
 import { carregarEmpresasEmitidas, carregarResumoEmitidas } from "@/lib/nfe-emitidas-dados";
 import { competenciaBR, mesDe, reais } from "@/lib/nfce";
+import { UF_NFE_EMITIDAS } from "@/lib/nfe-emitidas";
+import { listaUfs } from "@/lib/ufs-svrs";
 import AbasNfe from "../AbasNfe";
 import AdicionarEmitidas from "./AdicionarEmitidas";
 import TabelaEmpresasEmitidas, { type LinhaEmpresaEmitidas } from "./TabelaEmpresasEmitidas";
@@ -87,7 +89,7 @@ export default async function NfeEmitidas() {
               {gerencia ? "Use “Ligar captura de empresa”: informe o CNPJ e a chave (ou o XML) de uma NF-e emitida de cada série."
                 : "Peça ao gestor do escritório para ligar a captura das empresas."}{" "}
               A empresa precisa do certificado A1 dela (ou da matriz) em <Link href="/painel/certificados">Certificados</Link>.
-              Hoje a captura atende empresas do RN.
+              Hoje a captura funciona para {listaUfs(UF_NFE_EMITIDAS)}.
             </p>
           </div>
         } />
