@@ -106,7 +106,20 @@ Banco: migração `20261207130000_saldos_api.sql` (tabela `xml_api_saldos`, só 
 função `xml_api_registrar_saldo`). Código: `web/lib/saldos-api.ts`, `web/app/painel/SaldosApi.tsx`,
 `robo/robo_xml.py` (`registrar_saldos`, `registrar_uso_meudanfe`).
 
-## 7. Pendências conhecidas
+## 7. Ajustes visuais de 06/12/2026 (PR #72): o que foi feito e como
+
+Capturas (dados fictícios da bateria de testes) em `docs/capturas/2026-12-06/`.
+
+| O que mudou | Como foi feito | Captura |
+|---|---|---|
+| Agendamentos: o botão "i" no fim da linha virou a seta ">" da seleção de empresas do Monitor NFC-e. A lista do Monitor NF-e (recebidas) ganhou a mesma seta | `web/app/painel/agendamentos/page.tsx` e `web/app/painel/monitor/TabelaMonitor.tsx` passaram a usar o ícone `seta` com a classe `botao secundario botao-icone` (área de toque de 44 px) e a dica "Ver detalhes" / "Ver notas". O ícone `info`, sem uso, saiu de `web/components/Icones.tsx` | `agendamentos-claro.png`, `agendamentos-escuro.png` |
+| Menu lateral com ícones no estilo do símbolo LV (opção B, escolhida entre três propostas em `icones-menu-opcoes.png`) | `Icones.tsx` ganhou o conjunto `marca` (formas cheias e retas) e `<Icone variante="marca">`; `MenuLateral.tsx` usa essa variante. As cores vêm só dos tokens `--logo-l` (petróleo do "L") e `--logo-seta` (ocre do "V"), em `web/app/globals.css`, com estados de foco, passagem do mouse e página atual nos temas claro e escuro | `menu-claro.png`, `menu-escuro.png` |
+| Painel de saldos das APIs pagas (seção 6) | Robô grava pela função `xml_api_registrar_saldo`; o portal lê a tabela `xml_api_saldos` (só administrador) e o Brevo no servidor. Cartões com estados suficiente, baixo, esgotado, precisa de atenção e sem leitura; aviso na faixa do robô leva à seção `#saldos`, no fim da Visão geral, para não empurrar os agendamentos para fora da tela | `saldos-claro.png`, `saldos-escuro.png` |
+
+Método: testes escritos antes do código (TDD); conferência na bateria de interface (`test:interface`, 26 verificações:
+seta, ícones, cartões, alerta, toque de 44 px, sem rolagem lateral em 390 px) e capturas em 2x nos dois temas.
+
+## 8. Pendências conhecidas
 
 - Ciência da Operação: `CERTIFICATE_VERIFY_FAILED` em `www.nfe.fazenda.gov.br` (falta cadeia ICP-Brasil na VPS); notas
   recebidas ficam "Só resumo".
