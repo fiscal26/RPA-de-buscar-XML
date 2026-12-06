@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 import nfe
 
-MAX_CONSULTAS = 20
+MAX_CONSULTAS = 50  # 50 documentos por consulta: cobre a fila de ~90 dias de um escritório
 
 
 @dataclass
@@ -99,8 +99,10 @@ def rodada(cliente, ult_nsu: int, max_consultas: int = MAX_CONSULTAS) -> Rodada:
         if ret.cstat not in ("137", "138"):
             raise nfe.ErroSefaz(f"{ret.cstat} {ret.motivo}".strip() or "resposta sem situação")
         r.documentos.extend(ret.documentos)
+        avancou = ret.ult_nsu > r.ult_nsu
         r.ult_nsu = max(r.ult_nsu, ret.ult_nsu)
         r.max_nsu = max(r.max_nsu, ret.max_nsu, r.ult_nsu)
-        if ret.cstat == "137" or r.ult_nsu >= r.max_nsu:
+        # 137 só encerra quando a fila acabou: no meio dela vem quando os documentos já expiraram
+        if r.ult_nsu >= r.max_nsu or not avancou:
             break
     return r

@@ -107,3 +107,38 @@ def test_docs_em_base64_gzip_do_retorno_real_sao_lidos_pelo_mesmo_leitor():
             f"</loteDistDFeInt></retDistDFeInt>").encode()
     s = ax.separar(nfe.ler_retorno(soap).documentos, ESCRITORIO, {CLIENTE})
     assert [n.chave for n in s.por_cliente[CLIENTE]] == [chave(7)]
+
+
+def test_137_no_meio_da_fila_continua_ate_o_maior_nsu():
+    # visto em 06/12/2026 com o A1 do escritório: do NSU 0 o Ambiente Nacional respondeu 137 com ultNSU 50 e
+    # maxNSU 1638 (documentos antigos já expirados); parar ali deixava a fila inteira sem ler
+    class Fila:
+        pedidos = []
+
+        def distribuicao(self, nsu):
+            self.pedidos.append(nsu)
+            if nsu < 100:
+                return nfe.Retorno(cstat="137", motivo="Nenhum documento localizado", ult_nsu=nsu + 50, max_nsu=150)
+            return nfe.Retorno(cstat="138", ult_nsu=150, max_nsu=150, documentos=[doc(150, proc(chave(9)))])
+
+    f = Fila()
+    r = ax.rodada(f, 0)
+    assert f.pedidos == [0, 50, 100]
+    assert r.ult_nsu == 150 and [d.nsu for d in r.documentos] == [150]
+
+
+def test_cabe_a_fila_de_90_dias_numa_rodada():
+    assert ax.MAX_CONSULTAS >= 40
+
+
+def test_sem_avanco_do_nsu_para_para_nao_repetir_a_mesma_consulta():
+    class Parada:
+        pedidos = []
+
+        def distribuicao(self, nsu):
+            self.pedidos.append(nsu)
+            return nfe.Retorno(cstat="137", ult_nsu=nsu, max_nsu=500)
+
+    p = Parada()
+    ax.rodada(p, 10)
+    assert p.pedidos == [10]
