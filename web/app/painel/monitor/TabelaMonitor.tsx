@@ -92,7 +92,7 @@ function ListaMonitor({ linhas, visiveis, filtro, pagina, gerencia, admin, aoFil
                   <td><span className="compras-mes">{reaisMonitor(x.comprasMes)}</span>
                     {x.notasMes > 0 && <small className="suave"> {x.notasMes} nota{x.notasMes > 1 ? "s" : ""}</small>}</td>
                   <td className="doc">{formatarDocumento(x.cnpj)}</td>
-                  <td className="nome-empresa">
+                  <td className="nome-empresa cel-titulo">
                     <b>{x.nome}</b>{x.codigo && <small className="suave"> ID {x.codigo}</small>}
                   </td>
                   <td>

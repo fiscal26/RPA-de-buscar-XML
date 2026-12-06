@@ -2,16 +2,63 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useId, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import Icone from "./Icones";
 
 type Filho = { href: string; nome: string; detalhe?: string };
 type Item = { href: string; nome: string; icone: string; filhos?: Filho[] };
 type Grupo = { titulo: string; itens: Item[] };
 
+// Celular (até 860 px): o menu é uma gaveta que entra pela esquerda, aberta pelo botão da barra superior.
+// Os dois componentes conversam por este evento; a classe no <html> trava a rolagem da página por baixo.
+const EVENTO = "menu-celular";
+function definirMenuCelular(aberto: boolean) {
+  document.documentElement.classList.toggle("menu-celular-aberto", aberto);
+  window.dispatchEvent(new CustomEvent<boolean>(EVENTO, { detail: aberto }));
+}
+function useMenuCelular() {
+  const [aberto, setAberto] = useState(false);
+  useEffect(() => {
+    const ouvir = (e: Event) => setAberto((e as CustomEvent<boolean>).detail);
+    window.addEventListener(EVENTO, ouvir);
+    return () => window.removeEventListener(EVENTO, ouvir);
+  }, []);
+  return aberto;
+}
+
+/** Botão da barra superior que abre a gaveta do menu no celular (escondido no computador). */
+export function BotaoMenu() {
+  const aberto = useMenuCelular();
+  return (
+    <button type="button" id="botao-menu-painel" className="barra-menu" aria-controls="menu-painel" aria-expanded={aberto}
+      aria-label={aberto ? "Fechar menu" : "Abrir menu"} onClick={() => definirMenuCelular(!aberto)}>
+      <Icone nome={aberto ? "fechar" : "menu"} />
+    </button>
+  );
+}
+
 export default function MenuLateral({ grupos }: { grupos: Grupo[] }) {
   const caminho = usePathname();
   const id = useId();
+  const nav = useRef<HTMLElement>(null);
+  const celularAberto = useMenuCelular();
+  // Fecha a gaveta ao trocar de página e com Esc; ao abrir, o foco vai para a página atual (ou o primeiro item).
+  useEffect(() => { definirMenuCelular(false); }, [caminho]);
+  useEffect(() => {
+    if (!celularAberto) return;
+    const alvo = nav.current?.querySelector<HTMLElement>('a[aria-current="page"]') ?? nav.current?.querySelector<HTMLElement>("a, button");
+    alvo?.focus();
+    const tecla = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      definirMenuCelular(false);
+      document.getElementById("botao-menu-painel")?.focus();
+    };
+    const largura = matchMedia("(min-width: 861px)");
+    const fecharNoComputador = () => { if (largura.matches) definirMenuCelular(false); };
+    document.addEventListener("keydown", tecla);
+    largura.addEventListener("change", fecharNoComputador);
+    return () => { document.removeEventListener("keydown", tecla); largura.removeEventListener("change", fecharNoComputador); };
+  }, [celularAberto]);
   const ativo = (href: string) => caminho === href || (href !== "/painel" && caminho.startsWith(`${href}/`));
   // Menu recolhido (só no computador): fica só com os ícones e abre ao passar o mouse ou ao navegar pelo teclado.
   // Sem escolha da pessoa, ele vem recolhido em telas de notebook (até 1279 px) para dar espaço às tabelas.
@@ -38,7 +85,9 @@ export default function MenuLateral({ grupos }: { grupos: Grupo[] }) {
     try { localStorage.setItem("menu", novo ? "recolhido" : "aberto"); } catch {}
   };
   return (
-    <nav className="lateral" aria-label="Painel">
+    <>
+    <div className="lateral-fundo" aria-hidden="true" onClick={() => definirMenuCelular(false)} />
+    <nav className="lateral" id="menu-painel" aria-label="Painel" ref={nav}>
       {grupos.filter(({ itens }) => itens.length > 0).map(({ titulo, itens }, indice) => (
         // --itens: no celular, as colunas e a largura do grupo seguem a quantidade de itens, não a posição do grupo
         <div key={titulo} className="lateral-grupo" role="group" aria-labelledby={`${id}-${indice}`}
@@ -59,6 +108,7 @@ export default function MenuLateral({ grupos }: { grupos: Grupo[] }) {
         <span>{recolhido ? "Manter menu aberto" : "Recolher menu"}</span>
       </button>
     </nav>
+    </>
   );
 }
 

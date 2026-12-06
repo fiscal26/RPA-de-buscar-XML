@@ -47,7 +47,7 @@ export default function TabelaNotasNfce({ notas, empresaId }: { notas: NotaNfce[
               const pasta = pastaNfce(n.emissao);
               return (
                 <tr key={n.chave} className={n.situacao === "cancelada" ? "nota-cancelada" : ""}>
-                  <td className="numero-nota">
+                  <td className="numero-nota cel-titulo">
                     {n.numero}
                     {n.reaproveitada && <span className="marca-fora" title="Número emitido fora da sequência da série">fora da sequência</span>}
                   </td>
@@ -81,7 +81,7 @@ export default function TabelaNotasNfce({ notas, empresaId }: { notas: NotaNfce[
                       <span className={n.xml_pronto ? "arquivo-ok" : "arquivo-falta"} title={n.xml_pronto ? "XML de importação pronto" : "XML de importação pendente"}>XML</span>
                     </span>
                   </td>
-                  <td>
+                  <td className="cel-acoes">
                     <details className="menu-acoes">
                       <summary className="botao secundario pequeno" aria-label={`Ações da NFC-e ${n.numero}`}><Icone nome="mais" tamanho={16} /> Ações</summary>
                       <ul className="menu-suspenso alinhar-direita">

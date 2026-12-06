@@ -49,7 +49,7 @@ export default function TabelaEmpresasNfce({ linhas, admin, vazio }: { linhas: L
               return (
                 <tr key={x.id} className={x.ativo ? "" : "inativo"}>
                   {admin && <td className="organizacao">{x.organizacao}</td>}
-                  <td className="nome-empresa">
+                  <td className="nome-empresa cel-titulo">
                     <span className="com-avatar"><span className="avatar-q" aria-hidden="true">{iniciais(x.nome)}</span>
                       <span><Link href={`/painel/monitor/nfce/${x.id}`} className="link-linha">{x.nome}</Link>
                         <small className="suave doc">{formatarDocumento(x.cnpj)}{x.codigo && ` · ID ${x.codigo}`}</small></span></span>
@@ -64,7 +64,7 @@ export default function TabelaEmpresasNfce({ linhas, admin, vazio }: { linhas: L
                     <span className={`status ${s.classe}`}>{s.nome}</span>
                     {x.pendentes > 0 && <span className="status st-alerta">{x.pendentes} a conferir</span>}
                   </td>
-                  <td>
+                  <td className="cel-acoes">
                     <Link href={`/painel/monitor/nfce/${x.id}`} className="botao secundario botao-icone" aria-label={`Notas de ${x.nome}`}
                       data-dica="Ver notas"><Icone nome="seta" tamanho={18} /></Link>
                   </td>

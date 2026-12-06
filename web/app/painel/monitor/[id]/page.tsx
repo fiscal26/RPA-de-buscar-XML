@@ -87,7 +87,7 @@ export default async function HistoricoMonitor({ params, searchParams }: {
                     <tr key={x.chave}>
                       <td>{x.emissao ? dataBR(x.emissao.slice(0, 10)) : "—"}</td>
                       <td>{x.numero}{x.serie && <span className="suave">/{x.serie}</span>}</td>
-                      <td className="nome-empresa">{x.emitente_nome || "—"}<br /><small className="suave doc">{formatarDocumento(x.emitente_cnpj)}</small></td>
+                      <td className="nome-empresa cel-titulo">{x.emitente_nome || "—"}<br /><small className="suave doc">{formatarDocumento(x.emitente_cnpj)}</small></td>
                       <td>{x.emitente_uf}</td>
                       <td>{x.valor === null ? "—" : reaisMonitor(Number(x.valor))}</td>
                       <td><span className={`status ${sit.classe}`}>{sit.nome}</span></td>

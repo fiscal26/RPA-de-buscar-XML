@@ -68,20 +68,15 @@
 .execucoes .emCurso { color: var(--tinta-2); font-weight: 600; }
 .execucoes time { color: var(--suave); }
 @container (max-width: 700px) {
+  /* Cartão: competência (título) e origem na primeira linha; os demais campos seguem a ficha geral, um por linha. */
   :global(.tabela-adaptavel).execucoes table { min-width: 0; }
-  :global(.tabela-adaptavel).execucoes tbody tr { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.55rem 0.65rem; }
-  :global(.tabela-adaptavel).execucoes tbody th[scope="row"] { grid-column: span 2; padding: 0; }
-  :global(.tabela-adaptavel).execucoes tbody td::before { margin-block-end: 0.12rem; }
-  :global(.tabela-adaptavel).execucoes tbody .num { text-align: start; align-self: end; }
-  /* Origem fica ao lado da competência, sem rótulo; Agendado em ocupa a linha inteira, com rótulo na mesma linha */
-  :global(.tabela-adaptavel).execucoes tbody .colOrigem { text-align: end; }
+  :global(.tabela-adaptavel).execucoes tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 1rem; }
+  :global(.tabela-adaptavel).execucoes tbody :is(td, th[scope="row"]) { grid-column: 1 / -1; white-space: normal; }
+  :global(.tabela-adaptavel).execucoes tbody th[scope="row"] { grid-column: 1; grid-row: 1; }
+  :global(.tabela-adaptavel).execucoes tbody .colOrigem { grid-column: 2; grid-row: 1; padding-block: 0 0.55rem; border: 0; font-weight: 600; color: var(--suave); }
   :global(.tabela-adaptavel).execucoes tbody .colOrigem::before { content: none; }
-  :global(.tabela-adaptavel).execucoes tbody .colAgendado { grid-column: 1 / -1; }
-  :global(.tabela-adaptavel).execucoes tbody .colAgendado::before { display: inline; margin-inline-end: 0.35rem; }
-}
-@container (max-width: 320px) {
-  :global(.tabela-adaptavel).execucoes tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  :global(.tabela-adaptavel).execucoes tbody th[scope="row"] { grid-column: auto; }
+  :global(.tabela-adaptavel).execucoes tbody .colOrigem + td { border-block-start: 0; }
+  :global(.tabela-adaptavel).execucoes tbody .num { text-align: end; }
 }
 
 /* Primeiros passos */
@@ -131,7 +126,17 @@
 
 /* Certificados e MEI lado a lado; empilham em telas estreitas */
 .dupla { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1.5rem; }
-.dupla > .secao { min-width: 0; }
+/* As duas colunas terminam na mesma linha: o quadro de cada uma estica até a altura da mais alta. */
+.dupla > .secao { min-width: 0; display: flex; flex-direction: column; }
+.dupla > .secao > :last-child { flex: 1 0 auto; }
+.painelBloco:not(ul) { display: flex; flex-direction: column; }
+.blocoRodape {
+  margin: auto 0 0; padding-block-start: 0.75rem; border-block-start: 1px solid var(--linha);
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0.35rem 1rem; font-size: 0.86rem;
+}
+.painelBloco > :has(+ .blocoRodape) { margin-block-end: 0.75rem; }
+.blocoRodape span { color: var(--suave); }
+.blocoRodape a { font-weight: 600; }
 .painelBloco { border: 1px solid var(--linha); border-radius: var(--raio-painel); background: var(--superficie); padding: 0.9rem 1rem; }
 
 /* Barra segmentada: proporção de vencidos, vencendo e válidos */

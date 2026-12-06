@@ -153,7 +153,7 @@ export default async function PainelMei({ params, searchParams }: {
                 <tbody>
                   {mesesVisiveis.map((m) => (
                     <tr key={m.mes}>
-                      <td>{MESES[m.mes]}{m.semMovimento && <span className="status st-neutro" style={{ marginLeft: 6 }}>sem movimento</span>}
+                      <td className="cel-titulo">{MESES[m.mes]}{m.semMovimento && <span className="status st-neutro" style={{ marginLeft: 6 }}>sem movimento</span>}
                         {!m.consultado && <span className="status st-neutro" style={{ marginLeft: 6 }}>não consultado</span>}
                         <small className="suave">{m.consultadoAtf ? " · ATF consultado" : " · ATF sem consulta"}{m.consultadoNfse ? " · NFS-e consultada" : " · NFS-e sem consulta"}</small></td>
                       <td>{m.consultadoAtf ? reais(m.notas) : "—"}</td><td>{m.consultadoNfse ? reais(m.nfse) : "—"}</td><td>{reais(m.cartao)}</td><td>{m.receitaManual ? reais(m.receitaManual) : "—"}</td>
@@ -174,7 +174,7 @@ export default async function PainelMei({ params, searchParams }: {
                     <thead><tr><th scope="col">Documento</th><th scope="col">Qtd. entradas</th><th scope="col">Entradas</th><th scope="col">Qtd. saídas</th><th scope="col">Saídas</th></tr></thead>
                     <tbody>
                       {[...docs].map(([tipo, d]) => (
-                        <tr key={tipo}><td>{tipo}</td><td>{d.qtdE}</td><td>{reais(d.entradas)}</td><td>{d.qtdS}</td><td>{reais(d.saidas)}</td></tr>
+                        <tr key={tipo}><td className="cel-titulo">{tipo}</td><td>{d.qtdE}</td><td>{reais(d.entradas)}</td><td>{d.qtdS}</td><td>{reais(d.saidas)}</td></tr>
                       ))}
                     </tbody>
                   </table>
