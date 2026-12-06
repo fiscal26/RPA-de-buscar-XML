@@ -254,12 +254,16 @@ da consulta pública da SEFAZ (captcha pelo 2Captcha). Hoje atende o RN. Detalhe
 ## 13. Monitor Fiscal · NF-e (55) emitidas (notas de saída)
 
 O robô descobre as NF-e que a empresa emite pela numeração de cada série, na SVRS, com o certificado A1 da empresa,
-e baixa o XML autorizado pela consulta completa do Portal DF-e da SVRS. Hoje atende o RN. Detalhes: `robo/NFE_EMITIDAS.md`.
+e baixa o XML pela chave na API do Meu Danfe (R$ 0,03 na primeira busca de cada nota). O DANFE sai do XML. Hoje
+atende o RN. Detalhes: `robo/NFE_EMITIDAS.md`; serviços e chaves: `docs/APIS-E-REQUISITOS.md`.
 
-1. **Banco:** rode `supabase/migrations/20261206120000_monitor_nfe_emitidas.sql` no *SQL Editor* (ou o `schema.sql`
-   inteiro de novo). Cria as tabelas `xml_nfe_emit_*` e as funções da fila; não apaga nada.
+1. **Banco:** rode no *SQL Editor* `supabase/migrations/20261206120000_monitor_nfe_emitidas.sql` e depois
+   `supabase/migrations/20261207120000_nfe_emitidas_xml_qualquer_data.sql` (ou o `schema.sql` inteiro de novo). Cria
+   as tabelas `xml_nfe_emit_*` e as funções da fila; não apaga nada.
 2. **Portal:** nada novo na Vercel.
-3. **Robô:** `git pull`. No `config.json`, em `portal`, ponha `"monitor_nfe_emitidas": true`. Nenhuma biblioteca nova.
+3. **Robô:** `git pull`. No `config.json`, em `portal`, ponha `"monitor_nfe_emitidas": true`, e em
+   `monitor_nfe_emitidas` ponha `"meudanfe_chave": "<API Key do Meu Danfe>"` (Área do Cliente › API / Integração).
+   Reinicie o robô. Nenhuma biblioteca nova. Mantenha créditos no Meu Danfe.
 4. **Uso:** em **Monitor Fiscal › NF-e (55) › NF-e Emitidas › Ligar captura de empresa**, informe o CNPJ e a chave (ou
    o XML) de uma NF-e emitida de cada série, do mês atual ou dos 2 anteriores. A empresa precisa do A1 dela (ou da
    matriz) em **Certificados**.

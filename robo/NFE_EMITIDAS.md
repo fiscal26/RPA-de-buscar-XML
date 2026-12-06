@@ -10,9 +10,9 @@ rejeição **641** "NF-e indisponível para o emitente"). Por isso a captura seg
 
 | Etapa | Serviço | Situação |
 |---|---|---|
-| Descobrir as notas pela numeração | NFeConsultaProtocolo 4.00 da **SVRS NF-e** (`nfe.svrs.rs.gov.br`), autorizadora da NF-e do RN | Mesmo serviço e mesmo programa da SVRS que já funcionam na NFC-e do RN (613/562 com a chave verdadeira, 217 = número sem nota, 656 = parar). **Falta confirmar com uma NF-e real** (`servidor/testar_nfe_emitidas.py`, passos 1 a 3) |
+| Descobrir as notas pela numeração | NFeConsultaProtocolo 4.00 da **SVRS NF-e** (`nfe.svrs.rs.gov.br`), autorizadora da NF-e do RN | Mesmo serviço e mesmo programa da SVRS que já funcionam na NFC-e do RN (613/562 com a chave verdadeira, 217 = número sem nota, 656 = parar). **Confirmado no teste real de 06/12/2026 (RN): 26 notas achadas.** |
 | Situação e protocolo | O mesmo serviço | Mesmo retorno da NFC-e (100/150 autorizada; 101/151/155 cancelada; 110/301/302/303 denegada) |
-| XML autorizado | Consulta completa do **Portal DF-e da SVRS** (`dfe-portal.svrs.rs.gov.br/Nfe/Consulta`), botão "Download Arquivo da NF-e", para quem apresenta certificado digital relacionado com a nota (aviso da SVRS de 07/08/2019). Desde 10/2025 as consultas de pessoa jurídica no portal são feitas com certificado, sem reCAPTCHA | O percurso dentro do portal (formulários e botões) **nunca foi visto com um certificado real**. `nfe_svrs_portal.py` procura o campo da chave, o botão de download, a consulta completa e o acesso com certificado, e só aceita o nfeProc da própria chave, com protocolo de autorização e do mesmo emitente. O passo 4 do script de teste mostra o percurso para ajustarmos. **Teste real de 06/12/2026 (RN): o portal manda para o login gov.br (`sso.acesso.gov.br`, HTTP 400) e o robô não passa.** Próxima tentativa: consulta completa do Portal Nacional (`servidor/testar_nfe_completa_an.py`, abre o navegador com o A1 e anota captcha, login, abas e download) |
+| XML autorizado | **API do Meu Danfe** pela chave (`meudanfe.py`), desde 06/12/2026. Sem a API Key, o robô tenta a consulta completa do Portal DF-e da SVRS (`nfe_svrs_portal.py`) | Meu Danfe confirmado no teste real de 06/12/2026: XML remontado da base do Serpro, sem a assinatura do emitente, aceito por decisão da Dra. Marcella. O Portal DF-e da SVRS manda para o login gov.br e não entrega o XML ao robô |
 | DANFE | Gerado do XML (`pdf_fiscal`, o mesmo do Monitor NF-e) | Pronto |
 | Sem XML | — | A nota aparece com chave, situação e protocolo, e o motivo fica em "Sem XML". O escritório pode enviar o XML pela tela |
 
@@ -44,7 +44,7 @@ R$ 0,03 na primeira busca de cada chave (bem menos que o Serpro direto, R$ 0,66)
 Configuração do robô: `monitor_nfe_emitidas.meudanfe_chave` no config.json (ou a variável `MEUDANFE_API_KEY`, que
 vale mais). Sem a API Key, o robô volta a tentar o Portal DF-e da SVRS. Teste local: `servidor/testar_meudanfe.py`.
 
-## Caminho do XML decidido em 06/12/2026: autXML + Serpro (NFE.io)
+## Caminhos testados antes do Meu Danfe (de reserva): autXML + Serpro (NFE.io)
 
 Testes reais de 06/12: o Portal DF-e da SVRS exige login gov.br e o Portal Nacional pede hCaptcha, que recusa
 navegador controlado por programa (e o 2Captcha deixou de oferecer hCaptcha em 2025). O robô não tenta contornar
