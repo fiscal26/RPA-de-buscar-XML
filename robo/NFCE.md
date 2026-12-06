@@ -4,8 +4,9 @@ Nenhum serviço da SEFAZ lista as NFC-e de um CNPJ. O robô descobre as notas de
 certificado A1 da própria empresa (ou o da matriz), confere a situação de cada uma e, se a empresa quiser, baixa o
 DANFE da consulta pública e monta o DANFC-e de bobina e o XML de importação para o sistema contábil.
 
-Primeiro caso validado: RN (autorizador SVRS), em 30/11 e 01/12/2026, com o emissor Softcom. Outras UFs entram
-quando a consulta de protocolo e a consulta pública delas forem testadas (`nfce.UFS_ATENDIDAS`).
+Primeiro caso validado: RN (autorizador SVRS), em 30/11 e 01/12/2026, com o emissor Softcom. As demais UFs da
+SVRS estão prontas e desligadas (`monitor_nfce.ufs_liberadas`); fora do RN vêm chave, situação e protocolo, sem DANFE.
+Veja a seção 8 de `docs/APIS-E-REQUISITOS.md`.
 
 ## Serviços usados
 

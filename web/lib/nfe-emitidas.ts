@@ -2,6 +2,7 @@
 // O robô descobre as notas pela numeração de cada série (consulta de protocolo da SVRS NF-e com o A1 do emitente),
 // confere a situação e baixa o XML autorizado pela chave na API do Meu Danfe (robo/meudanfe.py).
 import { dvChave } from "./nfce";
+import { SVRS_NFE, listaUfs, ufsAtendidas } from "./ufs-svrs";
 
 export type EmpresaEmitidas = {
   id: string; org_id: string; cnpj: string; nome: string; codigo: string; uf: string; ie?: string; ativo: boolean;
@@ -44,8 +45,8 @@ export const SITUACAO_NOTA_EMITIDA: Record<string, { nome: string; classe: strin
   denegada: { nome: "Denegada", classe: "st-erro" },
 };
 
-/** UF pelo código da chave (só as que a SVRS autoriza e cujo caminho já foi preparado). */
-export const UF_NFE_EMITIDAS: Record<string, string> = { "24": "RN" };
+/** UF pelo código da chave: o RN e as UFs da SVRS liberadas em NFE_EMITIDAS_UFS_LIBERADAS (só no servidor). */
+export const UF_NFE_EMITIDAS: Record<string, string> = ufsAtendidas(SVRS_NFE, process.env.NFE_EMITIDAS_UFS_LIBERADAS);
 
 /** Quantos meses para trás a nota de referência pode ser: o mês atual ou os 2 anteriores. */
 export const MESES_REFERENCIA = 2;
@@ -82,7 +83,7 @@ export function mesesAceitos(hoje = new Date()): string[] {
  * Confere a chave de uma NF-e emitida pela empresa: 44 dígitos, dígito verificador, modelo 55, mesmo CNPJ (quando
  * informado), UF atendida e emitida no mês atual ou nos 2 anteriores (a série precisa estar em uso).
  */
-export function conferirChaveNfe(texto: string, cnpj?: string, hoje = new Date()): { ok?: ReferenciaNfe; erro?: string } {
+export function conferirChaveNfe(texto: string, cnpj?: string, hoje = new Date(), ufs = UF_NFE_EMITIDAS): { ok?: ReferenciaNfe; erro?: string } {
   const chave = (texto || "").replace(/\D/g, "");
   const curta = chave.slice(0, 8) + "…";
   if (chave.length !== 44) return { erro: `A chave ${curta} tem ${chave.length} dígitos; precisa de 44.` };
@@ -92,7 +93,7 @@ export function conferirChaveNfe(texto: string, cnpj?: string, hoje = new Date()
   if (mod !== "55") return { erro: `A chave ${curta} é do modelo ${mod}, não de NF-e (55).` };
   if (cnpj && chave.slice(6, 20) !== cnpj) return { erro: `A chave é de outro CNPJ (${chave.slice(6, 20)}), não da empresa.` };
   const cuf = chave.slice(0, 2);
-  if (!UF_NFE_EMITIDAS[cuf]) return { erro: `A captura de NF-e emitidas ainda não atende a UF de código ${cuf}. Hoje ela funciona para o RN.` };
+  if (!ufs[cuf]) return { erro: `A captura de NF-e emitidas ainda não atende a UF de código ${cuf}. Hoje ela funciona para ${listaUfs(ufs)}.` };
   const aamm = chave.slice(2, 6);
   if (!mesesAceitos(hoje).includes(aamm)) {
     return { erro: `A nota é de ${aamm.slice(2)}/20${aamm.slice(0, 2)}. Use uma NF-e emitida no mês atual ou nos 2 anteriores.` };

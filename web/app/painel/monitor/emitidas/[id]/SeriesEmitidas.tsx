@@ -10,8 +10,8 @@ import { alternarSerie, salvarEmitidas } from "../actions";
  * Captura por série: a nota de referência de cada série, até onde a numeração foi conferida, ligar ou desligar a
  * série e acrescentar outra (ou trocar a referência) pela chave ou pelo XML de uma NF-e emitida.
  */
-export default function SeriesEmitidas({ empresaId, series, gerencia, ie }: {
-  empresaId: string; series: SerieEmitidas[]; gerencia: boolean; ie?: string;
+export default function SeriesEmitidas({ empresaId, series, gerencia, ie, uf }: {
+  empresaId: string; series: SerieEmitidas[]; gerencia: boolean; ie?: string; uf: string;
 }) {
   const [estado, acao, enviando] = useActionState(salvarEmitidas, undefined);
   const form = useRef<HTMLFormElement>(null);
@@ -22,7 +22,7 @@ export default function SeriesEmitidas({ empresaId, series, gerencia, ie }: {
         <span className="selo-modelo">NF-e</span>
         <div>
           <h2 id="titulo-series" className="titulo-cartao">Captura por série</h2>
-          <p className="suave">Notas de saída emitidas pela empresa · SEFAZ-RN (SVRS), pela numeração de cada série{ie ? ` · IE ${ie}` : ""}</p>
+          <p className="suave">Notas de saída emitidas pela empresa · SEFAZ-{uf || "RN"} (SVRS), pela numeração de cada série{ie ? ` · IE ${ie}` : ""}</p>
         </div>
         <span className={`status ${ligadas ? "st-ok" : "st-alerta"}`}>
           {ligadas ? `${ligadas} ${ligadas === 1 ? "série ativa" : "séries ativas"}` : "Falta nota de referência"}

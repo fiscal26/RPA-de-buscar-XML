@@ -31,8 +31,7 @@ log = logging.getLogger("robo_xml")
 
 SVRS_NFE = {"1": "https://nfe.svrs.rs.gov.br/ws/NfeConsulta/NfeConsulta4.asmx",
             "2": "https://nfe-homologacao.svrs.rs.gov.br/ws/NfeConsulta/NfeConsulta4.asmx"}
-# UF (código da chave) cuja NF-e é autorizada pela SVRS e cujo caminho já foi preparado. Hoje: RN.
-UFS_ATENDIDAS = {"24": "RN"}
+# UFs atendidas: o RN e as da SVRS (nfce.SVRS_NFE) liberadas em monitor_nfe_emitidas.ufs_liberadas (nfce.ufs_atendidas).
 PASTA_EMITIDAS = "NF-e Emitidas"
 DENEGADA = {"110", "301", "302", "303"}
 ORIGEM = "nfe_emitidas"

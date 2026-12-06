@@ -1762,9 +1762,11 @@ def executar_nfce(cfg: dict, m: dict, privada, sessao_falsa=None, captcha_falso=
     import nfse
 
     base = {"series": [], "notas": []}
-    if str(m.get("cuf") or "") not in nfce.UFS_ATENDIDAS:
+    ufs = nfce.ufs_atendidas(nfce.SVRS_NFCE, (cfg.get("monitor_nfce") or {}).get("ufs_liberadas"))
+    if str(m.get("cuf") or "") not in ufs:
         return {**base, "status": "erro", "espera_minutos": 24 * 60,
-                "mensagem": f"A busca de NFC-e ainda não atende a UF de código {m.get('cuf') or '?'}."}
+                "mensagem": f"A busca de NFC-e ainda não atende a UF de código {m.get('cuf') or '?'}. "
+                            f"Hoje ela funciona para {nfce.lista_ufs(ufs)}."}
     try:
         pfx = cripto.decifrar_arquivo(m["pfx_cifrado"], privada)
         senha = cripto.decifrar(m["senha_cifrada"], privada)
@@ -1852,9 +1854,11 @@ def executar_nfe_emitidas(cfg: dict, m: dict, privada, sessao_falsa=None, portal
     import nfse
 
     base = {"series": [], "notas": []}
-    if str(m.get("cuf") or "") not in nfe_emitidas.UFS_ATENDIDAS:
+    ufs = nfce.ufs_atendidas(nfce.SVRS_NFE, (cfg.get("monitor_nfe_emitidas") or {}).get("ufs_liberadas"))
+    if str(m.get("cuf") or "") not in ufs:
         return {**base, "status": "erro", "espera_minutos": 24 * 60,
-                "mensagem": f"A busca de NF-e emitidas ainda não atende a UF de código {m.get('cuf') or '?'}."}
+                "mensagem": f"A busca de NF-e emitidas ainda não atende a UF de código {m.get('cuf') or '?'}. "
+                            f"Hoje ela funciona para {nfce.lista_ufs(ufs)}."}
     try:
         pfx = cripto.decifrar_arquivo(m["pfx_cifrado"], privada)
         senha = cripto.decifrar(m["senha_cifrada"], privada)

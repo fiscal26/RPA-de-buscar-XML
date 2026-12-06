@@ -103,3 +103,8 @@ tabelas `xml_nfe_emit_monitor`, `xml_nfe_emit_series`, `xml_nfe_emit_notas` e as
 - `python -m pytest -q tests/test_nfe_emitidas.py`: SVRS e portal de mentira (descoberta, 656, XML enviado,
   XML recusado, saída para gov.br, tarefa com o A1 cifrado, gravação no portal).
 - `servidor/testar_nfe_emitidas.py --pfx <A1> --chave <NF-e emitida> [--xml]`: teste real, sem portal e sem banco.
+
+## Outros estados da SVRS
+
+Prontos e desligados: liga-se cada UF em `monitor_nfe_emitidas.ufs_liberadas` (robô) e `NFE_EMITIDAS_UFS_LIBERADAS`
+(Vercel). Lista dos estados e passo a passo: seção 8 de `docs/APIS-E-REQUISITOS.md`.
