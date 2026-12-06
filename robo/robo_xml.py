@@ -1035,6 +1035,26 @@ class Portal:
             "p_mensagem": (r.get("mensagem") or "")[:500], "p_espera_minutos": r.get("espera_minutos") or 0,
             "p_reconsultado": bool(r.get("reconsultado"))}).json()
 
+    def pegar_nfe_emitidas(self, robo: str, maximo: int) -> list[dict]:
+        """Monitor NF-e emitidas: empresas cuja consulta venceu, com o A1 cifrado, as séries e o que falta."""
+        r = self._r("POST", "/rest/v1/rpc/xml_nfe_emit_pegar_monitor", json={"p_robo": robo, "p_max": maximo})
+        return r.json() or []
+
+    def confirmar_nfe_emitidas(self, tarefa: dict) -> bool:
+        return self._r("POST", "/rest/v1/rpc/xml_nfe_emit_confirmar",
+                       json={"p_id": tarefa["id"], "p_tentativa": tarefa["tentativa_id"]}).json() is True
+
+    def devolver_nfe_emitidas(self, tarefa: dict) -> bool:
+        return self._r("POST", "/rest/v1/rpc/xml_nfe_emit_devolver",
+                       json={"p_id": tarefa["id"], "p_tentativa": tarefa["tentativa_id"]}).json() is True
+
+    def concluir_nfe_emitidas(self, tarefa: dict, r: dict) -> int | None:
+        return self._r("POST", "/rest/v1/rpc/xml_nfe_emit_concluir", json={
+            "p_id": tarefa["id"], "p_tentativa": tarefa["tentativa_id"],
+            "p_series": r.get("series") or [], "p_notas": r.get("notas") or [], "p_status": r["status"],
+            "p_mensagem": (r.get("mensagem") or "")[:500], "p_espera_minutos": r.get("espera_minutos") or 0,
+            "p_reconsultado": bool(r.get("reconsultado"))}).json()
+
     def sinal(self, robo: str, info: dict):
         self._r("POST", "/rest/v1/xml_robos", json={"id": robo, "ultimo_sinal": agora(), "versao": VERSAO, "info": info},
                 headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
@@ -1086,6 +1106,7 @@ class Robo:
         self.em_paralelo: dict[tuple[str, str | None], dict] = {}  # (id, tentativa) -> NFS-e em andamento
         self.monitores_em_curso: dict[tuple[str, str | None], dict] = {}
         self.nfce_em_curso: dict[tuple[str, str | None], dict] = {}
+        self.emitidas_em_curso: dict[tuple[str, str | None], dict] = {}
         self._travas_empresa: dict[tuple, threading.Lock] = {}
 
     def enviar_historico_mei(self):
@@ -1121,6 +1142,10 @@ class Robo:
             threading.Thread(target=self._fila_paralela, name="fila-nfce", daemon=True,
                              args=("Monitor NFC-e", self.portal.pegar_nfce, self._um_nfce, self.nfce_em_curso,
                                    int(p.get("paralelo_nfce", 2)))).start()
+        if p.get("monitor_nfe_emitidas", False):
+            threading.Thread(target=self._fila_paralela, name="fila-nfe-emitidas", daemon=True,
+                             args=("Monitor NF-e emitidas", self.portal.pegar_nfe_emitidas, self._um_emitidas,
+                                   self.emitidas_em_curso, int(p.get("paralelo_nfe_emitidas", 2)))).start()
         while not self.parar:
             if "sefaz" not in filas:
                 time.sleep(p["intervalo_segundos"])
@@ -1386,6 +1411,38 @@ class Robo:
         log.info("   Monitor NFC-e %s -> %s: %s%s", m["nome"], r["status"], r.get("mensagem", ""),
                  f" ({novas} gravada(s) agora)" if novas else "")
 
+    def _um_emitidas(self, m: dict):
+        from nfce import ReservaNfcePerdida
+
+        if not m.get("tentativa_id") or not m.get("org_id"):
+            log.warning("Monitor NF-e emitidas sem identidade de escritório ou de tentativa. Confira a migração da fila.")
+            return
+
+        def confirmar_reserva():
+            if self.parar or not self.portal.confirmar_nfe_emitidas(m):
+                raise ReservaNfcePerdida
+
+        try:
+            confirmar_reserva()
+            r = executar_nfe_emitidas(self.cfg, m, self.privada, confirmar_reserva=confirmar_reserva)
+        except ReservaNfcePerdida:
+            log.info("   Monitor NF-e emitidas de %s perdeu a reserva.", m["nome"])
+            return
+        except Exception:
+            log.exception("Erro inesperado no Monitor NF-e emitidas de %s", m["nome"])
+            r = {"status": "erro", "mensagem": "Falha inesperada na consulta; o robô tenta de novo em 1 hora.",
+                 "series": [], "notas": [], "espera_minutos": 61}
+        try:
+            novas = self.portal.concluir_nfe_emitidas(m, r)
+        except Exception as e:
+            log.warning("   Monitor NF-e emitidas de %s não gravado no portal: %s", m["nome"], e)
+            return
+        if novas is None:
+            log.info("   Monitor NF-e emitidas de %s perdeu a reserva antes de concluir.", m["nome"])
+            return
+        log.info("   Monitor NF-e emitidas %s -> %s: %s%s", m["nome"], r["status"], r.get("mensagem", ""),
+                 f" ({novas} gravada(s) agora)" if novas else "")
+
     def processar_nfse(self, lote: list[dict]):
         """Uma a uma (modo de teste); no robô ligado, a fila da NFS-e roda em paralelo (_fila_paralela)."""
         for t in lote:
@@ -1475,6 +1532,13 @@ class Robo:
         for m in nfces:
             try:
                 self.portal.devolver_nfce(m)
+            except Exception:
+                pass
+        with self._trava:
+            emitidas = list(self.emitidas_em_curso.values())
+        for m in emitidas:
+            try:
+                self.portal.devolver_nfe_emitidas(m)
             except Exception:
                 pass
         self.executor.fechar()
@@ -1707,6 +1771,60 @@ def executar_nfce(cfg: dict, m: dict, privada, sessao_falsa=None, captcha_falso=
                 captcha = nfce_rn_consulta.DoisCaptcha(str(opc["doiscaptcha_chave"]))
             r = nfce.monitorar(cliente, m, cfg["pastas"]["destino"], opc, captcha=captcha, sessao_web=sessao_web,
                                confirmar_reserva=confirmar_reserva)
+    except (nfse.ErroADN, nfce.ErroNfce) as e:
+        texto = str(e)
+        if "certificado" in texto.lower():
+            return {**base, "status": "certificado", "mensagem": texto}
+        return {**base, "status": "erro", "mensagem": texto, "espera_minutos": 61}
+    finally:
+        del pfx, senha
+    return r.para_portal()
+
+
+# ====================================================================== Monitor NF-e emitidas
+def executar_nfe_emitidas(cfg: dict, m: dict, privada, sessao_falsa=None, portal_falso=None, *,
+                          confirmar_reserva=None) -> dict:
+    """Uma empresa do Monitor NF-e emitidas: abre o A1 (só na memória), procura as notas novas de cada série na
+    SVRS NF-e, consulta a situação, baixa o XML pelo Portal DF-e da SVRS e devolve o que gravar no portal."""
+    import nfce
+    import nfe_emitidas
+    import nfe_svrs_portal
+    import nfse
+
+    base = {"series": [], "notas": []}
+    if str(m.get("cuf") or "") not in nfe_emitidas.UFS_ATENDIDAS:
+        return {**base, "status": "erro", "espera_minutos": 24 * 60,
+                "mensagem": f"A busca de NF-e emitidas ainda não atende a UF de código {m.get('cuf') or '?'}."}
+    try:
+        pfx = cripto.decifrar_arquivo(m["pfx_cifrado"], privada)
+        senha = cripto.decifrar(m["senha_cifrada"], privada)
+    except cripto.SenhaIlegivel as e:
+        return {**base, "status": "certificado", "mensagem": f"Certificado não pôde ser aberto: {e}"}
+    opc = cfg.get("monitor_nfe_emitidas") or {}
+    try:
+        info = nfse.dados_do_certificado(pfx, senha)
+        validade = info["validade"]
+        if validade and validade.replace(tzinfo=validade.tzinfo or timezone.utc) < datetime.now(timezone.utc):
+            return {**base, "status": "certificado",
+                    "mensagem": f"O certificado A1 venceu em {validade:%d/%m/%Y}. Envie o certificado novo em Certificados."}
+        with nfse.contexto_tls(pfx, senha) as ctx:
+            if sessao_falsa is None:  # a SVRS usa certificados da ICP-Brasil, que não vêm no sistema
+                import nfe
+                cadeia = nfe.cadeia_icp_brasil(Path(cfg["chaves"]["privada"]).parent)
+                if cadeia:
+                    ctx.load_verify_locations(str(cadeia))
+            sessao = sessao_falsa or nfse.sessao_com_certificado(ctx)
+            if sessao_falsa is None:
+                sessao.headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            cliente = nfe_emitidas.ClienteSvrsNfe(sessao, ambiente=str(opc.get("ambiente", "1")),
+                                                  intervalo=float(opc.get("intervalo", 2.0)),
+                                                  limite=int(opc.get("limite_consultas", 150)))
+            portal = portal_falso
+            if portal is None and opc.get("baixar_xml", True):
+                def portal(chave):
+                    return nfe_svrs_portal.baixar_xml(sessao, chave)
+            r = nfe_emitidas.monitorar(cliente, m, cfg["pastas"]["destino"], opc, portal=portal,
+                                       confirmar_reserva=confirmar_reserva)
     except (nfse.ErroADN, nfce.ErroNfce) as e:
         texto = str(e)
         if "certificado" in texto.lower():

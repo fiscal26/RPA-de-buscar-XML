@@ -96,6 +96,9 @@ class Resposta:
 class ClienteSvrs:
     """Consulta de protocolo da NFC-e com o A1 da empresa. `sessao` é um requests.Session com o certificado."""
 
+    ENDERECOS = SVRS  # NF-e (55) usa os endereços da SVRS NF-e (nfe_emitidas.SVRS_NFE)
+    SERVICO = "a SVRS"
+
     def __init__(self, sessao, ambiente: str = "1", intervalo: float = 2.0, limite: int = 150, dormir=time.sleep):
         self.sessao = sessao
         self.ambiente = ambiente
@@ -118,11 +121,11 @@ class ClienteSvrs:
                  "</consSitNFe></nfeDadosMsg></soap12:Body></soap12:Envelope>")
         cab = {"Content-Type": f'application/soap+xml; charset=utf-8; action="{_ACAO}"'}
         try:
-            r = self.sessao.post(SVRS[self.ambiente], data=corpo.encode(), headers=cab, timeout=60)
+            r = self.sessao.post(self.ENDERECOS[self.ambiente], data=corpo.encode(), headers=cab, timeout=60)
         except Exception as e:  # rede, TLS
-            raise ErroNfce(f"sem contato com a SVRS: {e}") from e
+            raise ErroNfce(f"sem contato com {self.SERVICO}: {e}") from e
         if r.status_code in (403, 429, 503):
-            raise Pausa(f"a SVRS recusou a consulta (HTTP {r.status_code})")
+            raise Pausa(f"{self.SERVICO} recusou a consulta (HTTP {r.status_code})")
         return ler_resposta(r.content, chave)
 
     def achar(self, base: str, serie: str, numero: int) -> Resposta:
