@@ -1,0 +1,106 @@
+"""NF-e emitidas pelos clientes que chegam ao escritório pelo autXML.
+
+Quando o emissor da empresa põe o CNPJ do escritório no grupo autXML da nota, o Ambiente Nacional entrega o XML
+completo (procNFe, já autorizado) ao escritório pela Distribuição DF-e, com o A1 do escritório (NT 2014.002). É o
+mesmo serviço do Monitor Fiscal; aqui separamos, entre o que chega para o CNPJ do escritório, as notas EMITIDAS por
+empresas clientes. Vale só para notas emitidas depois que o cliente configurou o autXML.
+
+Funções puras (separar, autorizados) e uma rodada de consultas que respeita as regras do Ambiente Nacional
+(137 = nada novo, 656 = esperar 1 hora), com o cliente SOAP de nfe.py.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import nfe
+
+MAX_CONSULTAS = 20
+
+
+@dataclass
+class NotaAutxml:
+    chave: str
+    emitente: str
+    nsu: int
+    xml: bytes
+
+
+@dataclass
+class Separacao:
+    por_cliente: dict[str, list[NotaAutxml]] = field(default_factory=dict)
+    de_outras_empresas: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class Rodada:
+    ult_nsu: int = 0
+    max_nsu: int = 0
+    documentos: list = field(default_factory=list)
+    espera_minutos: int = 0
+    aviso: str = ""
+
+
+def _raiz(xml: bytes):
+    import xml.etree.ElementTree as ET
+
+    try:
+        return ET.fromstring(xml)
+    except ET.ParseError:
+        return None
+
+
+def autorizados(xml: bytes) -> set[str]:
+    """CNPJ/CPF do grupo autXML da nota."""
+    raiz = _raiz(xml)
+    if raiz is None:
+        return set()
+    saida = set()
+    for el in raiz.iter():
+        if nfe._local(el.tag) != "autXML":
+            continue
+        for filho in el:
+            if nfe._local(filho.tag) in ("CNPJ", "CPF") and (filho.text or "").strip():
+                saida.add(nfe._so_digitos(filho.text))
+    return saida
+
+
+def separar(documentos, cnpj_escritorio: str, clientes: set[str]) -> Separacao:
+    """Das notas completas que chegaram ao escritório, as emitidas por clientes com o escritório no autXML."""
+    escritorio = nfe._so_digitos(cnpj_escritorio)
+    s = Separacao()
+    vistas: set[str] = set()
+    for doc in documentos:
+        esquema = doc.esquema.lower()
+        if not (esquema.startswith("procnfe") or esquema.startswith("nfe")):
+            continue
+        nota = nfe.ler_nota(doc.xml)
+        if nota is None or nota.chave in vistas or nota.emitente_cnpj == escritorio:
+            continue
+        if escritorio not in autorizados(doc.xml):
+            continue
+        vistas.add(nota.chave)
+        if nota.emitente_cnpj in clientes:
+            s.por_cliente.setdefault(nota.emitente_cnpj, []).append(
+                NotaAutxml(nota.chave, nota.emitente_cnpj, doc.nsu, doc.xml))
+        else:
+            s.de_outras_empresas[nota.emitente_cnpj] = s.de_outras_empresas.get(nota.emitente_cnpj, 0) + 1
+    return s
+
+
+def rodada(cliente, ult_nsu: int, max_consultas: int = MAX_CONSULTAS) -> Rodada:
+    """Lê a Distribuição DF-e do escritório a partir de ult_nsu. `cliente.distribuicao(nsu) -> nfe.Retorno`."""
+    r = Rodada(ult_nsu=ult_nsu, max_nsu=ult_nsu)
+    for _ in range(max_consultas):
+        ret = cliente.distribuicao(r.ult_nsu)
+        if ret.cstat == "656":
+            r.espera_minutos = nfe.ESPERA_SEFAZ_MINUTOS
+            r.aviso = f"o Ambiente Nacional pediu para esperar 1 hora (656 {ret.motivo})".strip()
+            return r
+        if ret.cstat not in ("137", "138"):
+            raise nfe.ErroSefaz(f"{ret.cstat} {ret.motivo}".strip() or "resposta sem situação")
+        r.documentos.extend(ret.documentos)
+        r.ult_nsu = max(r.ult_nsu, ret.ult_nsu)
+        r.max_nsu = max(r.max_nsu, ret.max_nsu, r.ult_nsu)
+        if ret.cstat == "137" or r.ult_nsu >= r.max_nsu:
+            break
+    return r

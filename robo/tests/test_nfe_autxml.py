@@ -1,0 +1,109 @@
+"""NF-e emitidas pelos clientes que chegam ao escritório pelo autXML (Distribuição DF-e com o A1 do escritório),
+com um Ambiente Nacional de mentira (CNPJs fictícios)."""
+import base64
+import gzip
+
+import nfe
+import nfe_autxml as ax
+from nfce import dv
+
+ESCRITORIO = "44555666000199"
+CLIENTE = "11222333000181"
+OUTRO = "77888999000155"
+
+
+def chave(numero: int, cnpj: str = CLIENTE) -> str:
+    corpo = f"242611{cnpj}55001{numero:09d}1{numero:08d}"
+    return corpo + dv(corpo)
+
+
+def proc(ch: str, autorizados=(ESCRITORIO,), dest: str = "78592532002015") -> bytes:
+    aut = "".join(f"<autXML><CNPJ>{c}</CNPJ></autXML>" if len(c) == 14 else f"<autXML><CPF>{c}</CPF></autXML>"
+                  for c in autorizados)
+    return (f'<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><NFe><infNFe Id="NFe{ch}" versao="4.00">'
+            f"<ide><mod>55</mod><serie>1</serie><nNF>{int(ch[25:34])}</nNF><dhEmi>2026-11-30T10:15:00-03:00</dhEmi></ide>"
+            f"<emit><CNPJ>{ch[6:20]}</CNPJ><xNome>EMPRESA EXEMPLO</xNome></emit><dest><CNPJ>{dest}</CNPJ></dest>{aut}"
+            f"<total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe>"
+            f"<protNFe><infProt><chNFe>{ch}</chNFe><cStat>100</cStat><nProt>1</nProt></infProt></protNFe></nfeProc>").encode()
+
+
+def doc(nsu, xml, esquema="procNFe_v4.00.xsd"):
+    return nfe.Documento(nsu, esquema, xml)
+
+
+def test_le_os_autorizados_do_autxml_cnpj_e_cpf():
+    assert ax.autorizados(proc(chave(1), autorizados=(ESCRITORIO, "12345678909"))) == {ESCRITORIO, "12345678909"}
+    assert ax.autorizados(proc(chave(1), autorizados=())) == set()
+    assert ax.autorizados(b"<lixo") == set()
+
+
+def test_separa_por_cliente_so_as_notas_com_o_escritorio_no_autxml():
+    docs = [doc(1, proc(chave(1))),                                   # do cliente, com o escritório: entra
+            doc(2, proc(chave(2), autorizados=())),                   # do cliente, sem autXML: não é por aqui
+            doc(3, proc(chave(3, OUTRO))),                            # empresa que não é cliente das emitidas
+            doc(4, proc(chave(4, ESCRITORIO), autorizados=())),       # nota do próprio escritório
+            doc(5, b"<resNFe/>", "resNFe_v1.01.xsd"),                 # resumo: não é autXML
+            doc(6, proc(chave(1)))]                                   # repetida: entra uma vez só
+    s = ax.separar(docs, ESCRITORIO, {CLIENTE})
+    assert list(s.por_cliente) == [CLIENTE]
+    assert [n.chave for n in s.por_cliente[CLIENTE]] == [chave(1)]
+    assert s.por_cliente[CLIENTE][0].xml == proc(chave(1))
+    assert s.de_outras_empresas == {OUTRO: 1}
+
+
+class AmbienteFalso:
+    """Distribuição DF-e de mentira: devolve lotes por NSU e registra os pedidos."""
+
+    def __init__(self, lotes, cstat_fim="137", bloquear_em=None):
+        self.lotes, self.cstat_fim, self.bloquear_em, self.pedidos = lotes, cstat_fim, bloquear_em, []
+
+    def distribuicao(self, ult_nsu):
+        self.pedidos.append(ult_nsu)
+        if self.bloquear_em is not None and ult_nsu == self.bloquear_em:
+            return nfe.Retorno(cstat="656", motivo="Consumo Indevido", ult_nsu=ult_nsu)
+        if ult_nsu in self.lotes:
+            docs, ult, mx = self.lotes[ult_nsu]
+            return nfe.Retorno(cstat="138", motivo="Documento localizado", ult_nsu=ult, max_nsu=mx, documentos=docs)
+        return nfe.Retorno(cstat=self.cstat_fim, motivo="Nenhum documento localizado", ult_nsu=ult_nsu, max_nsu=ult_nsu)
+
+
+def test_rodada_segue_o_nsu_ate_o_fim_e_devolve_o_cursor():
+    amb = AmbienteFalso({0: ([doc(1, proc(chave(1)))], 1, 2), 1: ([doc(2, proc(chave(2)))], 2, 2)})
+    r = ax.rodada(amb, 0)
+    assert amb.pedidos == [0, 1]
+    assert (r.ult_nsu, r.max_nsu, r.espera_minutos) == (2, 2, 0)
+    assert [d.nsu for d in r.documentos] == [1, 2]
+
+
+def test_rodada_para_no_656_e_pede_uma_hora():
+    amb = AmbienteFalso({0: ([doc(1, proc(chave(1)))], 1, 5)}, bloquear_em=1)
+    r = ax.rodada(amb, 0)
+    assert r.espera_minutos == 61 and r.ult_nsu == 1
+    assert "656" in r.aviso
+
+
+def test_rodada_respeita_o_limite_de_consultas():
+    lotes = {i: ([doc(i + 1, proc(chave(i + 1)))], i + 1, 99) for i in range(10)}
+    amb = AmbienteFalso(lotes)
+    r = ax.rodada(amb, 0, max_consultas=3)
+    assert len(amb.pedidos) == 3 and r.ult_nsu == 3
+
+
+def test_resposta_inesperada_vira_erro_claro():
+    amb = AmbienteFalso({}, cstat_fim="589")
+    try:
+        ax.rodada(amb, 0)
+    except nfe.ErroSefaz as e:
+        assert "589" in str(e)
+    else:
+        raise AssertionError("devia recusar")
+
+
+def test_docs_em_base64_gzip_do_retorno_real_sao_lidos_pelo_mesmo_leitor():
+    xml = proc(chave(7))
+    zipado = base64.b64encode(gzip.compress(xml)).decode()
+    soap = (f'<retDistDFeInt xmlns="http://www.portalfiscal.inf.br/nfe"><cStat>138</cStat><ultNSU>7</ultNSU>'
+            f'<maxNSU>7</maxNSU><loteDistDFeInt><docZip NSU="7" schema="procNFe_v4.00.xsd">{zipado}</docZip>'
+            f"</loteDistDFeInt></retDistDFeInt>").encode()
+    s = ax.separar(nfe.ler_retorno(soap).documentos, ESCRITORIO, {CLIENTE})
+    assert [n.chave for n in s.por_cliente[CLIENTE]] == [chave(7)]

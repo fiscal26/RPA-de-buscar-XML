@@ -60,13 +60,13 @@ def _abrir_navegador(p):
              + "\nInstale o Google Chrome ou rode: .venv\\Scripts\\python.exe -m playwright install chromium")
 
 
-def _cadeia_do_site(pasta: Path) -> Path | None:
+def cadeia_do_site(pasta: Path, url: str = an.CONSULTA_NFE) -> Path | None:
     """ACs que o navegador do teste precisa para confiar no site da Receita: a lista da ICP-Brasil (ITI) e as
     intermediárias que o site não manda, buscadas pelo AIA. Só entrega ao navegador depois de conferir, com a
     verificação ligada, que a cadeia fecha numa raiz já confiável."""
     import requests
 
-    endereco = urlparse(an.CONSULTA_NFE)
+    endereco = urlparse(url)
     host, porta = endereco.hostname or "", endereco.port or 443
     icp = nfe.cadeia_icp_brasil(pasta)
     if icp is None:
@@ -83,7 +83,7 @@ def _cadeia_do_site(pasta: Path) -> Path | None:
         print(f"   aviso: {aviso}")
     for c in extras:
         print(f"   AC intermediária buscada: {c.subject.rfc4514_string()}")
-    destino = an.juntar_pem(pasta / "cadeia-navegador.pem", [icp] if icp else [], extras)
+    destino = an.juntar_pem(pasta / f"cadeia-{host}.pem", [icp] if icp else [], extras)
     ctx = ssl.create_default_context()
     ctx.load_verify_locations(cafile=str(destino))
     try:
@@ -143,7 +143,7 @@ def main() -> int:
     saida = AQUI.parent.parent / "teste_nfe_emitidas" / "an_completa" / chave
     saida.mkdir(parents=True, exist_ok=True)
 
-    cadeia = _cadeia_do_site(saida.parent.parent)
+    cadeia = cadeia_do_site(saida.parent.parent)
     os.environ.update(an.ambiente_com_cadeia(dict(os.environ), cadeia))
 
     from playwright.sync_api import Error as ErroPlaywright

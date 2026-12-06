@@ -23,6 +23,23 @@ escritório. Quando a empresa já faz isso, a captura por série serve só para 
 Notas com mais de **180 dias** saem da consulta completa da SEFAZ (fica só o resumo); por isso o robô só tenta
 baixar o XML de notas desse período. Para notas antigas, envie o XML pela tela.
 
+## Caminho do XML decidido em 06/12/2026: autXML + Serpro (NFE.io)
+
+Testes reais de 06/12: o Portal DF-e da SVRS exige login gov.br e o Portal Nacional pede hCaptcha, que recusa
+navegador controlado por programa (e o 2Captcha deixou de oferecer hCaptcha em 2025). O robô não tenta contornar
+captcha. A Dra. Marcella escolheu:
+
+| Notas | Caminho | Módulo | Teste local |
+|---|---|---|---|
+| Novas (depois que o cliente põe o CNPJ do escritório no autXML do emissor) | Distribuição DF-e com o A1 do **escritório**; o Ambiente Nacional entrega o procNFe completo a quem está no autXML (NT 2014.002) | `nfe_autxml.py` (`separar`, `rodada`) | `servidor/testar_autxml.py` |
+| Antigas (antes do autXML) | Consulta pela chave na NFE.io, base do Serpro (V3 devolve o nfeProc como o Serpro entrega). Cobrada por consulta; só as que estão "sem XML" | `nfeio.py` (`ClienteNfeio.xml`) | `servidor/testar_nfeio.py` |
+
+Segredos: senha do A1 pedida na tela; Chave de Dados da NFE.io na variável `NFEIO_CHAVE` ou na tela. Nada no Git.
+
+Ainda falta (depois do teste real dela): ligar as duas fontes à fila do robô e ao painel (origem da nota: autXML,
+Serpro ou enviada), guardar a Chave de Dados cifrada na configuração do escritório e, se o CNPJ do escritório
+também estiver no Monitor Fiscal, não gravar as notas do autXML como "recebidas" do escritório.
+
 ## Como a busca funciona
 
 Igual ao NFC-e (`nfce.descobrir`): na primeira vez olha `historico` números para trás da referência (padrão 100,
@@ -55,6 +72,8 @@ tabelas `xml_nfe_emit_monitor`, `xml_nfe_emit_series`, `xml_nfe_emit_notas` e as
 
 ## Testes
 
+- `python -m pytest -q tests/test_nfe_autxml.py tests/test_nfeio.py`: autXML (separação por cliente, NSU, 656) e
+  NFE.io (cabeçalho sem Bearer, 404, mensagens de erro), com serviços de mentira.
 - `python -m pytest -q tests/test_nfe_an_consulta.py`: leitura das páginas da consulta completa do Portal Nacional
   (captcha, campo da chave, abas, contagem de produtos), sem levar dados da nota para a tela.
 - `python -m pytest -q tests/test_nfe_emitidas.py`: SVRS e portal de mentira (descoberta, 656, XML enviado,
