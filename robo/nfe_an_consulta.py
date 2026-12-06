@@ -1,0 +1,160 @@
+"""Leitura das páginas da consulta completa da NF-e no Portal Nacional (www.nfe.fazenda.gov.br), para o teste local
+servidor/testar_nfe_completa_an.py.
+
+Só funções puras: recebem o HTML e devolvem um resumo que pode ir para a tela e para o chat, porque guarda apenas
+endereço, nomes de campos, textos de botões e abas, contagem de produtos e a mensagem de erro do portal. Nada de
+nome, CNPJ, valor ou produto da nota.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from urllib.parse import urlparse
+
+CONSULTA_COMPLETA = "https://www.nfe.fazenda.gov.br/portal/consultaRecaptcha.aspx?tipoConsulta=completa&tipoConteudo=XbSeqxE8pl8="
+ORIGENS_CERTIFICADO = (
+    "https://www.nfe.fazenda.gov.br",
+    "https://sso.acesso.gov.br",
+    "https://certificado.sso.acesso.gov.br",
+)
+PLAYWRIGHT_MINIMO = (1, 46)
+
+_ABA = re.compile(r"aba|tab", re.I)
+_ERRO = re.compile(r"erro|mensage|alert|aviso", re.I)
+_PRODUTOS = re.compile(r"produtos\s+e\s+servi", re.I)
+_DOWNLOAD = re.compile(r"download|baixar", re.I)
+_CHAVE = re.compile(r"chave", re.I)
+
+
+@dataclass
+class ResumoPagina:
+    endereco: str
+    titulo: str = ""
+    captcha: str = ""
+    campo_chave: str = ""
+    botoes: list[str] = field(default_factory=list)
+    abas: list[str] = field(default_factory=list)
+    produtos: int = 0
+    download: str = ""
+    erro: str = ""
+
+    @property
+    def tem_produtos(self) -> bool:
+        return any(_PRODUTOS.search(a) for a in self.abas)
+
+    def texto(self) -> str:
+        linhas = [self.endereco, f"   título: {self.titulo or '-'}", f"   captcha: {self.captcha or 'não'}",
+                  f"   campo da chave: {self.campo_chave or 'não'}",
+                  f"   botões: {', '.join(self.botoes[:15]) or 'nenhum'}",
+                  f"   abas: {', '.join(self.abas) or 'nenhuma'}"]
+        if self.tem_produtos:
+            linhas.append(f"   produtos na nota: {self.produtos}")
+        if self.download:
+            linhas.append(f"   botão de download: {self.download}")
+        if self.erro:
+            linhas.append(f"   mensagem do portal: {self.erro}")
+        return "\n".join(linhas)
+
+
+def _limpo(texto: str) -> str:
+    return re.sub(r"\s+", " ", texto or "").strip()
+
+
+def _doc(html: str):
+    import lxml.html
+
+    if not html.strip():
+        return None
+    return lxml.html.fromstring(html)
+
+
+def captcha(html: str) -> str:
+    baixo = (html or "").lower()
+    if "hcaptcha" in baixo or "h-captcha" in baixo:
+        return "hCaptcha"
+    if "recaptcha" in baixo:
+        return "reCAPTCHA"
+    return ""
+
+
+def playwright_aceita_certificado(versao: str) -> bool:
+    partes = re.findall(r"\d+", versao or "")
+    if len(partes) < 2:
+        return False
+    return (int(partes[0]), int(partes[1])) >= PLAYWRIGHT_MINIMO
+
+
+def _botoes(doc) -> list[str]:
+    textos = []
+    for el in doc.iter("input", "button"):
+        padrao = "submit" if el.tag == "button" else ""
+        tipo = (el.get("type") or padrao).lower()
+        if tipo not in ("submit", "button", "image"):
+            continue
+        t = _limpo(el.get("value") or el.text_content() or el.get("title") or el.get("alt") or "")
+        if t and t not in textos:
+            textos.append(t)
+    return textos
+
+
+def _abas(doc) -> list[str]:
+    abas = []
+    for a in doc.iter("a"):
+        alvo = a.get("href") or ""
+        pai = a.getparent()
+        avo = pai.getparent() if pai is not None else None
+        perto = " ".join(x.get("id", "") + " " + x.get("class", "") for x in (pai, avo) if x is not None)
+        if alvo.startswith("#") and (_ABA.search(alvo) or _ABA.search(perto)):
+            t = _limpo(a.text_content())
+            if t and t not in abas:
+                abas.append(t)
+    return abas
+
+
+def _campo_chave(doc) -> str:
+    for el in doc.iter("input"):
+        if (el.get("type") or "text").lower() != "text":
+            continue
+        nome = (el.get("id") or "") + " " + (el.get("name") or "")
+        if _CHAVE.search(nome) or el.get("maxlength") == "44":
+            return el.get("id") or el.get("name") or ""
+    return ""
+
+
+def _erro(doc) -> str:
+    for el in doc.iter("span", "div", "p", "li"):
+        marca = (el.get("id") or "") + " " + (el.get("class") or "")
+        if _ERRO.search(marca):
+            t = _limpo(el.text_content())
+            if t:
+                return t[:300]
+    return ""
+
+
+def _produtos(doc) -> int:
+    for a in doc.iter("a"):
+        alvo = a.get("href") or ""
+        if not (alvo.startswith("#") and _PRODUTOS.search(a.text_content())):
+            continue
+        aba = doc.get_element_by_id(alvo[1:], None)
+        if aba is not None:
+            return len(aba.xpath(".//table[contains(concat(' ', normalize-space(@class), ' '), ' toggle ')]"))
+    return 0
+
+
+def resumir(url: str, html: str) -> ResumoPagina:
+    u = urlparse(url)
+    r = ResumoPagina(endereco=f"{u.hostname or ''}{u.path}")
+    doc = _doc(html or "")
+    if doc is None:
+        return r
+    titulo = doc.find(".//title")
+    r.titulo = _limpo(titulo.text_content()) if titulo is not None else ""
+    r.captcha = captcha(html)
+    r.campo_chave = _campo_chave(doc)
+    r.botoes = _botoes(doc)
+    r.abas = _abas(doc)
+    r.produtos = _produtos(doc) if r.tem_produtos else 0
+    r.download = next((b for b in r.botoes if _DOWNLOAD.search(b)), "")
+    r.erro = _erro(doc)
+    return r
