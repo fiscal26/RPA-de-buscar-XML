@@ -45,18 +45,29 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pfx", required=True, help="certificado A1 do escritório (.pfx/.p12)")
     ap.add_argument("--clientes", default="", help="CNPJs dos clientes, separados por vírgula (opcional)")
+    ap.add_argument("--cpf", default="",
+                    help="consultar como este CPF (o que aparece no autXML das notas), em vez do CNPJ do certificado")
     ap.add_argument("--uf", default="24", help="código da UF do escritório (padrão 24 = RN)")
     ap.add_argument("--nsu", type=int, default=None, help="começar deste NSU (padrão: onde parou, ou 0)")
     ap.add_argument("--max", type=int, default=nfe_autxml.MAX_CONSULTAS, help="máximo de consultas nesta rodada")
     a = ap.parse_args()
 
     pfx = Path(a.pfx).read_bytes()
-    senha = getpass.getpass("Senha do certificado do escritório (não aparece na tela): ")
+    senha = getpass.getpass("Senha do certificado (não aparece na tela): ")
     info = nfse.dados_do_certificado(pfx, senha)
-    escritorio = nfse.so_digitos(info.get("cnpj") or "")
-    if len(escritorio) != 14:
-        sys.exit("Este certificado não é um e-CNPJ: o autXML precisa do A1 do escritório (CNPJ).")
-    print(f"Certificado: {info.get('nome', '')} · CNPJ {escritorio} · validade {info.get('validade')}")
+    doc_cert = nfse.so_digitos(info.get("cnpj") or info.get("cpf") or "")
+    print(f"Certificado: {info.get('nome', '')} · {'CNPJ' if len(doc_cert) == 14 else 'CPF'} {doc_cert} · "
+          f"validade {info.get('validade')}")
+    cpf = nfse.so_digitos(a.cpf)
+    if a.cpf and len(cpf) != 11:
+        sys.exit("O --cpf precisa de 11 dígitos.")
+    if cpf:
+        responsavel = _responsavel(pfx, senha)
+        print(f"   CPF do responsável gravado no certificado: {_mascara(responsavel) if responsavel else 'nenhum'}"
+              f" · é o mesmo do --cpf: {'SIM' if responsavel == cpf else 'NÃO'}")
+    escritorio = cpf or doc_cert
+    if len(escritorio) not in (11, 14):
+        sys.exit("Não achei o CNPJ/CPF no certificado.")
 
     saida = AQUI.parent.parent / "teste_nfe_emitidas" / "autxml"
     saida.mkdir(parents=True, exist_ok=True)
@@ -69,7 +80,8 @@ def main() -> int:
         if cadeia:
             ctx.load_verify_locations(str(cadeia))
         cliente = nfe.ClienteNfe(nfse.sessao_com_certificado(ctx), escritorio, uf=a.uf)
-        print(f"\nDistribuição DF-e do escritório a partir do NSU {inicio} (até {a.max} consultas)")
+        quem = f"do CPF {_mascara(escritorio)}" if len(escritorio) == 11 else "do escritório"
+        print(f"\nDistribuição DF-e {quem} a partir do NSU {inicio} (até {a.max} consultas)")
         try:
             r = nfe_autxml.rodada(cliente, inicio, max_consultas=a.max)
         except nfe.ErroSefaz as e:
@@ -83,7 +95,7 @@ def main() -> int:
     emitentes = clientes or {n.emitente_cnpj for d in r.documentos if (n := _emitente(d))}
     s = nfe_autxml.separar(r.documentos, escritorio, emitentes)
     if not s.por_cliente:
-        print("\n   Nenhuma nota com o CNPJ do escritório no autXML nesta leitura.")
+        print("\n   Nenhuma nota com este CNPJ/CPF no autXML nesta leitura.")
     for cnpj, notas in sorted(s.por_cliente.items()):
         pasta = saida / cnpj
         pasta.mkdir(exist_ok=True)
@@ -98,6 +110,17 @@ def main() -> int:
         print(f"   outra empresa {cnpj}: {qtd} nota(s) com o escritório no autXML (fora da lista --clientes)")
     print(f"\nArquivos em {saida} (ficam só no seu computador)")
     return 0
+
+
+def _responsavel(pfx: bytes, senha: str) -> str:
+    from cryptography.hazmat.primitives.serialization import pkcs12
+
+    _, cert, _ = pkcs12.load_key_and_certificates(pfx, senha.encode() if senha else None)
+    return nfe_autxml.cpf_do_responsavel(cert)
+
+
+def _mascara(cpf: str) -> str:
+    return f"***.{cpf[3:6]}.{cpf[6:9]}-**" if len(cpf) == 11 else cpf
 
 
 def _emitente(doc):

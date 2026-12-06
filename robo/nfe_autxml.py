@@ -64,6 +64,28 @@ def autorizados(xml: bytes) -> set[str]:
     return saida
 
 
+OID_RESPONSAVEL = "2.16.76.1.3.4"  # ICP-Brasil: nascimento (8) + CPF do responsável (11) + NIS + RG + órgão
+
+
+def cpf_do_responsavel(cert) -> str:
+    """CPF do responsável gravado num e-CNPJ da ICP-Brasil (vazio se não houver)."""
+    from cryptography import x509
+
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except x509.ExtensionNotFound:
+        return ""
+    for nome in san.get_values_for_type(x509.OtherName):
+        if nome.type_id.dotted_string != OID_RESPONSAVEL:
+            continue
+        valor = nome.value
+        # DER: tag + tamanho (curto) + conteúdo; ICP-Brasil usa OCTET STRING, PrintableString ou UTF8String
+        texto = valor[2:].decode("latin-1") if len(valor) > 2 and valor[1] < 0x80 else ""
+        cpf = nfe._so_digitos(texto[8:19])
+        return cpf if len(cpf) == 11 and cpf.strip("0") else ""
+    return ""
+
+
 def separar(documentos, cnpj_escritorio: str, clientes: set[str]) -> Separacao:
     """Das notas completas que chegaram ao escritório, as emitidas por clientes com o escritório no autXML."""
     escritorio = nfe._so_digitos(cnpj_escritorio)

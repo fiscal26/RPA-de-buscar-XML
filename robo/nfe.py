@@ -282,8 +282,13 @@ class ClienteNfe:
     def _dist(self, pedido: str, tentativas: int = 3) -> Retorno:
         corpo = (f'<nfeDistDFeInteresse xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe"><nfeDadosMsg>'
                  f'<distDFeInt xmlns="{NS}" versao="1.01"><tpAmb>{self.ambiente}</tpAmb><cUFAutor>{self.uf}</cUFAutor>'
-                 f"<CNPJ>{self.cnpj}</CNPJ>{pedido}</distDFeInt></nfeDadosMsg></nfeDistDFeInteresse>")
+                 f"{self._interessado()}{pedido}</distDFeInt></nfeDadosMsg></nfeDistDFeInteresse>")
         return ler_retorno(self._post(DISTRIBUICAO[self.ambiente], _ACAO_DIST, corpo, tentativas))
+
+    def _interessado(self) -> str:
+        # A Distribuição DF-e aceita o interessado por CPF (11 dígitos) ou CNPJ; o autXML pode trazer um ou outro.
+        tag = "CPF" if len(self.cnpj) == 11 else "CNPJ"
+        return f"<{tag}>{self.cnpj}</{tag}>"
 
     def distribuicao(self, ult_nsu: int) -> Retorno:
         return self._dist(f"<distNSU><ultNSU>{ult_nsu:015d}</ultNSU></distNSU>")
