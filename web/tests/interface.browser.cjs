@@ -566,7 +566,7 @@ async function acessivel(page, seletor = 'main') {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`${url}/painel/monitor/empresa-3`);
     const main = page.locator('main');
-    await main.getByText('a ciência da operação ainda não pôde ser registrada', { exact: false }).waitFor();
+    await main.getByText('Não foi possível contato com o Ambiente Nacional da NF-e.', { exact: true }).waitFor();
     const visivel = await main.evaluate((el) => el.innerText);
     assert.doesNotMatch(visivel, /HTTPSConnectionPool|SSLError|CERTIFICATE_VERIFY_FAILED|asmx/, 'nada técnico à vista');
     const detalhe = main.locator('details.detalhe-tecnico');

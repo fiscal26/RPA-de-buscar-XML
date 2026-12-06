@@ -420,8 +420,8 @@ Rodada pedida pela Dra. Marcella a partir de prints do preview do PR #64 (tema e
   baixo; antes saía "Dezembroainda não consultado". Teste de interface confere as duas linhas.
 - **Erro técnico do robô na tela:** o Monitor Fiscal mostrava o erro bruto do Python (HTTPSConnectionPool,
   SSLError, CERTIFICATE_VERIFY_FAILED). `lib/mensagens.ts` (`mensagemParaTela`) troca por uma frase
-  simples ("a ciência da operação ainda não pôde ser registrada (sem contato com o Ambiente Nacional da
-  NF-e). O robô tenta de novo na próxima consulta.") e `components/ui/MensagemRobo.tsx` guarda o texto
+  mensagem de erro curta, por decisão da Dra. Marcella: "Não foi possível contato com o Ambiente Nacional
+  da NF-e." (ou com a SEFAZ / o Portal Nacional, conforme o serviço do erro), em vermelho, e `components/ui/MensagemRobo.tsx` guarda o texto
   original num "Detalhes técnicos (para o suporte)" recolhido. Aplicado no histórico da empresa do Monitor
   NF-e, no "Ver detalhe" da lista do Monitor, no aviso do Monitor NFC-e e nas mensagens das tarefas de
   Agendamentos. Mensagens comuns não mudam. Testes: `tests/mensagens.test.cjs` (3) e um teste de interface.

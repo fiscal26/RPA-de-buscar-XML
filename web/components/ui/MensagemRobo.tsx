@@ -5,7 +5,7 @@ export default function MensagemRobo({ texto, className }: { texto: string | nul
   const m = mensagemParaTela(texto);
   if (!m.texto) return null;
   return (
-    <span className={`mensagem-robo ${className ?? ""}`}>
+    <span className={`mensagem-robo${m.tecnico ? " mensagem-erro" : ""} ${className ?? ""}`}>
       <span>{m.texto}</span>
       {m.tecnico && (
         <details className="detalhe-tecnico">

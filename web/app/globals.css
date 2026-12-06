@@ -1550,6 +1550,7 @@ a.item-menu .icone { color: var(--suave); }
 
 /* Mensagem do robô: frase simples na tela; o erro técnico original fica recolhido para o suporte */
 .mensagem-robo { display: inline; }
+.mensagem-erro > span:first-child { color: var(--erro); font-weight: 600; }
 .mensagem-bloco { margin: 0.25rem 0 0.5rem; }
 .detalhe-tecnico { margin: 0.35rem 0 0; font-size: 0.8rem; }
 .detalhe-tecnico summary { display: inline-flex; margin: 0; font-weight: 500; font-size: 0.8rem; color: var(--suave); text-decoration: underline; text-underline-offset: 3px; }
