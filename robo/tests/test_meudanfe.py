@@ -146,3 +146,33 @@ def test_baixar_repassa_o_erro_que_vale_para_todas_as_notas():
     with pytest.raises(meudanfe.ErroMeuDanfe) as e:
         meudanfe.baixar(_cliente(HttpFalso(Resposta(402)))[0], chave(2822))
     assert e.value.interromper
+
+
+def test_chaves_digitadas_aceita_virgula_espaco_e_varios_argumentos():
+    a, b = chave(2819), chave(2820)
+    assert meudanfe.chaves_digitadas([f"{a},{b}"]) == ([a, b], [])
+    assert meudanfe.chaves_digitadas([f"{a},", b, a]) == ([a, b], [])
+
+
+def test_chave_que_o_powershell_virou_numero_explica_as_aspas():
+    chaves, problemas = meudanfe.chaves_digitadas(["2.4261109415886E+43"])
+    assert chaves == [] and "aspas" in problemas[0]
+    chaves, problemas = meudanfe.chaves_digitadas(["2426110941588643"])
+    assert chaves == [] and "44 dígitos" in problemas[0]
+
+
+def test_resumo_do_xml_mostra_o_que_veio_sem_os_dados_da_nota():
+    ch = chave(2819)
+    r = meudanfe.resumo_do_xml(proc(ch))
+    assert r["raiz"] == "nfeProc" and r["protocolo"] and not r["assinatura"] and r["bytes"] == len(proc(ch))
+    assert meudanfe.resumo_do_xml(assinado(ch))["assinatura"]
+    nfe_solta = b'<NFe xmlns="http://www.portalfiscal.inf.br/nfe"><infNFe Id="NFe1"/></NFe>'
+    assert meudanfe.resumo_do_xml(nfe_solta)["raiz"] == "NFe" and not meudanfe.resumo_do_xml(nfe_solta)["protocolo"]
+    assert meudanfe.resumo_do_xml(b"nao e xml")["raiz"] == "(não é XML)"
+
+
+def test_cliente_guarda_os_dados_do_download_sem_o_conteudo():
+    ch = chave(2822)
+    c = _cliente(HttpFalso(Resposta(200, {"status": "OK"}), _xml(ch)))[0]
+    c.xml(ch)
+    assert c.ultimo_download == {"name": f"{ch}.xml", "type": "NFE", "format": "xml"}

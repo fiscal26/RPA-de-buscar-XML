@@ -61,6 +61,7 @@ class ClienteMeuDanfe:
         self.intervalo = max(INTERVALO_MINIMO, float(intervalo))
         self.max_consultas = max(1, int(max_consultas))
         self.timeout = timeout
+        self.ultimo_download: dict = {}  # name, type e format do último download (sem o XML), para diagnóstico
 
     def _pedir(self, metodo: str, caminho: str) -> dict:
         r = getattr(self.http, metodo)(f"{self.api}/{caminho}",
@@ -106,7 +107,9 @@ class ClienteMeuDanfe:
         if status != "OK":
             raise ErroMeuDanfe(f"o Meu Danfe deu uma resposta inesperada (situação {status or 'vazia'})")
         self.dormir(self.intervalo)
-        return _conteudo(self._pedir("get", f"fd/get/xml/{chave}"))
+        dados = self._pedir("get", f"fd/get/xml/{chave}")
+        self.ultimo_download = {k: dados.get(k) for k in ("name", "type", "format")}
+        return _conteudo(dados)
 
 
 def _conteudo(dados: dict) -> bytes:
@@ -138,3 +141,36 @@ def baixar(cliente: ClienteMeuDanfe, chave: str) -> Resultado:
     if problema:
         return Resultado(problema=problema.replace("o XML baixado", "o XML do Meu Danfe"))
     return Resultado(xml=conteudo)
+
+
+def chaves_digitadas(textos: list[str]) -> tuple[list[str], list[str]]:
+    """Chaves de 44 dígitos digitadas na linha de comando (separadas por vírgula, espaço ou em vários argumentos),
+    sem repetir, e o que não pôde ser lido."""
+    chaves: list[str] = []
+    problemas: list[str] = []
+    for parte in re.split(r"[\s,;]+", " ".join(textos)):
+        if not parte:
+            continue
+        if re.search(r"\d[.,]\d+E\+?\d+", parte, re.I):
+            problemas.append(f"{parte}: o PowerShell transformou a chave em número; coloque as chaves entre aspas, "
+                             'ex.: --chave "chave1,chave2"')
+            continue
+        digitos = re.sub(r"\D", "", parte)
+        if len(digitos) != 44:
+            problemas.append(f"{parte}: a chave de acesso precisa de 44 dígitos; no PowerShell, use aspas")
+        elif digitos not in chaves:
+            chaves.append(digitos)
+    return chaves, problemas
+
+
+def resumo_do_xml(conteudo: bytes) -> dict:
+    """O que veio no arquivo (raiz, protocolo, assinatura, tamanho), sem nenhum dado da nota."""
+    import xml.etree.ElementTree as ET
+
+    try:
+        raiz = ET.fromstring(conteudo)
+    except ET.ParseError:
+        return {"raiz": "(não é XML)", "protocolo": False, "assinatura": False, "bytes": len(conteudo)}
+    nomes = {el.tag.rsplit("}", 1)[-1] for el in raiz.iter() if isinstance(el.tag, str)}
+    return {"raiz": raiz.tag.rsplit("}", 1)[-1], "protocolo": "infProt" in nomes, "assinatura": "Signature" in nomes,
+            "bytes": len(conteudo)}
