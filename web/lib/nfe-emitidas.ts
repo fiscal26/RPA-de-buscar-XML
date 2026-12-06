@@ -1,6 +1,6 @@
 // Monitor Fiscal · NF-e (55) emitidas: as notas de saída que a empresa emite.
 // O robô descobre as notas pela numeração de cada série (consulta de protocolo da SVRS NF-e com o A1 do emitente),
-// confere a situação e baixa o XML autorizado pela consulta completa do Portal DF-e da SVRS.
+// confere a situação e baixa o XML autorizado pela chave na API do Meu Danfe (robo/meudanfe.py).
 import { dvChave } from "./nfce";
 
 export type EmpresaEmitidas = {

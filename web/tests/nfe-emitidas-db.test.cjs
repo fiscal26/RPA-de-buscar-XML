@@ -6,6 +6,7 @@ const { PGlite } = require("@electric-sql/pglite");
 const { pgcrypto } = require("@electric-sql/pglite/contrib/pgcrypto");
 
 const mig = fs.readFileSync(path.join(__dirname, "../supabase/migrations/20261206120000_monitor_nfe_emitidas.sql"), "utf8");
+const migQualquerData = fs.readFileSync(path.join(__dirname, "../supabase/migrations/20261207120000_nfe_emitidas_xml_qualquer_data.sql"), "utf8");
 const schemaInteiro = fs.readFileSync(path.join(__dirname, "../supabase/schema.sql"), "utf8");
 const schema = schemaInteiro.split("-- Cadastro MEI por CNPJ, integração NFS-e e reprocessamento")[0];
 const org = "00000000-0000-4000-8000-000000000001";
@@ -28,6 +29,8 @@ async function banco() {
   await db.exec(schema);
   await db.exec(mig);
   await db.exec(mig); // reaplicável
+  await db.exec(migQualquerData);
+  await db.exec(migQualquerData); // reaplicável
   await db.exec(`insert into auth.users values('${gestor}'),('${estranho}');
     insert into organizacoes(id,nome) values('${org}','A'),('${outra}','B');
     insert into perfis(id,org_id,nome,email,papel) values ('${gestor}','${org}','Gestor','g@example.test','gestor'),
@@ -47,6 +50,24 @@ const disponivel = (db) => db.exec("update xml_nfe_emit_monitor set proxima_cons
 test("schema.sql traz a mesma migração das NF-e emitidas", () => {
   const corpo = mig.split("begin;\n")[1].split("notify pgrst")[0];
   assert.ok(schemaInteiro.includes(corpo));
+});
+
+test("schema.sql traz a migração do XML em qualquer data", () => {
+  const corpo = migQualquerData.split("create or replace function")[1].split("notify pgrst")[0];
+  assert.ok(schemaInteiro.includes(corpo));
+});
+
+test("nota antiga sem XML também volta para o robô buscar; a que já está na pasta não", async () => {
+  const db = await banco();
+  try {
+    await db.exec(`insert into xml_nfe_emit_notas(org_id, chave, cnpj, serie, numero, emissao, situacao, arquivos)
+      values ('${org}','${chave(5000)}','${cnpj}','001',5000, now() - interval '400 days','autorizada', false),
+             ('${org}','${chave(5001)}','${cnpj}','001',5001, now() - interval '400 days','autorizada', true)`);
+    const l = await reservar(db);
+    assert.deepEqual(l.documentos.map((d) => [d.numero, d.xml]), [[5000, null]]);
+  } finally {
+    await db.close();
+  }
 });
 
 test("fila entrega a série ligada com o A1 da matriz; concluir grava notas, XML e série", async () => {

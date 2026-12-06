@@ -27,6 +27,7 @@ import argparse
 import calendar
 import hashlib
 import logging
+import os
 import re
 import signal
 import socket
@@ -1782,13 +1783,29 @@ def executar_nfce(cfg: dict, m: dict, privada, sessao_falsa=None, captcha_falso=
 
 
 # ====================================================================== Monitor NF-e emitidas
+def portal_das_emitidas(opc: dict, sessao, ambiente=None, *, http=None, dormir=time.sleep):
+    """De onde vem o XML das NF-e emitidas: a API do Meu Danfe, se há API Key (variável MEUDANFE_API_KEY ou
+    `meudanfe_chave` na configuração); senão, o Portal DF-e da SVRS com o A1. None = download desligado."""
+    import meudanfe
+    import nfe_svrs_portal
+
+    if not opc.get("baixar_xml", True):
+        return None
+    ambiente = os.environ if ambiente is None else ambiente
+    api_key = (ambiente.get("MEUDANFE_API_KEY") or opc.get("meudanfe_chave") or "").strip()
+    if api_key:
+        cliente = meudanfe.ClienteMeuDanfe(api_key, http=http, dormir=dormir,
+                                           intervalo=float(opc.get("intervalo_meudanfe", 2.0)))
+        return lambda chave: meudanfe.baixar(cliente, chave)
+    return lambda chave: nfe_svrs_portal.baixar_xml(sessao, chave)
+
+
 def executar_nfe_emitidas(cfg: dict, m: dict, privada, sessao_falsa=None, portal_falso=None, *,
                           confirmar_reserva=None) -> dict:
     """Uma empresa do Monitor NF-e emitidas: abre o A1 (só na memória), procura as notas novas de cada série na
-    SVRS NF-e, consulta a situação, baixa o XML pelo Portal DF-e da SVRS e devolve o que gravar no portal."""
+    SVRS NF-e, consulta a situação, baixa o XML (Meu Danfe ou Portal DF-e da SVRS) e devolve o que gravar no portal."""
     import nfce
     import nfe_emitidas
-    import nfe_svrs_portal
     import nfse
 
     base = {"series": [], "notas": []}
@@ -1819,10 +1836,7 @@ def executar_nfe_emitidas(cfg: dict, m: dict, privada, sessao_falsa=None, portal
             cliente = nfe_emitidas.ClienteSvrsNfe(sessao, ambiente=str(opc.get("ambiente", "1")),
                                                   intervalo=float(opc.get("intervalo", 2.0)),
                                                   limite=int(opc.get("limite_consultas", 150)))
-            portal = portal_falso
-            if portal is None and opc.get("baixar_xml", True):
-                def portal(chave):
-                    return nfe_svrs_portal.baixar_xml(sessao, chave)
+            portal = portal_falso if portal_falso is not None else portal_das_emitidas(opc, sessao)
             r = nfe_emitidas.monitorar(cliente, m, cfg["pastas"]["destino"], opc, portal=portal,
                                        confirmar_reserva=confirmar_reserva)
     except (nfse.ErroADN, nfce.ErroNfce) as e:

@@ -7,8 +7,9 @@ Nacional não entrega ao emitente as próprias notas (NT 2014.002, regra H17 / r
   a chave montada com cNF inventado: 613/562 devolve a chave verdadeira; 217 = número sem nota; 656 = parar 61 min.
   A lógica de série (histórico, vagos, tolerância) é a mesma do NFC-e (`nfce.descobrir`);
 - consulta a situação e o protocolo (100/150 autorizada, 101/151/155 cancelada, 110/301/302/303 denegada);
-- baixa o XML autorizado pela consulta completa do Portal DF-e da SVRS, com o mesmo A1 (nfe_svrs_portal.py),
-  e gera o DANFE a partir do XML (pdf_fiscal). Notas com mais de 180 dias saem da consulta completa da SEFAZ;
+- baixa o XML autorizado pela chave na API do Meu Danfe (meudanfe.py), quando a API Key está na configuração;
+  sem ela, tenta a consulta completa do Portal DF-e da SVRS com o mesmo A1 (nfe_svrs_portal.py). O DANFE é gerado
+  a partir do XML (pdf_fiscal);
 - salva em <MMAAAA>/NF-e Emitidas/: `<chave>.xml` e `<chave>.pdf`.
 
 Veja NFE_EMITIDAS.md.
@@ -247,6 +248,8 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
             except Exception as e:  # rede, arquivo inesperado: fica para a próxima rodada
                 nota.problema_xml = str(e)[:300]
                 problemas.append(f"nº {nota.numero}: {e}")
+                if getattr(e, "interromper", False):  # API Key, créditos: as outras notas dariam o mesmo erro
+                    break
         if feitos:
             partes.append(f"{feitos} XML salvo(s)")
         if problemas:

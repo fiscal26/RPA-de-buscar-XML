@@ -222,3 +222,49 @@ def test_pdf_do_danfe_sai_do_xml_quando_a_biblioteca_existe(tmp_path):
     contexto = ContextoArmazenamento("portal", ORG, "nfe_emitidas", "cnpj", CNPJ, "Empresa", "7")
     ne.guardar_documentos(nota, proc(chave(6998)), tmp_path, contexto, pdf=True)
     assert nota.arquivos and nota.emissao.startswith("2026-11-30") and re.match(r"\d+", nota.protocolo)
+
+
+class _ErroGeral(Exception):
+    interromper = True
+
+
+def test_erro_que_vale_para_todas_as_notas_para_os_downloads_da_rodada(tmp_path):
+    pedidos = []
+
+    def portal(ch):
+        pedidos.append(ch)
+        raise _ErroGeral("acabaram os créditos do Meu Danfe")
+
+    empresa = _empresa(conhecidos={"001": [6996, 6998]},
+                       documentos=[{"chave": chave(6998), "xml": None}, {"chave": chave(6996), "xml": None}])
+    p = ne.monitorar(_cliente(SvrsFalsa({})), empresa, tmp_path, {"historico": 0, "tolerancia": 1, "pdf": False},
+                     portal=portal).para_portal()
+    assert pedidos == [chave(6998)]
+    assert "créditos" in p["mensagem"]
+
+
+def test_com_a_api_key_do_meu_danfe_o_xml_vem_de_la():
+    import robo_xml
+    from test_meudanfe import HttpFalso, Resposta, _xml, assinado
+    ch = chave(6998)
+    http = HttpFalso(Resposta(200, {"status": "OK"}), _xml(ch))
+    portal = robo_xml.portal_das_emitidas({"meudanfe_chave": "chave-de-teste", "intervalo_meudanfe": 1}, sessao=None,
+                                          ambiente={}, http=http, dormir=lambda s: None)
+    assert portal(ch).xml == assinado(ch) and http.pedidos[0][2]["Api-Key"] == "chave-de-teste"
+
+
+def test_api_key_da_variavel_de_ambiente_vale_mais_que_a_configuracao():
+    import robo_xml
+    from test_meudanfe import HttpFalso, Resposta
+    http = HttpFalso(Resposta(200, {"status": "NOT_FOUND"}))
+    portal = robo_xml.portal_das_emitidas({"meudanfe_chave": "da-config"}, sessao=None,
+                                          ambiente={"MEUDANFE_API_KEY": "do-ambiente"}, http=http, dormir=lambda s: None)
+    assert "não encontrou" in portal(chave(6998)).problema and http.pedidos[0][2]["Api-Key"] == "do-ambiente"
+
+
+def test_sem_api_key_usa_o_portal_da_svrs_e_sem_download_nao_busca():
+    import robo_xml
+    s = SessaoPortal(chave(6998))
+    portal = robo_xml.portal_das_emitidas({}, sessao=s, ambiente={})
+    assert portal(chave(6998)).xml == proc(chave(6998))
+    assert robo_xml.portal_das_emitidas({"baixar_xml": False, "meudanfe_chave": "k"}, sessao=s, ambiente={}) is None

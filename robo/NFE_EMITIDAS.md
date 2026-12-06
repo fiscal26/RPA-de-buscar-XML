@@ -20,8 +20,27 @@ Alternativa para o XML (fora deste trabalho): se o emissor da empresa colocar o 
 **autXML** das notas, o Ambiente Nacional entrega essas notas ao escritório pela Distribuição DF-e, com o A1 do
 escritório. Quando a empresa já faz isso, a captura por série serve só para conferir a numeração.
 
-Notas com mais de **180 dias** saem da consulta completa da SEFAZ (fica só o resumo); por isso o robô só tenta
-baixar o XML de notas desse período. Para notas antigas, envie o XML pela tela.
+Notas com mais de **180 dias** saem da consulta completa da SEFAZ (fica só o resumo). Com o Meu Danfe (abaixo) o
+robô pede o XML de notas de qualquer data; o XML também pode ser enviado pela tela.
+
+## XML pelo Meu Danfe (em uso desde 06/12/2026)
+
+No teste real de 06/12 a API do Meu Danfe trouxe o XML e o PDF de uma nota emitida, só pela chave, e custa
+R$ 0,03 na primeira busca de cada chave (bem menos que o Serpro direto, R$ 0,66). É o caminho que o robô usa agora
+(`meudanfe.py`):
+
+- `PUT https://api.meudanfe.com.br/v2/fd/add/{chave}` com o cabeçalho `Api-Key`, repetido até a situação sair de
+  WAITING/SEARCHING (OK, NOT_FOUND ou ERROR), com pelo menos 1 segundo entre os pedidos da mesma chave (regra do
+  Meu Danfe; o robô espera 2). Depois `GET /v2/fd/get/xml/{chave}` devolve o XML.
+- O robô só aceita o XML que é o nfeProc autorizado da própria chave, do mesmo emitente e com a assinatura digital.
+- Não paga duas vezes: o robô só pede as autorizadas que ainda não estão na pasta (migração
+  `20261207120000_nfe_emitidas_xml_qualquer_data.sql`, que também tira o limite de 180 dias), e o Meu Danfe não
+  cobra de novo uma nota que já está em "Minhas NFs".
+- API Key inválida, substituída ou sem créditos: a rodada para de pedir as outras notas e o motivo aparece no painel.
+- O DANFE continua saindo do XML, pelo gerador do robô (`pdf_fiscal`).
+
+Configuração do robô: `monitor_nfe_emitidas.meudanfe_chave` no config.json (ou a variável `MEUDANFE_API_KEY`, que
+vale mais). Sem a API Key, o robô volta a tentar o Portal DF-e da SVRS. Teste local: `servidor/testar_meudanfe.py`.
 
 ## Caminho do XML decidido em 06/12/2026: autXML + Serpro (NFE.io)
 

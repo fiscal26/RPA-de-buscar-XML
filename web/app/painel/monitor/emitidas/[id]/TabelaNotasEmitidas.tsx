@@ -64,7 +64,7 @@ export default function TabelaNotasEmitidas({ notas, empresaId }: { notas: NotaE
                         <summary className="status st-alerta">Sem XML</summary>
                         <div className="menu-suspenso texto-vago">
                           <p>{n.problema_xml}</p>
-                          <p className="suave">O robô tenta de novo na próxima consulta, enquanto a SEFAZ mostra a nota completa (180 dias).
+                          <p className="suave">O robô tenta de novo na próxima consulta.
                             Você também pode enviar o XML pela captura por série.</p>
                         </div>
                       </details>
