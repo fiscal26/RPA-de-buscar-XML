@@ -8,7 +8,7 @@ export type Servico = "2captcha" | "meudanfe" | "brevo";
 
 export type LinhaSaldo = {
   servico: "2captcha" | "meudanfe"; saldo: number | null; unidade: string; uso_mes: number; mes: string;
-  aviso: string; aviso_em: string | null; atualizado_em: string;
+  aviso: string; aviso_em: string | null; atualizado_em: string; saldo_lido_em?: string | null;
 };
 
 export type CartaoSaldo = {
@@ -44,18 +44,25 @@ export function cartaoDoisCaptcha(l: LinhaSaldo | undefined, agora: Date): Carta
     return { ...base, nivel: "sem-leitura", titulo: TITULOS["sem-leitura"], valor: "—",
       detalhe: "O robô lê o saldo a cada 30 minutos quando a chave do 2Captcha está no config.json." };
   }
-  if (l.saldo === null) {
-    return { ...base, nivel: "problema", titulo: TITULOS.problema, valor: "—", detalhe: l.aviso ? frase(l.aviso) : "O robô não conseguiu ler o saldo." };
+  const saldo = l.saldo === null ? null : Number(l.saldo);
+  const valor = saldo === null ? "—" : dolar(saldo);
+  const horario = l.saldo_lido_em;
+  const leitura = Date.parse(horario ?? "");
+  const ultima = horario && Number.isFinite(leitura)
+    ? `Última leitura válida em ${dataHora(horario)}.`
+    : "Horário da última leitura válida indisponível.";
+  if (l.aviso || saldo === null) {
+    const falha = /recusou a chave/i.test(l.aviso) ? "O 2Captcha recusou a chave." : "O robô não conseguiu ler o saldo.";
+    return { ...base, nivel: "problema", titulo: TITULOS.problema, valor,
+      detalhe: `${falha} Tentativa em ${dataHora(l.atualizado_em)}. ${ultima}` };
   }
-  const saldo = Number(l.saldo);
-  const valor = dolar(saldo);
-  if (agora.getTime() - Date.parse(l.atualizado_em) > LEITURA_VELHA_MS) {
+  if (!Number.isFinite(leitura) || agora.getTime() - leitura > LEITURA_VELHA_MS) {
     return { ...base, nivel: "sem-leitura", titulo: TITULOS["sem-leitura"], valor,
-      detalhe: `Última leitura em ${dataHora(l.atualizado_em)}. Confira se o robô está ligado.` };
+      detalhe: `${ultima} Confira se o robô está ligado.` };
   }
   const nivel: Nivel = saldo <= DOISCAPTCHA_ACABOU ? "acabou" : saldo < DOISCAPTCHA_BAIXO ? "baixo" : "ok";
-  const detalhe = nivel === "ok" ? `Lido em ${dataHora(l.atualizado_em)}.`
-    : `Lido em ${dataHora(l.atualizado_em)}. Sem saldo, a NFC-e fica sem o DANFE da consulta pública.`;
+  const detalhe = nivel === "ok" ? ultima
+    : `${ultima} Sem saldo, a NFC-e fica sem o DANFE da consulta pública.`;
   return { ...base, nivel, titulo: TITULOS[nivel], valor, detalhe };
 }
 
@@ -94,20 +101,36 @@ export function cartaoBrevo(r: LeituraBrevo): CartaoSaldo {
     detalhe: nivel === "ok" ? "Envios restantes no plano." : "Sem envios, os alertas MEI e os convites não saem." };
 }
 
-type Buscar = (url: string, init: { headers: Record<string, string>; cache: "no-store" }) =>
+type Buscar = (url: string, init: { headers: Record<string, string>; cache: "no-store"; redirect: "error"; signal: AbortSignal }) =>
   Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
 
-/** Envios restantes no plano do Brevo (soma dos créditos do tipo sendLimit). */
+/** Planos de e-mail do GET /v3/account. SMS também usa sendLimit, em outra unidade. */
+const PLANOS_EMAIL = new Set(["free", "payAsYouGo", "subscription"]);
+
 export async function lerBrevo(chave: string | undefined, buscar: Buscar): Promise<LeituraBrevo> {
   if (!chave) return { creditos: null, erro: "sem-chave" };
   try {
-    const r = await buscar("https://api.brevo.com/v3/account", { headers: { "api-key": chave, accept: "application/json" }, cache: "no-store" });
+    const r = await buscar("https://api.brevo.com/v3/account", {
+      headers: { "api-key": chave, accept: "application/json" }, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(4000),
+    });
     if (!r.ok) return { creditos: null, erro: `HTTP ${r.status}` };
-    const dados = await r.json() as { plan?: { creditsType?: string; credits?: number }[] };
-    const planos = (dados.plan ?? []).filter((p) => p.creditsType === "sendLimit" && typeof p.credits === "number");
-    return { creditos: planos.reduce((t, p) => t + (p.credits ?? 0), 0) };
-  } catch (e) {
-    return { creditos: null, erro: e instanceof Error ? e.message : "falha de rede" };
+    const dados = await r.json() as { plan?: unknown } | null;
+    const planos: unknown[] = Array.isArray(dados?.plan) ? dados.plan : [];
+    let creditos: number | null = null;
+    for (const plano of planos) {
+      if (!plano || typeof plano !== "object") continue;
+      const p = plano as { type?: unknown; creditsType?: unknown; credits?: unknown };
+      if (typeof p.type !== "string" || !PLANOS_EMAIL.has(p.type) || p.creditsType !== "sendLimit") continue;
+      if (typeof p.credits !== "number" || !Number.isSafeInteger(p.credits) || p.credits < 0) {
+        return { creditos: null, erro: "saldo de e-mail inválido" };
+      }
+      creditos = (creditos ?? 0) + p.credits;
+    }
+    return creditos !== null && Number.isSafeInteger(creditos)
+      ? { creditos }
+      : { creditos: null, erro: "saldo de e-mail indisponível" };
+  } catch {
+    return { creditos: null, erro: "falha de conexão" };
   }
 }
 

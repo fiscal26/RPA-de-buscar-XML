@@ -121,6 +121,19 @@ async function acessivel(page, seletor = 'main') {
     await acessivel(page);
     await page.setViewportSize({ width: 1440, height: 1000 });
   });
+  await teste('Visão geral mantém atividade e explicita indisponibilidade dos indicadores', async () => {
+    const sessao = await navegador.newContext({ extraHTTPHeaders: { 'x-interface-fonte-indisponivel': 'xml_tarefas' } });
+    try {
+      const p = await sessao.newPage();
+      await p.goto(`${url}/painel`);
+      const indicadores = p.getByRole('region', { name: 'Indicadores de processamento' });
+      assert.ok(await indicadores.getByText('Resultados de processamento temporariamente indisponíveis.').isVisible());
+      assert.equal(await indicadores.getByText('Taxa de sucesso').count(), 0);
+      assert.ok(await p.getByRole('region', { name: 'Atividade recente' }).getByRole('link').first().isVisible());
+    } finally {
+      await sessao.close();
+    }
+  });
   await teste('Conectividade distingue offline de ausência de sinal e segue as permissões do perfil', async () => {
     for (const [headers, estado] of [
       [{ 'x-interface-sinal': 'offline' }, 'Offline'],

@@ -11,7 +11,7 @@ Module._resolveFilename = function (name, ...args) {
 require.extensions['.ts'] = (m, file) => m._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, file);
-const { resumoPainel, resumoCertificados, meisEmAlerta, atividadeRecente } = require('../lib/painel.ts');
+const { resumoPainel, resumoCertificados, meisEmAlerta, atividadeRecente, lerTarefasDoPainel, maioresFaturamentosMei } = require('../lib/painel.ts');
 const { chaveEmpresa } = require('../lib/empresas.ts');
 const agendamentos = [{ id: 'n', origem: 'nfse' }, { id: 's', origem: 'sefaz' }];
 const chave = chaveEmpresa({org_id:'a', cnpj:'11222333000181', origem:'sefaz', id:'1'});
@@ -55,6 +55,36 @@ test('empresa com pendência em duas origens conta como uma empresa e duas açõ
   assert.equal(r.acoes.length, 2);
   assert.equal(r.empresasComAcao, 1);
   assert.equal(r.empresasOk, 0);
+});
+
+test('indicadores excluem tarefas de agendamentos fora do recorte', () => {
+  const recorte = Array.from({ length: 50 }, (_, i) => ({ id: `a${i}`, origem: 'sefaz' }));
+  const r = resumoPainel([
+    { ...tarefa, agendamento_id: 'a0' },
+    { ...tarefa, id: 'antiga', agendamento_id: 'a50', status: 'fora_do_ar' },
+  ], recorte);
+  assert.equal(r.agendamentos, 50);
+  assert.equal(r.realizadas, 1);
+  assert.equal(r.erros, 0);
+  assert.equal(r.acoes.length, 0);
+});
+
+test('leitura das tarefas pagina sem aceitar resultado incompleto em caso de falha ou limite', async () => {
+  const linhas = Array.from({ length: 501 }, (_, i) => ({ ...tarefa, id: String(i + 1).padStart(4, '0') }));
+  const buscar = async (depois, limite) => ({ data: linhas.filter(t => !depois || t.id > depois).slice(0, limite), error: null });
+  assert.deepEqual(await lerTarefasDoPainel(buscar), { estado: 'ok', tarefas: linhas });
+  assert.deepEqual(await lerTarefasDoPainel(async (depois, limite) =>
+    depois ? { data: null, error: {} } : buscar(depois, limite)), { estado: 'indisponivel' });
+  const grandes = Array.from({ length: 5001 }, (_, i) => ({ ...tarefa, id: String(i + 1).padStart(5, '0') }));
+  assert.deepEqual(await lerTarefasDoPainel(async (depois, limite) =>
+    ({ data: grandes.filter(t => !depois || t.id > depois).slice(0, limite), error: null })), { estado: 'limite' });
+});
+
+test('ranking anual segue o faturamento, inclusive MEI longe do limite', () => {
+  const m = (nome, total, nivel) => ({ nome, ano: { faturamento: { total, nivel } } });
+  assert.deepEqual(maioresFaturamentosMei([
+    m('Proporcional em alerta', 9500, 'atencao'), m('Valor anual maior', 20000, 'ok'), m('Sem consulta', 0, 'sem_dados'),
+  ]).map(x => x.nome), ['Valor anual maior', 'Proporcional em alerta']);
 });
 
 test('certificados por situação, com vencidos e vencendo primeiro', () => {

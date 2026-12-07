@@ -6,13 +6,22 @@ import css from "./visao-geral.module.css";
 
 const ESTADO: Record<Nivel, string> = { ok: "st-ok", baixo: "st-alerta", acabou: "st-erro", problema: "st-erro", "sem-leitura": "st-neutro" };
 const semTabela = (codigo?: string) => codigo === "42P01" || codigo === "PGRST205";
+const COLUNAS_SALDO = "servico, saldo, unidade, uso_mes, mes, aviso, aviso_em, atualizado_em";
 
 export type Saldos = { cartoes: CartaoSaldo[]; alertas: CartaoSaldo[]; erro: "" | "sem-tabela" | "leitura" };
 
 /** Lê o que o robô gravou (2Captcha, Meu Danfe) e o saldo do Brevo, no servidor. */
 export async function carregarSaldos(supabase: Awaited<ReturnType<typeof contexto>>["supabase"]): Promise<Saldos> {
+  const carregarDoBanco = async () => {
+    const resultado = await supabase.from("xml_api_saldos").select(`${COLUNAS_SALDO}, saldo_lido_em`);
+    if (resultado.error?.code === "42703" || resultado.error?.code === "PGRST204") {
+      // Entre a publicação web e a migração, mostrar o saldo anterior sem afirmar a idade.
+      return supabase.from("xml_api_saldos").select(COLUNAS_SALDO);
+    }
+    return resultado;
+  };
   const [{ data, error }, brevo] = await Promise.all([
-    supabase.from("xml_api_saldos").select("servico, saldo, unidade, uso_mes, mes, aviso, aviso_em, atualizado_em"),
+    carregarDoBanco(),
     lerBrevo(process.env.BREVO_API_KEY, fetch),
   ]);
   const agora = new Date();

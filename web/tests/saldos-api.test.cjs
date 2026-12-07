@@ -9,7 +9,7 @@ const { cartaoDoisCaptcha, cartaoMeuDanfe, cartaoBrevo, lerBrevo, cartoesComAler
 
 const agora = new Date('2026-12-06T15:00:00Z');
 const linha = (extra) => ({ servico: '2captcha', saldo: 4.2, unidade: 'USD', uso_mes: 0, mes: '2026-12', aviso: '', aviso_em: null,
-  atualizado_em: '2026-12-06T14:40:00Z', ...extra });
+  atualizado_em: '2026-12-06T14:40:00Z', saldo_lido_em: '2026-12-06T14:40:00Z', ...extra });
 
 test('2Captcha: saldo bom, baixo, acabado, chave recusada e sem leitura', () => {
   const ok = cartaoDoisCaptcha(linha(), agora);
@@ -18,10 +18,22 @@ test('2Captcha: saldo bom, baixo, acabado, chave recusada e sem leitura', () => 
   assert.equal(cartaoDoisCaptcha(linha({ saldo: 0.01 }), agora).nivel, 'acabou');
   const recusada = cartaoDoisCaptcha(linha({ saldo: null, aviso: 'o 2Captcha recusou a chave da API' }), agora);
   assert.equal(recusada.nivel, 'problema'); assert.match(recusada.detalhe, /recusou a chave/);
-  const velha = cartaoDoisCaptcha(linha({ atualizado_em: '2026-12-06T10:00:00Z' }), agora);
+  const velha = cartaoDoisCaptcha(linha({ saldo_lido_em: '2026-12-06T10:00:00Z' }), agora);
   assert.equal(velha.nivel, 'sem-leitura'); assert.match(velha.detalhe, /Última leitura/); assert.match(velha.valor, /4,20/);
   const nunca = cartaoDoisCaptcha(undefined, agora);
   assert.equal(nunca.nivel, 'sem-leitura'); assert.match(nunca.detalhe, /config\.json/);
+});
+
+test('2Captcha: falha recente mantém o último saldo com o horário válido e não exibe texto do provedor', () => {
+  const falha = cartaoDoisCaptcha(linha({
+    atualizado_em: '2026-12-06T14:55:00Z', aviso: 'falha com detalhe que não deve chegar ao painel',
+  }), agora);
+  assert.equal(falha.nivel, 'problema');
+  assert.match(falha.valor, /4,20/);
+  assert.match(falha.detalhe, /11:40/);
+  assert.match(falha.detalhe, /11:55/);
+  assert.doesNotMatch(falha.detalhe, /não deve chegar/);
+  assert.equal(cartaoDoisCaptcha(linha({ saldo_lido_em: null }), agora).nivel, 'sem-leitura');
 });
 
 test('Meu Danfe: uso do mês em reais, créditos esgotados e API Key recusada', () => {
@@ -45,17 +57,26 @@ test('Brevo: envios restantes, pouco, nenhum, sem chave e erro de leitura', () =
   assert.equal(erro.nivel, 'problema'); assert.match(erro.detalhe, /HTTP 401/);
 });
 
-test('lerBrevo soma os créditos de envio do plano e não chama a API sem chave', async () => {
+test('lerBrevo conta apenas os envios de e-mail e não chama a API sem chave', async () => {
   let pedido;
   const buscar = async (url, init) => { pedido = { url, init }; return { ok: true, status: 200, json: async () => ({ plan: [
     { type: 'free', creditsType: 'sendLimit', credits: 250 }, { type: 'sms', creditsType: 'sendLimit', credits: 30 }, { type: 'x', creditsType: 'outro', credits: 9 }] }) }; };
-  assert.deepEqual(await lerBrevo('chave-teste', buscar), { creditos: 280 });
+  assert.deepEqual(await lerBrevo('chave-teste', buscar), { creditos: 250 });
   assert.equal(pedido.url, 'https://api.brevo.com/v3/account'); assert.equal(pedido.init.headers['api-key'], 'chave-teste');
   let chamou = false;
   assert.deepEqual(await lerBrevo('', async () => { chamou = true; }), { creditos: null, erro: 'sem-chave' });
   assert.equal(chamou, false);
   assert.deepEqual(await lerBrevo('k', async () => ({ ok: false, status: 401, json: async () => ({}) })), { creditos: null, erro: 'HTTP 401' });
-  assert.deepEqual(await lerBrevo('k', async () => { throw new Error('rede'); }), { creditos: null, erro: 'rede' });
+  assert.deepEqual(await lerBrevo('k', async () => { throw new Error('detalhe externo'); }), { creditos: null, erro: 'falha de conexão' });
+});
+
+test('Brevo distingue zero confirmado de resposta sem saldo de e-mail', async () => {
+  const sms = { type: 'sms', creditsType: 'sendLimit', credits: 120 };
+  const ler = (plan) => lerBrevo('ficticia', async () => ({ ok: true, status: 200, json: async () => ({ plan }) }));
+  assert.equal(cartaoBrevo(await ler([{ type: 'free', creditsType: 'sendLimit', credits: 0 }, sms])).nivel, 'acabou');
+  assert.equal(cartaoBrevo(await ler([sms])).nivel, 'problema');
+  assert.equal(cartaoBrevo(await ler([null])).nivel, 'problema');
+  assert.equal(cartaoBrevo(await ler([{ type: 'subscription', creditsType: 'sendLimit', credits: -1 }, sms])).nivel, 'problema');
 });
 
 test('cartoesComAlerta lista só os que exigem ação', () => {

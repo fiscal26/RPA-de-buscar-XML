@@ -5,7 +5,8 @@ import Link from "next/link";
 import Icone from "@/components/Icones";
 import { contexto } from "@/lib/sessao";
 import { competenciaBR, dataHoraBR, formatarDocumento, formatarIe } from "@/lib/documentos";
-import { atividadeRecente, meisEmAlerta, resumoCertificados, resumoPainel, type AgendamentoPainel, type CertificadoPainel,
+import { atividadeRecente, lerTarefasDoPainel, LIMITE_AGENDAMENTOS_PAINEL, LIMITE_TAREFAS_PAINEL, maioresFaturamentosMei,
+  meisEmAlerta, resumoCertificados, resumoPainel, type AgendamentoPainel, type CertificadoPainel,
   type MeiPainel, type MonitorPainel, type NotaPainel, type TarefaPainel } from "@/lib/painel";
 import { carregarMeis } from "@/lib/mei-dados";
 import { NIVEIS } from "@/lib/mei";
@@ -14,6 +15,7 @@ import css from "./visao-geral.module.css";
 import SaldosApi, { carregarSaldos, textoAlerta } from "./SaldosApi";
 
 const numero = (n: number) => n.toLocaleString("pt-BR");
+const reais = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 
 const ATALHOS = [
   { href: "/painel/empresas/nova", nome: "Cadastrar empresa", icone: "empresas" },
@@ -27,7 +29,12 @@ const ATALHOS = [
 const inicioDeHoje = () => new Date(`${new Date().toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" })}T00:00:00-03:00`).toISOString();
 
 async function meisDoAno(supabase: Awaited<ReturnType<typeof contexto>>["supabase"], ano: number): Promise<MeiPainel[] | null> {
-  try { return (await carregarMeis(supabase, ano)).meis; } catch { return null; } // sem o schema do MEI, o bloco some
+  try {
+    const { meis, erros } = await carregarMeis(supabase, ano);
+    return erros.length ? null : meis;
+  } catch {
+    return null;
+  }
 }
 
 function Pendencias({ acoes }: { acoes: ReturnType<typeof resumoPainel>["acoes"] }) {
@@ -51,54 +58,63 @@ function Pendencias({ acoes }: { acoes: ReturnType<typeof resumoPainel>["acoes"]
 export default async function Inicio() {
   const { supabase, perfil, admin } = await contexto();
   const gerencia = admin || perfil.papel === "gestor";
-  const [{ data: agendamentos }, { data: tarefas }, { data: empresasSefaz }, { data: empresasNfse }, { data: robos, error: erroRobos }, { count: pessoas }] = await Promise.all([
-    supabase.from("xml_agendamentos").select("id, competencia, criado_em, origem").order("criado_em", { ascending: false }).limit(50),
-    supabase.from("xml_tarefas")
-      .select("id, org_id, agendamento_id, ie, nome, status, mensagem, tipos, detalhes, concluido_em, xml_empresas(xml_acessos(login))")
-      .order("criado_em", { ascending: false }).limit(5000),
-    supabase.from("xml_empresas").select("id, org_id, cnpj, ie"),
-    supabase.from("xml_nfse_empresas").select("id, org_id, cnpj"),
-    // o robô é da operação: só o administrador consulta e vê
+  const ano = Number(new Date().toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }).slice(0, 4));
+  const agendamentos = supabase.from("xml_agendamentos").select("id, competencia, criado_em, origem")
+    .order("criado_em", { ascending: false }).order("id", { ascending: false }).limit(LIMITE_AGENDAMENTOS_PAINEL);
+  const [{ data: agsBanco, error: erroAgs }, sefaz, nfse, { data: robos, error: erroRobos }, { count: pessoas },
+    { data: certificados, error: erroCertificados }, { data: notas, error: erroNotas },
+    { count: notasHoje, error: erroNotasHoje }, { data: monitores }, meis, saldos] = await Promise.all([
+    agendamentos,
+    supabase.from("xml_empresas").select("id").limit(1),
+    supabase.from("xml_nfse_empresas").select("id").limit(1),
+    // o robô e os saldos são da operação: só o administrador consulta
     admin ? supabase.from("xml_robos").select("id, ultimo_sinal").order("ultimo_sinal", { ascending: false }).limit(1)
           : Promise.resolve({ data: [] as { id: string; ultimo_sinal: string }[], error: null }),
     supabase.from("perfis").select("id", { count: "exact", head: true }),
-  ]);
-  const saldos = admin ? await carregarSaldos(supabase) : null;
-  const ano = Number(new Date().toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }).slice(0, 4));
-  const [{ data: certificados }, { data: notas }, { count: notasHoje }, { data: monitores }, meis] = await Promise.all([
     supabase.from("xml_nfse_certificados").select("id, nome, cnpj, validade"),
     supabase.from("xml_nfe_notas").select("org_id, cnpj, emitente_nome, valor, encontrada_em").order("encontrada_em", { ascending: false }).limit(8),
     supabase.from("xml_nfe_notas").select("chave", { count: "exact", head: true }).gte("encontrada_em", inicioDeHoje()),
     supabase.from("xml_nfe_monitor").select("id, org_id, cnpj, nome"),
     meisDoAno(supabase, ano),
+    admin ? carregarSaldos(supabase) : null,
   ]);
+  const ags = (agsBanco ?? []) as AgendamentoPainel[];
+  const ids = ags.map((a) => a.id);
+  const leituraTarefas = erroAgs ? { estado: "indisponivel" as const } : await lerTarefasDoPainel(async (depois, limite) => {
+    if (!ids.length) return { data: [], error: null };
+    let consulta = supabase.from("xml_tarefas")
+      .select("id, org_id, agendamento_id, ie, nome, status, mensagem, tipos, detalhes, concluido_em, xml_empresas(cnpj, xml_acessos(login))")
+      .in("agendamento_id", ids).order("id").limit(limite);
+    if (depois) consulta = consulta.gt("id", depois);
+    const { data, error } = await consulta;
+    return { data: data as unknown as (TarefaPainel & { org_id: string })[] | null, error };
+  });
   const certs = resumoCertificados((certificados ?? []) as CertificadoPainel[]);
   const alertasMei = meis ? meisEmAlerta(meis) : null;
-  const ags = (agendamentos ?? []) as AgendamentoPainel[];
-  const cadastros = [
-    ...(empresasSefaz ?? []).map((x) => ({ ...x, origem: "sefaz" })),
-    ...(empresasNfse ?? []).map((x) => ({ ...x, ie: x.cnpj, origem: "nfse" })),
-  ];
-  const identidades = new Map(cadastros.map((x) => [JSON.stringify([x.org_id, x.origem, x.ie]), chaveEmpresa(x)]));
+  const ranking = meis ? maioresFaturamentosMei(meis) : null;
   const origens = new Map(ags.map((a) => [a.id, a.origem ?? "sefaz"]));
-  const r = resumoPainel(((tarefas ?? []) as unknown as (TarefaPainel & { org_id: string })[]).map((t) => {
-    const origem = origens.get(t.agendamento_id) ?? (t.tipos.some((tipo) => tipo.startsWith("nfse")) ? "nfse" : "sefaz");
-    return { ...t, origem, empresaChave: identidades.get(JSON.stringify([t.org_id, origem, t.ie]))
-      ?? chaveEmpresa({ org_id: t.org_id, cnpj: origem === "nfse" ? t.ie : "", origem, id: t.ie }) };
-  }), ags);
-  const empresas = new Set(cadastros.map(chaveEmpresa)).size;
+  const r = resumoPainel(leituraTarefas.estado === "ok" ? leituraTarefas.tarefas.map((t) => {
+    const origem = origens.get(t.agendamento_id) ?? "sefaz";
+    return { ...t, origem, empresaChave: chaveEmpresa({
+      org_id: t.org_id, cnpj: origem === "nfse" ? t.ie : t.xml_empresas?.cnpj ?? "", origem, id: t.ie,
+    }) };
+  }) : [], ags);
+  const erroProcessamento = leituraTarefas.estado === "ok" ? null : leituraTarefas.estado === "limite"
+    ? `O recorte excede ${numero(LIMITE_TAREFAS_PAINEL)} tarefas. Confira os resultados em Agendamentos.`
+    : "Resultados de processamento temporariamente indisponíveis.";
+  const cadastradas = !!(sefaz.data?.length || nfse.data?.length);
   const robo = robos?.[0];
   const roboOnline = !!robo && Date.now() - Date.parse(robo.ultimo_sinal) < ROBO_ONLINE_SEGUNDOS * 1000;
   const estadoRobo = erroRobos ? "Estado indisponível" : !robo ? "Sem comunicação" : roboOnline ? "Online" : "Offline";
 
   const passos = [
-    { feito: !!empresas, titulo: "Cadastrar empresas",
-      texto: "Cadastre uma empresa ou importe a planilha pelo agendamento.", href: "/painel/empresas" },
+    ...(!cadastradas && (sefaz.error || nfse.error) ? [] : [{ feito: cadastradas, titulo: "Cadastrar empresas",
+      texto: "Cadastre uma empresa ou importe a planilha pelo agendamento.", href: "/painel/empresas" }]),
     // ligar o robô é com a LotiVisse: só o administrador vê esse passo
     ...(admin ? [{ feito: !!robo, titulo: "Ligar o robô",
       texto: "Ele roda junto com o Chrome e busca os agendamentos sozinho.", href: "/painel/agendamentos" }] : []),
-    { feito: ags.length > 0, titulo: "Agendar a primeira competência",
-      texto: "Escolha as empresas, a competência e o horário de execução.", href: "/painel/agendar" },
+    ...(erroAgs ? [] : [{ feito: ags.length > 0, titulo: "Agendar a primeira competência",
+      texto: "Escolha as empresas, a competência e o horário de execução.", href: "/painel/agendar" }]),
     ...(gerencia ? [{ feito: (pessoas ?? 0) > 1, titulo: "Cadastrar a equipe",
       texto: "Cada pessoa do escritório com o próprio acesso.", href: "/painel/equipe" }] : []),
   ];
@@ -147,7 +163,7 @@ export default async function Inicio() {
           <h2 id="titulo-pendencias">Pendências</h2>
           {acoes > 0 && <span className={css.contagem}><Icone nome="alerta" tamanho={16} />{numero(empresasComAcao)} {empresasComAcao === 1 ? "empresa exige" : "empresas exigem"} intervenção{acoes !== empresasComAcao && <> · {numero(acoes)} pendências</>}</span>}
         </div>
-        {acoes ? (
+        {erroProcessamento ? <p className={css.vazio} role="status">{erroProcessamento}</p> : acoes ? (
           <>
             <Pendencias acoes={r.acoes.slice(0, 2)} />
             {acoes > 2 && <details className={css.mais}>
@@ -160,17 +176,20 @@ export default async function Inicio() {
 
       <section className={css.secao} aria-labelledby="titulo-indicadores">
         <div className={css.secaoTopo}><h2 id="titulo-indicadores">Indicadores de processamento</h2></div>
-        <dl className={css.indicadores}>
+        <p className="suave">Até {LIMITE_AGENDAMENTOS_PAINEL} agendamentos mais recentes, pela data de criação.
+          {ags.length > 0 && <> De {dataHoraBR(ags.at(-1)!.criado_em)} a {dataHoraBR(ags[0].criado_em)}.</>}
+        </p>
+        {erroProcessamento ? <p className={css.vazio} role="status">{erroProcessamento}</p> : <dl className={css.indicadores}>
           <div className={css.indicador}>
             <dt>Empresas processadas</dt>
-            <dd><strong>{numero(r.empresasProcessadas)}</strong><span className={css.indicadorNota}>de {numero(empresas)} cadastradas</span></dd>
+            <dd><strong>{numero(r.empresasProcessadas)}</strong><span className={css.indicadorNota}>Empresas distintas no recorte</span></dd>
           </div>
           <div className={css.indicador}>
             <dt>Agendamentos</dt>
             <dd><strong>{numero(r.agendamentos)}</strong><span className={css.indicadorNota}>{ags[0] ? `Última competência ${competenciaBR(ags[0].competencia)}` : "Nenhuma competência agendada"}</span></dd>
           </div>
           <div className={css.indicador}>
-            <dt>Tarefas realizadas</dt>
+            <dt>Serviços realizados</dt>
             <dd><strong>{numero(r.realizadas)}</strong><span className={css.indicadorNota}><b>{numero(r.abertas)}</b> em andamento · <b>{numero(r.erros)}</b> com falha</span></dd>
           </div>
           <div className={css.indicador}>
@@ -182,10 +201,10 @@ export default async function Inicio() {
             <dd>
               <strong>{r.taxa === null ? "—" : `${r.taxa}%`}</strong>
               {r.taxa !== null && <span className={css.taxaTrilho} aria-hidden="true"><span style={{ inlineSize: `${r.taxa}%` }} /></span>}
-              <span className={css.indicadorNota}>{r.taxa === null ? "Aguardando tarefas finalizadas" : `${numero(r.realizadas)} de ${numero(finalizadas)} finalizadas sem erro`}</span>
+              <span className={css.indicadorNota}>{r.taxa === null ? "Aguardando serviços finalizados" : `${numero(r.realizadas)} de ${numero(finalizadas)} finalizadas sem erro`}</span>
             </dd>
           </div>
-        </dl>
+        </dl>}
       </section>
 
       <section className={css.secao} aria-labelledby="titulo-execucoes">
@@ -193,7 +212,7 @@ export default async function Inicio() {
           <h2 id="titulo-execucoes">Execuções</h2>
           {ags.length > 0 && <Link href="/painel/agendamentos" className="link-discreto">Ver todos os agendamentos <Icone nome="seta" tamanho={15} /></Link>}
         </div>
-        {execucoes.length === 0 ? (
+        {erroProcessamento ? <p className={css.vazio} role="status">{erroProcessamento}</p> : execucoes.length === 0 ? (
           <p className={css.vazio}>Os resultados aparecerão após o primeiro agendamento.</p>
         ) : (
           <Tabela rotulo="Agendamentos recentes" className={css.execucoes}>
@@ -240,7 +259,7 @@ export default async function Inicio() {
             <h2 id="titulo-certificados">Certificados digitais</h2>
             <Link href="/painel/certificados" className="link-discreto">Ver certificados <Icone nome="seta" tamanho={15} /></Link>
           </div>
-          {certs.total === 0 ? (
+          {erroCertificados ? <p className={css.vazio} role="status">Certificados temporariamente indisponíveis.</p> : certs.total === 0 ? (
             <p className={css.vazio}>Nenhum certificado enviado. <Link href="/painel/certificados">Enviar o primeiro</Link></p>
           ) : (
             <div className={css.painelBloco}>
@@ -280,7 +299,7 @@ export default async function Inicio() {
           )}
         </section>
 
-        {alertasMei && (
+        {alertasMei ? (
           <section className={css.secao} aria-labelledby="titulo-mei">
             <div className={css.secaoTopo}>
               <h2 id="titulo-mei">MEI perto do limite</h2>
@@ -311,16 +330,47 @@ export default async function Inicio() {
               </ul>
             )}
           </section>
+        ) : (
+          <section className={css.secao} aria-labelledby="titulo-mei">
+            <div className={css.secaoTopo}><h2 id="titulo-mei">MEI perto do limite</h2></div>
+            <p className={css.vazio} role="status">Monitoramento MEI temporariamente indisponível.</p>
+          </section>
         )}
       </div>
+
+      <section className={css.secao} aria-labelledby="titulo-ranking-mei">
+        <div className={css.secaoTopo}>
+          <h2 id="titulo-ranking-mei">Maiores faturamentos MEI em {ano}</h2>
+          <Link href="/painel/mei" className="link-discreto">Ver monitoramento <Icone nome="seta" tamanho={15} /></Link>
+        </div>
+        {ranking === null ? <p className={css.vazio} role="status">Faturamento anual temporariamente indisponível.</p> :
+          ranking.length === 0 ? <p className={css.vazio}>Nenhum faturamento apurado em {ano}.</p> : (
+            <ol className={css.listaCompacta}>
+              {ranking.map((m) => (
+                <li key={`${m.org}-${m.ie}`}>
+                  <span className={css.itemNome}>
+                    <Link href={`/painel/mei/${m.ie}?ano=${ano}${admin ? `&org=${m.org}` : ""}`}>{m.nome || "MEI"}</Link>
+                  </span>
+                  <b>{reais.format(m.ano.faturamento.total)}</b>
+                </li>
+              ))}
+            </ol>
+          )}
+      </section>
 
       <section className={css.secao} aria-labelledby="titulo-atividade">
         <div className={css.secaoTopo}>
           <h2 id="titulo-atividade">Atividade recente</h2>
-          <span className="suave">{numero(notasHoje ?? 0)} {notasHoje === 1 ? "nota capturada" : "notas capturadas"} hoje pelo Monitor Fiscal</span>
+          <span className="suave">{erroNotasHoje || notasHoje === null
+            ? "Contagem de NF-e recebidas hoje indisponível"
+            : `${numero(notasHoje)} ${notasHoje === 1 ? "NF-e recebida encontrada" : "NF-e recebidas encontradas"} hoje`}</span>
         </div>
+        {(erroAgs || erroNotas) && <p className={css.vazio} role="status">
+          {erroAgs && erroNotas ? "Atividade recente temporariamente indisponível." :
+            erroAgs ? "Agendamentos temporariamente indisponíveis." : "NF-e recebidas temporariamente indisponíveis."}
+        </p>}
         {atividade.length === 0 ? (
-          <p className={css.vazio}>As notas encontradas e as competências agendadas aparecerão aqui.</p>
+          !erroAgs && !erroNotas && <p className={css.vazio}>As notas encontradas e as competências agendadas aparecerão aqui.</p>
         ) : (
           <ol className={css.atividade}>
             {atividade.map((a) => (

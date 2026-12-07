@@ -6,9 +6,29 @@ export type TarefaPainel = {
   empresaChave?: string; origem?: string;
   id: string; agendamento_id: string; ie: string; nome: string; status: string; mensagem: string; tipos: string[];
   detalhes: Record<string, { situacao?: string; mensagem?: string }>; concluido_em: string | null;
-  xml_empresas?: { xml_acessos?: { login: string } | null } | null;
+  xml_empresas?: { cnpj?: string; xml_acessos?: { login: string } | null } | null;
 };
 export type AgendamentoPainel = { id: string; competencia: string; criado_em: string; origem?: string };
+
+export const LIMITE_AGENDAMENTOS_PAINEL = 50;
+export const LIMITE_TAREFAS_PAINEL = 5000;
+
+/** O recorte precisa estar completo para publicar contagens ou taxa de sucesso. */
+export async function lerTarefasDoPainel<T extends { id: string }>(
+  buscar: (depois: string | null, limite: number) => PromiseLike<{ data: T[] | null; error: unknown }>,
+): Promise<{ estado: "ok"; tarefas: T[] } | { estado: "indisponivel" | "limite" }> {
+  const tarefas: T[] = [];
+  let depois: string | null = null;
+  while (tarefas.length <= LIMITE_TAREFAS_PAINEL) {
+    const { data, error } = await buscar(depois, Math.min(500, LIMITE_TAREFAS_PAINEL + 1 - tarefas.length));
+    if (error || !data) return { estado: "indisponivel" };
+    if (data.length === 0) return { estado: "ok", tarefas };
+    if (depois !== null && data[0].id <= depois) return { estado: "indisponivel" };
+    tarefas.push(...data);
+    depois = data[data.length - 1].id;
+  }
+  return { estado: "limite" };
+}
 
 /** O que o cliente precisa fazer para destravar uma empresa. */
 export type Acao = { ie: string; nome: string; motivo: string; oQueFazer: string; link: string; botao: string; quando: string | null };
@@ -62,26 +82,28 @@ export function resumoPainel(tarefas: TarefaPainel[], agendamentos: AgendamentoP
   for (const a of agendamentos) porAgendamento.set(a.id, { empresas: new Set(), ok: new Set(), realizadas: 0, erros: 0, abertas: 0, acoes: 0 });
   // última execução de cada empresa: é ela que diz se a empresa está em dia ou precisa de ação
   const ordem = new Map(agendamentos.map((a, i) => [a.id, i]));  // 0 = mais recente
+  const origens = new Map(agendamentos.map((a) => [a.id, a.origem]));
   const ultima = new Map<string, TarefaPainel>();
   for (const t of tarefas) {
     const g = porAgendamento.get(t.agendamento_id);
+    if (!g) continue;
     let erroDaEmpresa = false, abertaDaEmpresa = false;
     for (const tipo of expandirTipos(t.tipos)) {
       const { chave } = situacaoTarefa(t, tipo);
       if (chave === "cancelado") continue;
-      if (SITUACOES_ABERTAS.includes(chave)) { abertas++; abertaDaEmpresa = true; if (g) g.abertas++; }
-      else if (chave === "erro") { erros++; erroDaEmpresa = true; if (g) g.erros++; }
-      else { realizadas++; if (g) g.realizadas++; }
+      if (SITUACOES_ABERTAS.includes(chave)) { abertas++; abertaDaEmpresa = true; g.abertas++; }
+      else if (chave === "erro") { erros++; erroDaEmpresa = true; g.erros++; }
+      else { realizadas++; g.realizadas++; }
     }
     if (t.status === "senha_invalida" || t.status === "fora_do_ar" || t.status === "certificado") erroDaEmpresa = true;
-    if (g && t.status !== "cancelado") {
+    if (t.status !== "cancelado") {
       g.empresas.add(t.empresaChave ?? t.ie);
       if (!erroDaEmpresa && !abertaDaEmpresa) g.ok.add(t.empresaChave ?? t.ie);
       if (acaoDe(t)) g.acoes++;
     }
-    const identidade = JSON.stringify([t.empresaChave ?? t.ie, t.origem ?? agendamentos.find((a) => a.id === t.agendamento_id)?.origem ?? "sefaz"]);
+    const identidade = JSON.stringify([t.empresaChave ?? t.ie, t.origem ?? origens.get(t.agendamento_id) ?? "sefaz"]);
     const atual = ultima.get(identidade);
-    if (t.status !== "cancelado" && (!atual || (ordem.get(t.agendamento_id) ?? 99) < (ordem.get(atual.agendamento_id) ?? 99))) ultima.set(identidade, t);
+    if (t.status !== "cancelado" && (!atual || ordem.get(t.agendamento_id)! < ordem.get(atual.agendamento_id)!)) ultima.set(identidade, t);
   }
   const acoes: Acao[] = [];
   const processadas = new Set<string>();
@@ -131,7 +153,13 @@ export function resumoCertificados(certs: CertificadoPainel[], agora = Date.now(
 }
 
 export type MeiPainel = { org: string; ie: string; cnpj: string; nome: string;
-  ano: { ano: number; nivel: Nivel; faturamento: { pct: number }; compras: { pct: number } } };
+  ano: { ano: number; nivel: Nivel; faturamento: { pct: number; total: number; nivel: Nivel }; compras: { pct: number } } };
+
+export function maioresFaturamentosMei(meis: MeiPainel[]) {
+  return meis.filter((m) => m.ano.faturamento.nivel !== "sem_dados")
+    .sort((a, b) => b.ano.faturamento.total - a.ano.faturamento.total || a.nome.localeCompare(b.nome, "pt-BR"))
+    .slice(0, 5);
+}
 const EM_ALERTA: Nivel[] = ["excedeu20", "excedeu", "atencao", "ritmo"];
 
 /** MEIs perto do limite ou acima dele, do mais grave para o menos grave. */

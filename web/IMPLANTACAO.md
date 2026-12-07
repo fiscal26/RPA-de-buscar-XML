@@ -32,6 +32,12 @@ Projeto **próprio** do Supabase (separado do portal de CND; só o domínio e a 
    `SUPABASE_SERVICE_ROLE_KEY` na Vercel.)
 4. Anote em **Project Settings > API**: a URL, a chave `anon`/`publishable` e a `service_role`/`secret`.
 
+Para registrar o horário real da leitura de saldo do 2Captcha, aplique também
+[`20261207140000_saldo_ultima_leitura.sql`](supabase/migrations/20261207140000_saldo_ultima_leitura.sql)
+no SQL Editor depois do esquema, em instalações novas e existentes. Após reaplicar o esquema consolidado,
+reaplique essa migração. O horário de sucesso aparece após a próxima leitura válida do robô. O contrato
+do robô continua compatível e o portal exibe o saldo legado com horário de leitura indisponível.
+
 ## 2. Chaves das senhas (no PC do robô)
 
 ```bash
