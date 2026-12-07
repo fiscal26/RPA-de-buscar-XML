@@ -57,7 +57,10 @@ precisam ser enviadas de novo. Para ver a pública de novo: `python robo_xml.py 
    (a Vercel mostra o valor exato).
 5. Supabase > Authentication > URL Configuration: em *Site URL* coloque `https://xml.lotivisse.com.br` e em
    *Redirect URLs* acrescente `https://xml.lotivisse.com.br/auth/confirmar` (o link do "Esqueci minha senha"
-   volta por aí). Se o site tiver outro endereço, pode fixá-lo na variável `NEXT_PUBLIC_SITE_URL`.
+   volta por aí). Configure `NEXT_PUBLIC_SITE_URL` com a origem HTTPS de cada ambiente que envia
+   links de recuperação ou convite, por exemplo `https://xml.lotivisse.com.br`. Use somente o
+   endereço base do portal. A recuperação fica indisponível até o endereço e a lista de redirects
+   do Supabase estarem configurados.
    O e-mail de redefinição usa o envio do próprio Supabase (poucos por hora); para volume maior, configure
    um SMTP em Authentication > Emails.
 

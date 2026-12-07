@@ -2,7 +2,7 @@
 
 import { criarCliente } from "@/lib/supabase/server";
 import { clienteAdmin } from "@/lib/supabase/admin";
-import { emailConfigurado, enderecoSite, enviarEmail, linkCriarSenha } from "@/lib/email";
+import { emailConfigurado, enderecoRecuperacao, enviarEmail, linkCriarSenha } from "@/lib/email";
 import { dentroDoLimite, registrarTentativa } from "@/lib/freio";
 
 export type EstadoEsqueci = { ok?: string; erro?: string } | undefined;
@@ -12,13 +12,15 @@ export async function pedirLink(_: EstadoEsqueci, form: FormData): Promise<Estad
   const email = String(form.get("email") ?? "").trim().toLowerCase().slice(0, 254);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { erro: "Informe um e-mail válido." };
   const resposta = { ok: `Se ${email} tiver acesso ao portal, chegará em instantes um link para criar a senha nova.` };
+  const destino = enderecoRecuperacao();
+  if (!destino) return { erro: "A redefinição de senha está indisponível. Fale com o suporte da LotiVisse." };
   // freio: no máximo 2 links por e-mail a cada 15 minutos (a resposta é a mesma, para não revelar nada)
   if (!(await dentroDoLimite("senha", email))) return resposta;
   await registrarTentativa("senha", email);
 
   if (!emailConfigurado()) {  // sem a Brevo: o e-mail padrão do Supabase (abre só no mesmo navegador)
     const supabase = await criarCliente();
-    await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${await enderecoSite()}/auth/confirmar?proximo=/redefinir-senha` });
+    await supabase.auth.resetPasswordForEmail(email, { redirectTo: destino.href });
     return { ok: `${resposta.ok} Abra o link neste mesmo navegador.` };
   }
   // só quem tem perfil ativo recebe; para os outros, a mesma resposta

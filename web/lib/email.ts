@@ -1,6 +1,6 @@
 import "server-only";
-import { headers } from "next/headers";
 import { MARCA } from "@/lib/marca";
+import { origemHttps, SITE_URL_PADRAO } from "@/lib/site";
 import { clienteAdmin } from "@/lib/supabase/admin";
 
 /**
@@ -46,10 +46,9 @@ function montar(e: Email) {
 export async function enviarEmail(e: Email): Promise<string | null> {
   if (!emailConfigurado()) return "envio de e-mail não configurado (BREVO_API_KEY e EMAIL_REMETENTE)";
   const de = remetente();
-  if (!de) return `EMAIL_REMETENTE inválido na Vercel ("${process.env.EMAIL_REMETENTE}"): use só o endereço, por exemplo avisos@lotivisse.com.br`;
+  if (!de) return "EMAIL_REMETENTE inválido na Vercel. Informe o endereço de um remetente verificado.";
   const { html, texto } = montar(e);
   try {
-    let corpo = "";
     const r = await fetch("https://api.brevo.com/v3/smtp/email", {
       method: "POST",
       headers: { "api-key": process.env.BREVO_API_KEY!.trim().replace(/^["']|["']$/g, ""), "content-type": "application/json", accept: "application/json" },
@@ -59,23 +58,26 @@ export async function enviarEmail(e: Email): Promise<string | null> {
         subject: e.assunto, htmlContent: html, textContent: texto,
       }),
       cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
     });
     if (r.status === 401) return "a Brevo não reconheceu a BREVO_API_KEY (use a chave de API, que começa com xkeysib-, não a chave SMTP)";
-    if (r.status === 400 && /sender/i.test(corpo = await r.text())) {
-      return `a Brevo não aceitou o remetente ${de}: cadastre e confirme esse endereço em Remetentes na Brevo (ou autentique o domínio)`;
-    }
-    if (!r.ok) return `Brevo recusou (${r.status}): ${(corpo || await r.text()).slice(0, 200)}`;
+    if (!r.ok) return `A Brevo recusou o envio (HTTP ${r.status}). Confira o serviço e o remetente.`;
     return null;
-  } catch (erro) {
-    return `sem contato com a Brevo: ${(erro as Error).message}`;
+  } catch {
+    return "Sem contato com a Brevo.";
   }
 }
 
 /** Endereço do portal (para os links dos e-mails). */
 export async function enderecoSite() {
-  if (process.env.NEXT_PUBLIC_SITE_URL) return process.env.NEXT_PUBLIC_SITE_URL.replace(/\/$/, "");
-  const h = await headers();
-  return `${h.get("x-forwarded-proto") ?? "https"}://${h.get("x-forwarded-host") ?? h.get("host")}`;
+  return origemHttps(process.env.NEXT_PUBLIC_SITE_URL) ?? SITE_URL_PADRAO;
+}
+
+/** URLs de recuperação exigem a origem HTTPS do ambiente, configurada pelo operador. */
+export function enderecoRecuperacao(): URL | null {
+  const origem = origemHttps(process.env.NEXT_PUBLIC_SITE_URL);
+  return origem ? new URL("/auth/confirmar?proximo=/redefinir-senha", origem) : null;
 }
 
 /**
@@ -83,8 +85,12 @@ export async function enderecoSite() {
  * navegador: vai para /auth/confirmar com o token, que abre a sessão e leva para "Crie uma senha nova".
  */
 export async function linkCriarSenha(email: string): Promise<string | null> {
+  const destino = enderecoRecuperacao();
+  if (!destino) return null;
   const { data, error } = await clienteAdmin().auth.admin.generateLink({ type: "recovery", email });
   const token = data?.properties?.hashed_token;
   if (error || !token) return null;
-  return `${await enderecoSite()}/auth/confirmar?token_hash=${encodeURIComponent(token)}&type=recovery&proximo=/redefinir-senha`;
+  destino.searchParams.set("token_hash", token);
+  destino.searchParams.set("type", "recovery");
+  return destino.href;
 }
