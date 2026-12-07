@@ -6,12 +6,12 @@ O nome do arquivo não muda. A pasta do tipo (com o total e os PDFs) continua on
 
 Na VPS (primeiro só mostra o que faria, sem mexer em nada):
     sudo -u lotivisse /home/lotivisse/xml/venv/bin/python /home/lotivisse/xml/app/robo/mover_zips_antigos.py /home/lotivisse/xml/arquivos
-Para mover de verdade, acrescente --mover. Com --drive, faz a mesma mudança no Google Drive
-(move lá dentro, sem baixar nem subir de novo), para não ficar arquivo repetido no lugar antigo:
+Para mover de verdade, acrescente --mover. Com --drive, verifica e coloca a cópia no novo caminho do Google Drive:
     ... /home/lotivisse/xml/app/robo/mover_zips_antigos.py /home/lotivisse/xml/arquivos --mover --drive
 
 Cada mudança do Drive é anotada em <pasta acima da raiz>/.mover_zips_pendentes_drive.json ANTES de o arquivo local ser
-mexido e só sai de lá depois que o Drive confirma o destino (mesmo MD5 do arquivo local). Se o Drive falhar,
+mexido e só sai de lá depois que o conteúdo no destino for verificado por SHA-256. A cópia remota antiga permanece
+até o destino ser comprovado. Se o Drive falhar,
 o script termina com código 1 e a próxima execução com --mover --drive retoma as pendências (pode repetir
 quantas vezes precisar: o que já foi feito não é refeito). Se o Drive não tiver nem a origem nem o destino
 (arquivo fora da janela do envio automático), o arquivo local é enviado para o destino.
@@ -62,8 +62,12 @@ class FalhaDrive(Exception):
     pass
 
 
-def md5(arq: Path) -> str:
-    return hashlib.md5(arq.read_bytes()).hexdigest()
+def hash_local(arq: Path, algoritmo: str) -> str:
+    digest = hashlib.new(algoritmo)
+    with arq.open("rb") as dados:
+        for bloco in iter(lambda: dados.read(1024 * 1024), b""):
+            digest.update(bloco)
+    return digest.hexdigest()
 
 
 class Pendencias:
@@ -85,9 +89,9 @@ class Pendencias:
         tmp.write_text(json.dumps(self.itens, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, self.arquivo)
 
-    def anotar(self, origem: str, destino: str, hash_md5: str):
+    def anotar(self, origem: str, destino: str, hash_md5: str, hash_sha256: str):
         self.itens = [i for i in self.itens if i["origem"] != origem]
-        self.itens.append({"origem": origem, "destino": destino, "md5": hash_md5})
+        self.itens.append({"origem": origem, "destino": destino, "md5": hash_md5, "sha256": hash_sha256})
         self.gravar()
 
     def concluir(self, item: dict):
@@ -104,67 +108,72 @@ def _erro(r: subprocess.CompletedProcess) -> str:
     return linhas[-1] if linhas else f"código {r.returncode}"
 
 
-def estado_remoto(caminho: str) -> dict | None:
-    """{"md5": ..., "tamanho": ...} do arquivo no Drive; None se não existe. Falha de acesso = FalhaDrive."""
-    r = _rclone("lsjson", "--hash", "--files-only", "--no-mimetype", caminho)
+def existe_remoto(caminho: str) -> bool:
+    """Lista a pasta, pois uma consulta pelo nome pode ocultar homônimos no Drive."""
+    pasta, nome = caminho.rsplit("/", 1)
+    r = _rclone("lsjson", "--no-mimetype", "--timeout", "60s", pasta)
     if r.returncode != 0:
         if any(t in (r.stderr or "").lower() for t in ("not found", "doesn't exist", "no such file")):
-            return None
+            return False
         raise FalhaDrive(_erro(r))
     try:
         itens = json.loads(r.stdout or "[]")
     except ValueError:
         raise FalhaDrive("resposta do rclone ilegível") from None
-    if not itens:
-        return None
-    return {"md5": ((itens[0].get("Hashes") or {}).get("md5") or "").lower(), "tamanho": itens[0].get("Size")}
+    if not isinstance(itens, list) or any(not isinstance(item, dict) or not isinstance(item.get("Name"), str) for item in itens):
+        raise FalhaDrive("resposta do rclone ilegível")
+    encontrados = [item for item in itens if item["Name"] == nome]
+    if len(encontrados) > 1 or (encontrados and encontrados[0].get("IsDir") is not False):
+        raise FalhaDrive("o Drive não identificou um único arquivo nesse caminho")
+    return bool(encontrados)
 
 
-def _confere(estado: dict | None, item: dict, local: Path) -> bool:
-    if estado is None:
-        return False
-    if estado["md5"]:
-        return estado["md5"] == item["md5"]
-    return estado["tamanho"] == local.stat().st_size  # remoto sem MD5: confere ao menos o tamanho
+def sha256_remoto(caminho: str) -> str:
+    r = _rclone("hashsum", "SHA-256", "--download", "--timeout", "60s", caminho)
+    if r.returncode != 0:
+        raise FalhaDrive(_erro(r))
+    linhas = r.stdout.splitlines()
+    partes = linhas[0].split(maxsplit=1) if len(linhas) == 1 else []
+    if not partes or not re.fullmatch(r"[a-fA-F0-9]{64}", partes[0]):
+        raise FalhaDrive("o Drive não comprovou o conteúdo do arquivo")
+    return partes[0].lower()
 
 
 def aplicar(remoto: str, raiz: Path, item: dict) -> str:
     """Deixa o Drive com o destino igual ao arquivo local e sem a origem. Pode ser repetido sem efeito extra."""
     origem, destino = f"{remoto}/{item['origem']}", f"{remoto}/{item['destino']}"
     local = raiz / item["destino"]
-    if not local.is_file() or md5(local) != item["md5"]:
+    if not local.is_file():
         raise FalhaDrive(f"o arquivo local {item['destino']} mudou ou sumiu; confira antes de repetir")
-    no_destino = estado_remoto(destino)
-    if no_destino is not None and not _confere(no_destino, item, local):
+    esperado = hash_local(local, "sha256")
+    legado = item.get("sha256") is None
+    if (legado and hash_local(local, "md5") != item["md5"]) or (not legado and item["sha256"] != esperado):
+        raise FalhaDrive(f"o arquivo local {item['destino']} mudou; confira antes de repetir")
+    no_destino = existe_remoto(destino)
+    if no_destino and sha256_remoto(destino) != esperado:
         raise FalhaDrive(f"já existe outro arquivo em {item['destino']} no Drive; confira")
-    na_origem = estado_remoto(origem)
-    if no_destino is None:
-        if na_origem is not None and _confere(na_origem, item, local):
-            r = _rclone("moveto", origem, destino)
-            feito = "movido dentro do Drive"
-        else:
-            r = _rclone("copyto", str(local), destino)  # fora da janela do envio automático: manda o local
-            feito = "enviado do servidor"
+    na_origem = existe_remoto(origem)
+    if na_origem and sha256_remoto(origem) != esperado:
+        raise FalhaDrive(f"no Drive, {item['origem']} é diferente do arquivo movido; não apaguei")
+    if not no_destino:
+        r = _rclone("copyto", str(local), destino, "--immutable")
         if r.returncode != 0:
             raise FalhaDrive(_erro(r))
-        if not _confere(estado_remoto(destino), item, local):
+        if not existe_remoto(destino) or sha256_remoto(destino) != esperado:
             raise FalhaDrive(f"o Drive não confirmou {item['destino']}")
-        na_origem = estado_remoto(origem)
+        feito = "enviado do servidor e conferido"
+        # Neste intervalo, o Drive ainda contém as duas cópias. Confere novamente a antiga.
+        na_origem = existe_remoto(origem)
+        if na_origem and sha256_remoto(origem) != esperado:
+            raise FalhaDrive(f"no Drive, {item['origem']} mudou durante a cópia; não apaguei")
     else:
         feito = "destino já conferido"
-    if na_origem is not None:  # só apaga a cópia antiga depois de conferir o destino
-        if not _confere(na_origem, item, local):
-            raise FalhaDrive(f"no Drive, {item['origem']} é diferente do arquivo movido; não apaguei")
+    if na_origem:
         r = _rclone("deletefile", origem)
         if r.returncode != 0:
             raise FalhaDrive(_erro(r))
         feito += "; cópia antiga apagada"
     return feito
-
-
-def comando_drive(remoto: str, origem: str, destino: str) -> str:
-    cmd = ["rclone", "moveto", f"{remoto}/{origem}", f"{remoto}/{destino}"]
-    return "      Drive: " + " ".join(f'"{c}"' if " " in c else c for c in cmd)
 
 
 def retomar(remoto: str, raiz: Path, pendencias: Pendencias) -> int:
@@ -205,11 +214,15 @@ def main(argv=None) -> int:
             print("  (para concluir, rode de novo com --mover --drive)")
         print()
 
+    anotadas = 0
+
     def anotar(de: Path, para: Path | None, igual_a: Path | None):  # antes de mexer no disco local
-        pendencias.anotar(de.relative_to(raiz).as_posix(), (para or igual_a).relative_to(raiz).as_posix(), md5(de))
+        nonlocal anotadas
+        pendencias.anotar(de.relative_to(raiz).as_posix(), (para or igual_a).relative_to(raiz).as_posix(),
+                          hash_local(de, "md5"), hash_local(de, "sha256"))
+        anotadas += 1
 
     total = repetidos = 0
-    ja_pendentes = len(pendencias.itens)
     for tipo, mes in pastas_do_tipo(raiz):
         for de, para in arquivos._mover_antigos(tipo, mes, simular=not a.mover,
                                                 antes_de_mexer=anotar if no_drive else None):
@@ -221,9 +234,10 @@ def main(argv=None) -> int:
                 total += 1
                 print(f"  {de.relative_to(raiz)}\n    -> {para.relative_to(raiz)}")
             if remoto is not None and not a.mover and para is not None:
-                print(comando_drive(remoto, de.relative_to(raiz).as_posix(), para.relative_to(raiz).as_posix()))
-    if no_drive and len(pendencias.itens) > ja_pendentes:
-        print(f"\nDrive ({len(pendencias.itens) - ja_pendentes} mudança(s)):")
+                print(f"      Drive: verificar e copiar de {remoto}/{de.relative_to(raiz).as_posix()} "
+                      f"para {remoto}/{para.relative_to(raiz).as_posix()}")
+    if no_drive and anotadas:
+        print(f"\nDrive ({anotadas} mudança(s) anotada(s)):")
         retomar(remoto, raiz, pendencias)
     verbo = "movido(s)" if a.mover else "a mover"
     print(f"\n{total} arquivo(s) {verbo}; {repetidos} cópia(s) repetida(s).")

@@ -274,7 +274,7 @@ def _destinos(info: InfoXml, alvos: list[Alvo]) -> list[tuple[str, str]]:
     return saida
 
 
-def distribuir(arquivos: list[tuple[str, bytes]], alvos: list[Alvo]):
+def distribuir(arquivos: list[tuple[str, bytes]], alvos: list[Alvo], *, invalidos: set[str] | None = None):
     """Separa os XML recebidos por (IE, tipo). Uma nota entre duas empresas da rodada vai para as
     duas (saída de uma, entrada da outra). Eventos seguem a nota da mesma chave. Devolve
     ({(ie, tipo): [(nome, dados)]}, sobras): sobras são XML de nenhuma empresa da rodada."""
@@ -285,6 +285,8 @@ def distribuir(arquivos: list[tuple[str, bytes]], alvos: list[Alvo]):
     for nome, dados in arquivos:
         info = ler_xml(dados)
         if not info:
+            if invalidos is not None:
+                invalidos.add(nome)
             continue
         if info.evento:
             eventos.append((nome, dados, info))
@@ -396,7 +398,7 @@ def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False,
         return movidos
 
     def sha(arq: Path) -> str:
-        return hashlib.sha1(arq.read_bytes()).hexdigest()
+        return hashlib.sha256(arq.read_bytes()).hexdigest()
 
     vistos = {sha(a): a for a in _arquivos_salvos(pasta_mes) if a.suffix.lower() in _EXT_ORIGINAIS}
     planejados: set[Path] = set()
@@ -436,10 +438,10 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
     nome_tipo = TIPOS.get(tipo, tipo)
     pasta_mes = pasta_da_competencia(pasta_validada, competencia)
     _mover_antigos(_pasta_do_tipo(pasta_mes, nome_tipo), pasta_mes)
-    existentes = {hashlib.sha1(a.read_bytes()).hexdigest() for a in _originais_do_tipo(pasta_mes, nome_tipo, competencia)}
+    existentes = {hashlib.sha256(a.read_bytes()).hexdigest() for a in _originais_do_tipo(pasta_mes, nome_tipo, competencia)}
     novos = repetidos = 0
     for _, dados in brutos:
-        assinatura = hashlib.sha1(dados).hexdigest()
+        assinatura = hashlib.sha256(dados).hexdigest()
         if assinatura in existentes:
             repetidos += 1
             continue
@@ -453,14 +455,14 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         arquivo = arquivo_validado(pasta_mes, arquivo.name)
         publicar_arquivo(arquivo, lambda temporario: temporario.write_bytes(dados))
         novos += 1
-    todos, ilegiveis = [], []
+    todos, ilegiveis = [], set()
     for a in _originais_do_tipo(pasta_mes, nome_tipo, competencia):
         lidos, incompleto = inspecionar_anexo(a.read_bytes(), a.name)
-        if incompleto and not lidos:  # ZIP/GZ truncado ou danificado: fica onde está, para conferência
-            ilegiveis.append(a.name)
-            continue
-        todos.extend(lidos)
-    todos = distribuir(todos, [alvo])[0].get((alvo.ie, tipo), [])
+        if incompleto:
+            ilegiveis.add(a.name)
+        # O nome do anexo permite atribuir um XML ilegível ao original sem repetir o parsing.
+        todos.extend((a.name, dados) for _, dados in lidos)
+    todos = distribuir(todos, [alvo], invalidos=ilegiveis)[0].get((alvo.ie, tipo), [])
     notas, valor = valor_total(todos)
     novo_nome = f"{nome_tipo} - {reais(valor)}" if notas else nome_tipo
     pasta = criar_subpasta_validada(pasta_mes, _pasta_do_tipo(pasta_mes, nome_tipo).name)
@@ -468,7 +470,7 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         pasta = renomear_subpasta_validada(pasta, novo_nome)
     pdfs = gerar_pdfs(todos, pasta / PASTA_PDF) if GERAR_PDF else 0
     return {"novos": novos, "repetidos": repetidos, "notas": notas, "valor": valor, "pasta": str(pasta),
-            "pasta_zip": str(pasta_mes), "pdfs": pdfs, "ilegiveis": ilegiveis}
+            "pasta_zip": str(pasta_mes), "pdfs": pdfs, "ilegiveis": sorted(ilegiveis)}
 
 
 def gerar_pdfs(xmls: list[tuple[str, bytes]], pasta: Path) -> int:
@@ -515,10 +517,10 @@ def salvar_documentos(brutos: list[tuple[str, bytes]], pasta_validada: Path, tip
     """Guarda o documento como veio e reconhece arquivos repetidos pelo conteúdo."""
     nome_tipo = TIPOS.get(tipo, tipo)
     pasta = criar_subpasta_validada(pasta_da_competencia(pasta_validada, competencia), nome_tipo)
-    existentes = {hashlib.sha1(a.read_bytes()).hexdigest() for a in _arquivos_salvos(pasta)}
+    existentes = {hashlib.sha256(a.read_bytes()).hexdigest() for a in _arquivos_salvos(pasta)}
     novos = repetidos = 0
     for _, dados in brutos:
-        assinatura = hashlib.sha1(dados).hexdigest()
+        assinatura = hashlib.sha256(dados).hexdigest()
         if assinatura in existentes:
             repetidos += 1
             continue
