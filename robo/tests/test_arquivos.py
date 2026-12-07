@@ -380,6 +380,22 @@ def test_zip_com_item_corrompido_fica_inteiro_para_conferencia(pasta_validada):
     assert (pasta_validada / "112026" / "NF-e Saida 2026-11 (2).zip").read_bytes() == bytes(dados)
 
 
+def test_recomposicao_atf_preserva_validos_e_sinaliza_anexo_parcial(pasta_validada):
+    tudo = _zip({
+        "valido.xml": nfe(EMPRESA, OUTRA, 1, ie_emit=IE_EMPRESA, valor=10),
+        "truncado.gz": b"\x1f\x8b",
+        "ilegivel.xml": b"<nfeProc",
+    })
+    mes = pasta_validada / "112026"
+    mes.mkdir()
+    original = mes / "NF-e Saida 2026-11.zip"
+    original.write_bytes(tudo)
+    for _ in range(2):
+        apuracao = arquivos.salvar_originais([], pasta_validada, ALVO_SAIDA, "nfe_saida", "2026-11")
+        assert (apuracao["notas"], apuracao["valor"], apuracao["ilegiveis"]) == (1, 10.0, [original.name])
+        assert original.read_bytes() == tudo
+
+
 class DriveFalso:
     """rclone de mentira: "gdrive:RPA/<caminho>" é uma pasta local. falhar = conjunto de comandos que falham."""
 
@@ -398,16 +414,15 @@ class DriveFalso:
         if args[0] in self.falhar:
             return subprocess.CompletedProcess(args, 1, "", "Failed: googleapi: Error 503: Backend Error")
         if args[0] == "lsjson":
-            arq = self._local(args[-1])
-            if not arq.is_file():
+            pasta = self._local(args[-1])
+            if not pasta.is_dir():
                 return subprocess.CompletedProcess(args, 3, "", "error listing: directory not found")
-            return ok(json.dumps([{"Name": arq.name, "Size": arq.stat().st_size,
-                                   "Hashes": {"md5": hashlib.md5(arq.read_bytes()).hexdigest()}}]))
-        if args[0] == "moveto":
-            de, para = self._local(args[1]), self._local(args[2])
-            para.parent.mkdir(parents=True, exist_ok=True)
-            de.rename(para)
-        elif args[0] == "copyto":
+            return ok(json.dumps([{"Name": item.name, "Size": item.stat().st_size, "IsDir": item.is_dir()}
+                                  for item in pasta.iterdir()]))
+        if args[0] == "hashsum":
+            arq = self._local(args[-1])
+            return ok(f"{hashlib.sha256(arq.read_bytes()).hexdigest()}  {arq.name}\n")
+        if args[0] == "copyto":
             para = self._local(args[2])
             para.parent.mkdir(parents=True, exist_ok=True)
             para.write_bytes(Path(args[1]).read_bytes())
@@ -435,12 +450,13 @@ def test_migracao_drive_falha_fica_pendente_e_retoma(tmp_path, monkeypatch, caps
     """Revisão do PR 63 (P2): falha remota depois do movimento local não pode terminar com código zero nem
     perder a pendência; a próxima execução retoma e confere o destino antes de apagar a origem."""
     m, raiz, nuvem, drive, antiga, nova, dados = _cenario_drive(tmp_path, monkeypatch)
-    drive.falhar = {"moveto", "copyto"}
+    drive.falhar = {"copyto"}
     assert m.main([str(raiz), "--mover", "--drive", "gdrive:RPA"]) == 1
     assert (raiz / nova).read_bytes() == dados and not (raiz / antiga).exists()  # local já movido
     assert (nuvem / antiga).exists() and not (nuvem / nova).exists()  # Drive não mudou
     pend = json.loads((raiz.parent / m.PENDENCIAS).read_text())
-    assert pend == [{"origem": antiga.as_posix(), "destino": nova.as_posix(), "md5": hashlib.md5(dados).hexdigest()}]
+    assert pend == [{"origem": antiga.as_posix(), "destino": nova.as_posix(), "md5": hashlib.md5(dados).hexdigest(),
+                     "sha256": hashlib.sha256(dados).hexdigest()}]
     assert not list(raiz.rglob("*.json")) and not list(nuvem.rglob("*.json"))  # a anotação não vai para o Drive
     assert "pendente" in capsys.readouterr().out
 
@@ -486,9 +502,40 @@ def test_migracao_drive_nao_apaga_duplicata_sem_conferir_o_destino(tmp_path, mon
     assert (nuvem / nova).read_bytes() == dados and not (nuvem / antiga).exists()
 
 
+def test_migracao_drive_mesmo_tamanho_sem_hash_nao_confirma_destino(tmp_path, monkeypatch):
+    m, raiz, nuvem, drive, antiga, nova, dados = _cenario_drive(tmp_path, monkeypatch)
+    diferente = b"X" + dados[1:]
+    (nuvem / nova).write_bytes(diferente)
+    assert m.main([str(raiz), "--mover", "--drive", "gdrive:RPA"]) == 1
+    assert (nuvem / antiga).read_bytes() == dados
+    assert (nuvem / nova).read_bytes() == diferente
+    assert (raiz.parent / m.PENDENCIAS).exists()
+    assert any(c[0] == "hashsum" and c[-1].endswith(nova.as_posix()) for c in drive.chamadas)
+    assert not any(c[0] == "deletefile" for c in drive.chamadas)
+
+
+def test_migracao_drive_preserva_a_origem_com_destino_homonimo(tmp_path, monkeypatch):
+    m, raiz, nuvem, drive, antiga, nova, dados = _cenario_drive(tmp_path, monkeypatch)
+    (nuvem / nova).write_bytes(dados)
+
+    def remoto(*args):
+        resposta = drive(*args)
+        if args[0] == "lsjson" and args[-1].endswith(nova.parent.as_posix()):
+            itens = json.loads(resposta.stdout)
+            itens.append({"Name": nova.name, "Size": len(dados), "IsDir": False})
+            resposta.stdout = json.dumps(itens)
+        return resposta
+
+    monkeypatch.setattr(m, "_rclone", remoto)
+    assert m.main([str(raiz), "--mover", "--drive", "gdrive:RPA"]) == 1
+    assert (nuvem / antiga).read_bytes() == dados
+    assert (raiz.parent / m.PENDENCIAS).exists()
+    assert not any(c[0] == "deletefile" for c in drive.chamadas)
+
+
 def test_migracao_sem_drive_avisa_pendencias(tmp_path, monkeypatch, capsys):
     m, raiz, nuvem, drive, antiga, nova, dados = _cenario_drive(tmp_path, monkeypatch)
-    drive.falhar = {"moveto", "copyto"}
+    drive.falhar = {"copyto"}
     assert m.main([str(raiz), "--mover", "--drive", "gdrive:RPA"]) == 1
     capsys.readouterr()
     assert m.main([str(raiz)]) == 1 and "--mover --drive" in capsys.readouterr().out

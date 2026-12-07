@@ -176,8 +176,8 @@ só os PDFs. Para levar de uma vez os ZIPs que já estavam dentro da pasta do ti
 
 1. Primeiro só veja o que seria feito (nada é mexido):
    `sudo -u lotivisse /home/lotivisse/xml/venv/bin/python /home/lotivisse/xml/app/robo/mover_zips_antigos.py /home/lotivisse/xml/arquivos --drive`
-2. Se a lista estiver certa, repita com `--mover` no fim. Com `--drive`, a mesma mudança é feita dentro do
-   Google Drive (o arquivo é movido lá, sem ficar a cópia antiga no lugar errado).
+2. Se a lista estiver certa, repita com `--mover` no fim. Com `--drive`, o script verifica ou copia para o
+   caminho novo no Drive e só então reconcilia a cópia antiga.
 
 O envio automático ao Drive só copia (nunca apaga nem move); por isso, sem `--drive`, a cópia antiga
 continuaria no Drive no lugar errado. Se o robô rodar de novo a mesma competência antes disso, ele mesmo
@@ -185,7 +185,8 @@ move os ZIPs daquela empresa na VPS.
 
 Com `--mover --drive`, cada mudança do Drive é anotada em `/home/lotivisse/xml/.mover_zips_pendentes_drive.json` (fora da pasta que vai para o Drive)
 antes de o arquivo da VPS ser mexido, e só sai dessa lista quando o Drive confirma o destino com o mesmo
-conteúdo (MD5). A cópia antiga do Drive só é apagada depois dessa conferência. Se o Drive falhar, o script
+conteúdo por SHA-256. A verificação lê o conteúdo remoto e pode consumir rede. A cópia antiga só é apagada
+depois dessa conferência. Se o Drive falhar, o script
 termina com **código 1** e a linha `ATENÇÃO: ... pendente(s)`: rode o mesmo comando de novo (quantas vezes
 precisar; o que já foi feito não se repete). Se o Drive não tiver o arquivo em lugar nenhum (competência
 fora da janela de 35 dias do envio automático), o script envia o arquivo da VPS para o lugar novo.
