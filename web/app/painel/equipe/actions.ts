@@ -5,7 +5,7 @@ import { contexto } from "@/lib/sessao";
 import { clienteAdmin } from "@/lib/supabase/admin";
 import { corrigirNome } from "@/lib/nomes";
 import { dentroDoLimite, registrarTentativa } from "@/lib/freio";
-import { emailConfigurado, enderecoRecuperacao, enderecoSite, enviarEmail, linkCriarSenha, remetente } from "@/lib/email";
+import { enderecoRecuperacao, enderecoSite, enviarEmail, linkCriarSenha, problemaEnvio } from "@/lib/email";
 
 export type EstadoEquipe = { ok?: string; aviso?: string; erro?: string } | undefined;
 
@@ -23,7 +23,6 @@ function conferir({ nome, email, senha }: ReturnType<typeof campos>): string | n
   if (!nome) return "Informe o nome.";
   if (!EMAIL.test(email)) return "Informe um e-mail válido.";
   if (senha && senha.length < 8) return "A senha provisória precisa de pelo menos 8 caracteres.";
-  if (!senha && !emailConfigurado()) return "Defina uma senha provisória: o envio de e-mail ainda não está configurado.";
   if (!senha) {
     const problema = conferirConvite();
     if (problema) return `${problema} Defina uma senha provisória ou corrija a configuração antes de cadastrar.`;
@@ -33,9 +32,7 @@ function conferir({ nome, email, senha }: ReturnType<typeof campos>): string | n
 
 function conferirConvite(): string | null {
   if (!enderecoRecuperacao()) return "O convite está indisponível: configure a origem HTTPS do portal (NEXT_PUBLIC_SITE_URL).";
-  if (!emailConfigurado()) return "O envio de convite não está configurado.";
-  if (!remetente()) return "O remetente do convite está inválido (EMAIL_REMETENTE).";
-  return null;
+  return problemaEnvio();
 }
 
 /** Cria o login (já confirmado) e o perfil. Se o perfil falhar, o login é desfeito. */

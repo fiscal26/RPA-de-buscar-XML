@@ -53,8 +53,9 @@ async function iniciarPortal(modo) {
     ...(modo === "nativo"
       ? {}
       : {
-          BREVO_API_KEY: "chave-ficticia",
-          EMAIL_REMETENTE: "equipe@example.test",
+          BREVO_API_KEY: modo === "chave-vazia" ? '""' : "chave-ficticia",
+          EMAIL_REMETENTE:
+            modo === "remetente-invalido" ? "sem-arroba" : "equipe@example.test",
         }),
   };
   const log = fs.openSync(path.join(pasta, `next-${modo}.log`), "w");
@@ -250,6 +251,7 @@ async function recuperar(c, email) {
       "app/painel/equipe/Formularios.tsx",
       "app/painel/equipe/page.tsx",
       "app/esqueci-senha/actions.ts",
+      "lib/email.ts",
     ])
       fs.writeFileSync(
         path.join(app, file),
@@ -342,6 +344,34 @@ async function recuperar(c, email) {
     },
   );
   await adminCtx.close();
+  for (const [modo, motivo] of [
+    ["chave-vazia", /não está configurado/],
+    ["remetente-invalido", /remetente está inválido/],
+  ]) {
+    await iniciarPortal(modo);
+    const ctx = await contexto();
+    const adm = await login(ctx, "admin@example.test", "Provisoria123!");
+    await adm.goto(url + "/painel/equipe");
+    await teste(
+      `Configuração inválida (${modo}): sem senha provisória nada é gravado e nenhum e-mail sai`,
+      async () => {
+        const antes = await contagens();
+        const f = await cadastrarEscritorio(adm, `${modo}@example.test`);
+        assert.match(await f.innerText(), motivo);
+        assert.match(await f.innerText(), /senha provisória/);
+        assert.deepEqual(await contagens(), antes);
+        const c = await contexto();
+        const g = await login(c, "gestora@example.test", "Provisoria123!");
+        await g.goto(url + "/painel/equipe");
+        const pessoa = await cadastrarPessoa(g, `${modo}-colaborador@example.test`);
+        assert.match(await pessoa.innerText(), motivo);
+        assert.deepEqual(await contagens(), antes);
+        assert.equal(sim.mensagens.length, 0);
+        await c.close();
+      },
+    );
+    await ctx.close();
+  }
   await iniciarPortal("brevo");
   adminCtx = await contexto();
   admin = await login(adminCtx, "admin@example.test", "Provisoria123!");

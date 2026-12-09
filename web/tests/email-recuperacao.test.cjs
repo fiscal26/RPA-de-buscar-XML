@@ -31,7 +31,7 @@ require.extensions[".ts"] = (modulo, arquivo) => modulo._compile(ts.transpileMod
 }).outputText, arquivo);
 
 const { origemHttps } = require("../lib/site.ts");
-const { enderecoSite, linkCriarSenha, enviarEmail } = require("../lib/email.ts");
+const { enderecoSite, linkCriarSenha, enviarEmail, emailConfigurado, problemaEnvio } = require("../lib/email.ts");
 const { pedirLink } = require("../app/esqueci-senha/actions.ts");
 
 test("origem do portal é HTTPS e contém somente esquema, host e porta", () => {
@@ -62,6 +62,34 @@ test("falha do provedor usa código de status sem expor corpo de erro", async (t
   const erro = await enviarEmail({ para: { email: "pessoa@example.test" }, assunto: "Teste", titulo: "Teste", paragrafos: [] });
   assert.match(erro, /502/);
   assert.doesNotMatch(erro, /detalhe externo/);
+});
+
+test("a checagem prévia e o envio concordam sobre a mesma configuração limpa", async (t) => {
+  const base = { ...process.env, BREVO_API_KEY: "xkeysib-ficticia", EMAIL_REMETENTE: "LotiVisse <equipe@example.test>" };
+  const casos = [
+    [{}, null],
+    [{ BREVO_API_KEY: '"xkeysib-ficticia"', EMAIL_REMETENTE: ' "equipe@example.test" ' }, null],
+    [{ BREVO_API_KEY: "" }, /não está configurado/],
+    [{ BREVO_API_KEY: '""' }, /não está configurado/],
+    [{ BREVO_API_KEY: "   " }, /não está configurado/],
+    [{ EMAIL_REMETENTE: "'  '" }, /não está configurado/],
+    [{ BREVO_API_KEY: "xkeysib ficticia" }, /BREVO_API_KEY está inválida/],
+    [{ EMAIL_REMETENTE: "sem-arroba" }, /remetente está inválido/],
+  ];
+  let envios = 0;
+  t.mock.method(globalThis, "fetch", async () => { envios++; return { status: 201, ok: true }; });
+  t.mock.property(process, "env", { ...base });
+  for (const [mudanca, esperado] of casos) {
+    Object.keys(process.env).forEach((k) => { if (k.startsWith("BREVO_") || k.startsWith("EMAIL_")) delete process.env[k]; });
+    Object.assign(process.env, base, mudanca);
+    const problema = problemaEnvio();
+    esperado ? assert.match(problema, esperado) : assert.equal(problema, null);
+    assert.equal(emailConfigurado(), !problema || !/não está configurado/.test(problema));
+    const antes = envios;
+    const retorno = await enviarEmail({ para: { email: "pessoa@example.test" }, assunto: "Teste", titulo: "Teste", paragrafos: [] });
+    assert.equal(retorno, problema);
+    assert.equal(envios, antes + (problema ? 0 : 1));
+  }
 });
 
 test("envio nativo do Supabase usa a mesma origem configurada", async (t) => {
