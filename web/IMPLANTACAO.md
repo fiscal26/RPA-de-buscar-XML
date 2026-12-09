@@ -119,6 +119,33 @@ nome novo.
 
 ## 8. E-mails pela Brevo (acesso e alertas de MEI)
 
+### Cadastro e retomada de acesso
+
+Antes de cadastrar **sem senha provisória**, o portal exige a origem HTTPS válida em
+`NEXT_PUBLIC_SITE_URL`, a configuração de envio da Brevo e um `EMAIL_REMETENTE` com formato válido.
+A verificação local não comprova que a chave é aceita nem que o remetente foi verificado pelo provedor.
+Sem essas pré-condições, nenhum escritório, login ou perfil é criado pelo formulário sem senha.
+Com senha provisória, o cadastro continua disponível mesmo sem envio ou origem: passe a senha por
+outro meio e confira o aviso na tela. A senha nunca é enviada no e-mail de convite.
+
+Se o envio ou a geração do link falhar depois do cadastro, o cadastro fica salvo e a tela informa
+**envio não confirmado**, com o próximo passo: **Equipe > Reenviar convite** ou **Senha > Definir senha**.
+O reenvio também atende cadastros antigos; não cria outro usuário nem troca a senha vigente.
+Só admin ou gestor autorizado podem fazê-lo, com acesso e escritório ativos. O reenvio usa o freio
+de recuperação existente; ao atingir o limite, a tela orienta aguardar ou definir senha provisória.
+O rótulo **Ativo** significa acesso liberado administrativamente; não confirma entrega de convite
+nem criação de senha. Não há migração nem novo estado persistido de ativação neste recorte.
+
+**Gate operacional por ambiente:** conferir origem HTTPS canônica, Site URL e Redirect URLs do Supabase
+(incluindo o retorno `/auth/confirmar?proximo=/redefinir-senha` conforme as regras de correspondência
+do provedor), validade/expiração dos links, remetente verificado e envio disponível. O fallback nativo
+do Supabase precisa de e-mail/SMTP e usa PKCE no mesmo navegador do pedido. Sem Brevo, o cadastro
+administrativo exige senha provisória; a recuperação pública pode usar o mecanismo nativo.
+Uma confirmação da API de e-mail não comprova recebimento na caixa postal.
+
+Aceite local com serviços simulados: veja [testes de acesso](tests/INTERFACE.md#cadastro-convite-e-recuperação).
+Configuração real e entrega externa devem ser verificadas separadamente antes da integração autorizada.
+
 O portal manda três e-mails, todos pela API da Brevo: **conta criada** (link para a pessoa criar a própria senha),
 **esqueci minha senha** e **alerta de limite do MEI** (para todas as pessoas do escritório; cada uma pode desligar
 em Meu perfil). Os documentos não vão por e-mail: chegam ao cliente pela pasta sincronizada no Drive.

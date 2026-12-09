@@ -18,23 +18,29 @@ export async function pedirLink(_: EstadoEsqueci, form: FormData): Promise<Estad
   if (!(await dentroDoLimite("senha", email))) return resposta;
   await registrarTentativa("senha", email);
 
-  if (!emailConfigurado()) {  // sem a Brevo: o e-mail padrão do Supabase (abre só no mesmo navegador)
-    const supabase = await criarCliente();
-    await supabase.auth.resetPasswordForEmail(email, { redirectTo: destino.href });
-    return { ok: `${resposta.ok} Abra o link neste mesmo navegador.` };
+  const respostaFinal = emailConfigurado() ? resposta : { ok: `${resposta.ok} Abra o link neste mesmo navegador.` };
+  try {
+    if (!emailConfigurado()) {  // sem a Brevo: o e-mail padrão do Supabase (abre só no mesmo navegador)
+      const supabase = await criarCliente();
+      const envio = await supabase.auth.resetPasswordForEmail(email, { redirectTo: destino.href });
+      if (envio?.error) console.error("esqueci-senha: envio nativo não confirmado.");
+      return respostaFinal;
+    }
+    // só quem tem perfil ativo recebe; para os outros, a mesma resposta
+    const { data: perfil } = await clienteAdmin().from("perfis").select("nome, ativo").eq("email", email).maybeSingle();
+    if (!perfil?.ativo) return resposta;
+    const link = await linkCriarSenha(email);
+    if (!link) return resposta;
+    const falha = await enviarEmail({
+      para: { email, nome: perfil.nome }, assunto: "Crie sua senha nova na LotiVisse", titulo: "Senha nova",
+      paragrafos: [`Olá, ${(perfil.nome || "").split(" ")[0] || "tudo bem"}.`,
+        "Recebemos um pedido para trocar a senha do seu acesso. Use o botão abaixo; o link vale uma vez só e expira em breve.",
+        "Se não foi você, ignore este e-mail: a senha atual continua valendo."],
+      botao: { texto: "Criar senha nova", url: link },
+    });
+    if (falha) console.error("esqueci-senha:", falha);
+  } catch {
+    console.error("esqueci-senha: serviço de recuperação indisponível.");
   }
-  // só quem tem perfil ativo recebe; para os outros, a mesma resposta
-  const { data: perfil } = await clienteAdmin().from("perfis").select("nome, ativo").eq("email", email).maybeSingle();
-  if (!perfil?.ativo) return resposta;
-  const link = await linkCriarSenha(email);
-  if (!link) return resposta;
-  const falha = await enviarEmail({
-    para: { email, nome: perfil.nome }, assunto: "Crie sua senha nova na LotiVisse", titulo: "Senha nova",
-    paragrafos: [`Olá, ${(perfil.nome || "").split(" ")[0] || "tudo bem"}.`,
-      "Recebemos um pedido para trocar a senha do seu acesso. Use o botão abaixo; o link vale uma vez só e expira em breve.",
-      "Se não foi você, ignore este e-mail: a senha atual continua valendo."],
-    botao: { texto: "Criar senha nova", url: link },
-  });
-  if (falha) console.error("esqueci-senha:", falha);
-  return resposta;
+  return respostaFinal;
 }

@@ -4,9 +4,10 @@ import { revalidatePath } from "next/cache";
 import { contexto } from "@/lib/sessao";
 import { clienteAdmin } from "@/lib/supabase/admin";
 import { corrigirNome } from "@/lib/nomes";
-import { emailConfigurado, enderecoSite, enviarEmail, linkCriarSenha } from "@/lib/email";
+import { dentroDoLimite, registrarTentativa } from "@/lib/freio";
+import { emailConfigurado, enderecoRecuperacao, enderecoSite, enviarEmail, linkCriarSenha, remetente } from "@/lib/email";
 
-export type EstadoEquipe = { ok?: string; erro?: string } | undefined;
+export type EstadoEquipe = { ok?: string; aviso?: string; erro?: string } | undefined;
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -23,6 +24,17 @@ function conferir({ nome, email, senha }: ReturnType<typeof campos>): string | n
   if (!EMAIL.test(email)) return "Informe um e-mail válido.";
   if (senha && senha.length < 8) return "A senha provisória precisa de pelo menos 8 caracteres.";
   if (!senha && !emailConfigurado()) return "Defina uma senha provisória: o envio de e-mail ainda não está configurado.";
+  if (!senha) {
+    const problema = conferirConvite();
+    if (problema) return `${problema} Defina uma senha provisória ou corrija a configuração antes de cadastrar.`;
+  }
+  return null;
+}
+
+function conferirConvite(): string | null {
+  if (!enderecoRecuperacao()) return "O convite está indisponível: configure a origem HTTPS do portal (NEXT_PUBLIC_SITE_URL).";
+  if (!emailConfigurado()) return "O envio de convite não está configurado.";
+  if (!remetente()) return "O remetente do convite está inválido (EMAIL_REMETENTE).";
   return null;
 }
 
@@ -46,21 +58,31 @@ async function criarAcesso(dados: ReturnType<typeof campos>, orgId: string, pape
   return null;
 }
 
-/** Boas-vindas com o link para criar a senha. Devolve o texto para quem cadastrou. */
-async function boasVindas(dados: ReturnType<typeof campos>, escritorio: string): Promise<string> {
-  const comSenha = dados.senha ? " Também dá para entrar com a senha provisória." : "";
-  if (!emailConfigurado()) return `${dados.nome} já pode entrar com ${dados.email} e a senha provisória.`;
-  const link = await linkCriarSenha(dados.email);
-  const falha = link ? await enviarEmail({
-    para: { email: dados.email, nome: dados.nome }, assunto: "Seu acesso à LotiVisse", titulo: "Seu acesso foi criado",
-    paragrafos: [`Olá, ${dados.nome.split(" ")[0]}.`,
-      `Você agora tem acesso ao portal da LotiVisse${escritorio ? ` pelo escritório ${escritorio}` : ""}. Para começar, crie a sua senha pelo botão abaixo.`,
-      `Depois, entre sempre por ${await enderecoSite()}/login com o e-mail ${dados.email}. Se o link expirar, use "Esqueci minha senha" na tela de login.`],
-    botao: { texto: "Criar minha senha", url: link },
-  }) : "não consegui gerar o link";
+/** Resultado do envio separado do cadastro: falha de convite não desfaz um acesso persistido. */
+async function boasVindas(dados: ReturnType<typeof campos>, escritorio: string): Promise<NonNullable<EstadoEquipe>> {
+  const acesso = dados.senha
+    ? `${dados.nome} já pode entrar com ${dados.email} e a senha provisória. Passe a senha por outro meio.`
+    : `Cadastro de ${dados.nome} salvo. Se a pessoa ainda não tem senha, precisa concluir a ativação.`;
+  const retomar = 'Na lista da equipe, use "Reenviar convite" para tentar novamente ou "Senha" para definir uma senha provisória.';
+  const problema = conferirConvite();
+  if (problema) return { aviso: `${acesso} Convite não enviado. ${problema} ${retomar}` };
+  // Não expor erros brutos do gerador de tokens nem transformar uma falha de envio em falha de cadastro.
+  let falha: string | null;
+  try {
+    const link = await linkCriarSenha(dados.email);
+    falha = link ? await enviarEmail({
+      para: { email: dados.email, nome: dados.nome }, assunto: "Seu acesso à LotiVisse", titulo: "Seu acesso foi criado",
+      paragrafos: [`Olá, ${dados.nome.split(" ")[0]}.`,
+        `Você agora tem acesso ao portal da LotiVisse${escritorio ? ` pelo escritório ${escritorio}` : ""}. Para começar, crie a sua senha pelo botão abaixo.`,
+        `Depois, entre sempre por ${await enderecoSite()}/login com o e-mail ${dados.email}. Se o link expirar, use "Esqueci minha senha" na tela de login.`],
+      botao: { texto: "Criar minha senha", url: link },
+    }) : "Não foi possível gerar o link de criação da senha.";
+  } catch {
+    falha = "O serviço de convite está indisponível no momento.";
+  }
   return falha
-    ? `Acesso de ${dados.nome} criado, mas o e-mail não foi enviado (${falha}). Peça para usar "Esqueci minha senha".${comSenha}`
-    : `Acesso de ${dados.nome} criado. Enviamos para ${dados.email} o link para criar a senha.${comSenha}`;
+    ? { aviso: `${acesso} O envio do convite não foi confirmado. ${falha} ${retomar}` }
+    : { ok: `Convite enviado para ${dados.email}. Para criar a senha, a pessoa deve abrir o link.${dados.senha ? ` ${acesso}` : ""}` };
 }
 
 /** Admin: novo escritório e o gestor dele. */
@@ -82,7 +104,10 @@ export async function criarEscritorio(_: EstadoEquipe, form: FormData): Promise<
     return { erro: falha };
   }
   revalidatePath("/painel/equipe");
-  return { ok: `Escritório ${escritorio} criado. ${await boasVindas(gestor, escritorio)}` };
+  const convite = await boasVindas(gestor, escritorio);
+  return convite.aviso
+    ? { aviso: `Escritório ${escritorio} criado. ${convite.aviso}` }
+    : { ok: `Escritório ${escritorio} criado. ${convite.ok}` };
 }
 
 /** Admin: pessoa em qualquer escritório (gestor ou colaborador). Gestor: colaborador do próprio escritório. */
@@ -99,18 +124,32 @@ export async function criarPessoa(_: EstadoEquipe, form: FormData): Promise<Esta
   if (falha) return { erro: falha };
   revalidatePath("/painel/equipe");
   const { data: org } = await clienteAdmin().from("organizacoes").select("nome").eq("id", orgId).maybeSingle();
-  return { ok: await boasVindas(dados, org?.nome ?? "") };
+  return boasVindas(dados, org?.nome ?? "");
 }
 
 /** Confere se quem pede pode mexer nessa pessoa: admin em qualquer uma; gestor só nos colaboradores do escritório. */
 async function alvoPermitido(id: string) {
   const { perfil, admin } = await contexto();
   if (!id || id === perfil.id) return null;  // ninguém desativa nem troca a própria senha por aqui
-  const { data: alvo } = await clienteAdmin().from("perfis").select("id, org_id, papel, ativo, nome").eq("id", id).maybeSingle();
+  const { data: alvo } = await clienteAdmin().from("perfis").select("id, org_id, papel, ativo, nome, email").eq("id", id).maybeSingle();
   if (!alvo) return null;
   if (admin) return alvo;
   if (perfil.papel === "gestor" && alvo.org_id === perfil.org_id && alvo.papel === "usuario") return alvo;
   return null;
+}
+
+/** Retoma o convite de um cadastro existente, sem recriar usuário nem alterar a senha atual. */
+export async function reenviarConvite(_: EstadoEquipe, form: FormData): Promise<EstadoEquipe> {
+  const alvo = await alvoPermitido(String(form.get("id") ?? ""));
+  if (!alvo) return { erro: "Você não pode reenviar o convite dessa pessoa." };
+  if (!alvo.ativo) return { erro: "Reative o acesso antes de reenviar o convite." };
+  const { data: org } = await clienteAdmin().from("organizacoes").select("nome, ativo").eq("id", alvo.org_id).maybeSingle();
+  if (!org?.ativo) return { erro: "Libere o escritório antes de reenviar o convite." };
+  const problema = conferirConvite();
+  if (problema) return { erro: `${problema} Você também pode definir uma senha provisória em "Senha".` };
+  if (!(await dentroDoLimite("senha", alvo.email))) return { erro: 'Aguarde 15 minutos antes de reenviar. Se precisar liberar a entrada agora, defina uma senha provisória em "Senha".' };
+  await registrarTentativa("senha", alvo.email);
+  return boasVindas({ nome: alvo.nome, email: alvo.email, senha: "" }, org.nome);
 }
 
 export async function alternarAcesso(form: FormData) {

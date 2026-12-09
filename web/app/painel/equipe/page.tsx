@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { contexto } from "@/lib/sessao";
 import { dataHoraBR, formatarDocumento } from "@/lib/documentos";
 import { alternarAcesso, alternarEscritorio } from "./actions";
-import { ExcluirEscritorio, ExcluirPessoa, FormEscritorio, FormPessoa, FormSenha } from "./Formularios";
+import { ExcluirEscritorio, ExcluirPessoa, FormConvite, FormEscritorio, FormPessoa, FormSenha } from "./Formularios";
 
 type Pessoa = { id: string; org_id: string | null; nome: string; email: string; papel: string; ativo: boolean; criado_em: string };
 type Org = { id: string; nome: string; documento: string; ativo: boolean };
@@ -47,7 +47,7 @@ export default async function Equipe() {
         <section className="cartao">
           <h2 className="titulo-cartao">{admin ? "Nova pessoa num escritório" : "Novo colaborador"}</h2>
           <FormPessoa organizacoes={admin ? escritorios.filter((e) => e.ativo) : undefined} />
-          <p className="suave">A pessoa recebe por e-mail o link para criar a própria senha. A senha provisória é opcional: se preenchida, passe-a para a pessoa por outro meio.</p>
+          <p className="suave">Com o envio configurado, tentamos enviar o link para criar a senha e mostramos o resultado. Se não chegar, use Reenviar convite na lista da equipe ou defina uma senha provisória em Senha. Passe a senha por outro meio.</p>
         </section>
       </div>
 
@@ -78,6 +78,8 @@ export default async function Equipe() {
           {!lista.length ? (
             <p className="suave">Ninguém cadastrado ainda.</p>
           ) : (
+            <>
+            <p className="suave">Ativo significa que o acesso está liberado. Para entrar, a pessoa precisa de uma senha definida por ela ou de uma senha provisória.</p>
             <Tabela rotulo="Integrantes da equipe">
               <table>
                 <caption className="sr">Integrantes da equipe</caption>
@@ -105,6 +107,7 @@ export default async function Equipe() {
                                 <summary>Senha</summary>
                                 <FormSenha id={x.id} />
                               </details>
+                              {x.ativo && e?.ativo && <FormConvite id={x.id} />}
                               <ExcluirPessoa id={x.id} nome={x.nome || x.email} />
                             </div>
                           )}
@@ -115,6 +118,7 @@ export default async function Equipe() {
                 </tbody>
               </table>
             </Tabela>
+            </>
           )}
         </section>
       ))}
