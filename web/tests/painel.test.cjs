@@ -11,7 +11,7 @@ Module._resolveFilename = function (name, ...args) {
 require.extensions['.ts'] = (m, file) => m._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, file);
-const { resumoPainel, resumoCertificados, meisEmAlerta, atividadeRecente } = require('../lib/painel.ts');
+const { resumoPainel, resumoCertificados, meisEmAlerta, atividadeRecente, lerTarefasDoPainel, maioresFaturamentosMei, resumoPendencias } = require('../lib/painel.ts');
 const { chaveEmpresa } = require('../lib/empresas.ts');
 const agendamentos = [{ id: 'n', origem: 'nfse' }, { id: 's', origem: 'sefaz' }];
 const chave = chaveEmpresa({org_id:'a', cnpj:'11222333000181', origem:'sefaz', id:'1'});
@@ -57,6 +57,36 @@ test('empresa com pendência em duas origens conta como uma empresa e duas açõ
   assert.equal(r.empresasOk, 0);
 });
 
+test('indicadores excluem tarefas de agendamentos fora do recorte', () => {
+  const recorte = Array.from({ length: 50 }, (_, i) => ({ id: `a${i}`, origem: 'sefaz' }));
+  const r = resumoPainel([
+    { ...tarefa, agendamento_id: 'a0' },
+    { ...tarefa, id: 'antiga', agendamento_id: 'a50', status: 'fora_do_ar' },
+  ], recorte);
+  assert.equal(r.agendamentos, 50);
+  assert.equal(r.realizadas, 1);
+  assert.equal(r.erros, 0);
+  assert.equal(r.acoes.length, 0);
+});
+
+test('leitura das tarefas pagina sem aceitar resultado incompleto em caso de falha ou limite', async () => {
+  const linhas = Array.from({ length: 501 }, (_, i) => ({ ...tarefa, id: String(i + 1).padStart(4, '0') }));
+  const buscar = async (depois, limite) => ({ data: linhas.filter(t => !depois || t.id > depois).slice(0, limite), error: null });
+  assert.deepEqual(await lerTarefasDoPainel(buscar), { estado: 'ok', tarefas: linhas });
+  assert.deepEqual(await lerTarefasDoPainel(async (depois, limite) =>
+    depois ? { data: null, error: {} } : buscar(depois, limite)), { estado: 'indisponivel' });
+  const grandes = Array.from({ length: 5001 }, (_, i) => ({ ...tarefa, id: String(i + 1).padStart(5, '0') }));
+  assert.deepEqual(await lerTarefasDoPainel(async (depois, limite) =>
+    ({ data: grandes.filter(t => !depois || t.id > depois).slice(0, limite), error: null })), { estado: 'limite' });
+});
+
+test('ranking anual segue o faturamento, inclusive MEI longe do limite', () => {
+  const m = (nome, total, nivel) => ({ nome, ano: { faturamento: { total, nivel } } });
+  assert.deepEqual(maioresFaturamentosMei([
+    m('Proporcional em alerta', 9500, 'atencao'), m('Valor anual maior', 20000, 'ok'), m('Sem consulta', 0, 'sem_dados'),
+  ]).map(x => x.nome), ['Valor anual maior', 'Proporcional em alerta']);
+});
+
 test('certificados por situação, com vencidos e vencendo primeiro', () => {
   const agora = Date.parse('2026-12-04T12:00:00Z'); const dia = 86400000;
   const c = (id, dias) => ({ id, nome: id, cnpj: '', validade: dias === null ? null : new Date(agora + dias * dia + 3600000).toISOString() });
@@ -76,4 +106,34 @@ test('atividade recente junta notas do Monitor e execuções em ordem de tempo',
     [{ id: 'm1', org_id: 'o', cnpj: '1', nome: 'Padaria' }]);
   assert.deepEqual(r.map((x) => [x.tipo, x.titulo, x.link]), [['nota', 'Padaria', '/painel/monitor/m1'], ['execucao', 'Competência 11/2026', '/painel/agendamentos/a']]);
   assert.equal(r[0].detalhe, 'NF-e recebida de Fornecedor');
+});
+
+test('população histórica inclui sucesso anterior com execução aberta posterior e não chama estado desconhecido de sucesso',()=>{
+ const ags=[{id:'nova',origem:'sefaz',competencia:'2026-11'},{id:'s',origem:'sefaz',competencia:'2026-10'}];
+ const r=resumoPainel([tarefa,{...tarefa,id:'nova',agendamento_id:'nova',status:'processando',detalhes:{}}],ags);
+ assert.equal(r.empresasProcessadas,1);assert.equal(r.realizadas,1);assert.equal(r.abertas,1);assert.equal(r.empresasOk,0);assert.equal(r.taxa,100);
+ const desconhecido=resumoPainel([{...tarefa,detalhes:{nfe_saida:{situacao:'estado_futuro'}}}],ags);
+ assert.equal(desconhecido.realizadas,0);assert.equal(desconhecido.desconhecidas,1);assert.equal(desconhecido.taxa,null);
+});
+test('resolução operacional exige mesma competência, origem e serviço; execução aberta não resolve erro anterior',()=>{
+ const ags=[{id:'nova',origem:'sefaz',competencia:'2026-11'},{id:'mesma',origem:'sefaz',competencia:'2026-10'},{id:'s',origem:'sefaz',competencia:'2026-10'}];
+ const erro={...tarefa,status:'erro',tipos:['nfe_saida','nfe_entrada'],detalhes:{nfe_saida:{situacao:'erro'},nfe_entrada:{situacao:'erro'}}};
+ const outra={...tarefa,id:'outra',agendamento_id:'nova'};
+ assert.equal(resumoPendencias([erro,outra],ags).acoes[0].servicos.length,2);
+ const parcial={...tarefa,id:'parcial',agendamento_id:'mesma'};
+ assert.deepEqual(resumoPendencias([erro,outra,parcial],ags).acoes[0].servicos,['nfe_entrada']);
+ const aberta={...tarefa,id:'aberta',agendamento_id:'mesma',status:'processando',detalhes:{}};
+ assert.equal(resumoPendencias([erro,aberta],ags).acoes[0].servicos.length,2);
+});
+
+test('cadastros da mesma empresa na execução não deixam falha escondida pela ordem das linhas',()=>{
+ const boa={...tarefa,id:'boa'};
+ const ruim={...tarefa,id:'ruim',ie:'169999999',status:'erro',detalhes:{nfe_saida:{situacao:'erro'}}};
+ for(const linhas of [[boa,ruim],[ruim,boa]]){
+  const r=resumoPainel(linhas,agendamentos);assert.equal(r.execucoes[1].empresas,1);assert.equal(r.execucoes[1].ok,0);assert.equal(r.empresasOk,0);
+ }
+});
+test('página com IDs repetidos ou transporte interrompido é indisponibilidade',async()=>{
+ assert.deepEqual(await lerTarefasDoPainel(async()=>({data:[{id:'1'},{id:'1'}],error:null})),{estado:'indisponivel'});
+ assert.deepEqual(await lerTarefasDoPainel(async()=>{throw Error('falha sintética')}),{estado:'indisponivel'});
 });

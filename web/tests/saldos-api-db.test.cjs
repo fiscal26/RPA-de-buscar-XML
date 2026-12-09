@@ -6,6 +6,7 @@ const { PGlite } = require("@electric-sql/pglite");
 const { pgcrypto } = require("@electric-sql/pglite/contrib/pgcrypto");
 
 const mig = fs.readFileSync(path.join(__dirname, "../supabase/migrations/20261207130000_saldos_api.sql"), "utf8");
+const ajusteLeitura = fs.readFileSync(path.join(__dirname, "../supabase/migrations/20261209230000_saldo_ultima_leitura.sql"), "utf8");
 const schemaInteiro = fs.readFileSync(path.join(__dirname, "../supabase/schema.sql"), "utf8");
 const schema = schemaInteiro.split("-- Cadastro MEI por CNPJ, integração NFS-e e reprocessamento")[0];
 const org = "00000000-0000-4000-8000-000000000001";
@@ -78,5 +79,53 @@ test("só o administrador lê os saldos; ninguém do portal grava", async () => 
     await assert.rejects(db.query("update xml_api_saldos set saldo = 100"), /permission denied/);
   } finally {
     await db.close();
+  }
+});
+
+test("ajuste de leitura preserva saldo e último sucesso durante falhas e é reaplicável", async () => {
+  const db = await banco();
+  try {
+    await registrar(db, "2captcha", 5, "USD", 0, "");
+    await db.exec(ajusteLeitura);
+    await db.exec(ajusteLeitura);
+    const ler = async () => (await db.query(
+      "select saldo::float, saldo_lido_em::text, atualizado_em::text, aviso from xml_api_saldos where servico='2captcha'",
+    )).rows[0];
+    assert.equal((await ler()).saldo_lido_em, null);
+    await registrar(db, "2captcha", 5, "USD", 0, "");
+    await db.exec("update xml_api_saldos set saldo_lido_em = '2026-12-06T11:00:00Z', atualizado_em = '2026-12-06T11:00:00Z' where servico='2captcha'");
+    const antes = await ler();
+    await registrar(db, "2captcha", null, "USD", 0, "tempo esgotado");
+    const falha = await ler();
+    assert.equal(falha.saldo, 5);
+    assert.equal(falha.saldo_lido_em, antes.saldo_lido_em);
+    assert.notEqual(falha.atualizado_em, antes.atualizado_em);
+    assert.equal(falha.aviso, "tempo esgotado");
+    await registrar(db, "2captcha", 5, "USD", 0, "");
+    const voltou = await ler();
+    assert.equal(voltou.saldo_lido_em, voltou.atualizado_em);
+    assert.equal(voltou.aviso, "");
+  } finally {
+    await db.close();
+  }
+});
+
+test("instalação pelo esquema consolidado e migração entrega o mesmo contrato de saldos", async () => {
+  const nova = new PGlite({ extensions: { pgcrypto } });
+  const existente = await banco();
+  try {
+    await nova.exec(auth);
+    await nova.exec(schemaInteiro);
+    const ler = async (db) => {
+      await db.exec(ajusteLeitura);
+      await registrar(db, "2captcha", 7, "USD", 0, "");
+      return (await db.query(`select saldo::float, saldo_lido_em = atualizado_em as leitura_atual,
+        has_function_privilege('authenticated', 'xml_api_registrar_saldo(text,numeric,text,integer,text)', 'execute') as usuario_grava
+        from xml_api_saldos where servico='2captcha'`)).rows[0];
+    };
+    assert.deepEqual(await ler(nova), { saldo: 7, leitura_atual: true, usuario_grava: false });
+    assert.deepEqual(await ler(existente), { saldo: 7, leitura_atual: true, usuario_grava: false });
+  } finally {
+    await Promise.all([nova.close(), existente.close()]);
   }
 });

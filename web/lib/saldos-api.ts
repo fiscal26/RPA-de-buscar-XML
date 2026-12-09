@@ -1,14 +1,14 @@
 // Saldos das APIs pagas, para o painel do administrador. O processo para quando o saldo acaba:
 // - 2Captcha: o robô lê o saldo a cada 30 minutos (getbalance) e grava em xml_api_saldos;
 // - Meu Danfe: não tem consulta de saldo; o robô grava os XML baixados no mês e o aviso de créditos/API Key;
-// - Brevo: o portal lê os envios restantes do plano (GET /v3/account) com a BREVO_API_KEY, só no servidor.
+// - Brevo: o portal lê créditos por modalidade e período da conta (GET /v3/account) com a BREVO_API_KEY, só no servidor.
 
 export type Nivel = "ok" | "baixo" | "acabou" | "problema" | "sem-leitura";
 export type Servico = "2captcha" | "meudanfe" | "brevo";
 
 export type LinhaSaldo = {
   servico: "2captcha" | "meudanfe"; saldo: number | null; unidade: string; uso_mes: number; mes: string;
-  aviso: string; aviso_em: string | null; atualizado_em: string;
+  aviso: string; aviso_em: string | null; atualizado_em: string; saldo_lido_em?: string | null;
 };
 
 export type CartaoSaldo = {
@@ -16,12 +16,13 @@ export type CartaoSaldo = {
   recarga: { rotulo: string; href: string };
 };
 
-export type LeituraBrevo = { creditos: number | null; erro?: string };
+export type PlanoBrevo = { tipo: string; creditos: number; inicio?: string; fim?: string };
+export type LeituraBrevo = { planos?: PlanoBrevo[]; erro?: string };
 
 export const DOISCAPTCHA_BAIXO = 3;        // dólares: ~3 mil captchas
 export const DOISCAPTCHA_ACABOU = 0.05;
 export const BREVO_BAIXO = 50;             // envios
-export const PRECO_MEUDANFE = 0.03;        // reais por nota nova na conta
+export const PRECO_MEUDANFE = 0.03;        // referência para estimativa; não é débito conciliado
 const LEITURA_VELHA_MS = 2 * 60 * 60 * 1000; // o robô lê a cada 30 min; 2 h sem leitura = robô parado
 
 const TITULOS: Record<Nivel, string> = {
@@ -44,18 +45,26 @@ export function cartaoDoisCaptcha(l: LinhaSaldo | undefined, agora: Date): Carta
     return { ...base, nivel: "sem-leitura", titulo: TITULOS["sem-leitura"], valor: "—",
       detalhe: "O robô lê o saldo a cada 30 minutos quando a chave do 2Captcha está no config.json." };
   }
-  if (l.saldo === null) {
-    return { ...base, nivel: "problema", titulo: TITULOS.problema, valor: "—", detalhe: l.aviso ? frase(l.aviso) : "O robô não conseguiu ler o saldo." };
+  const numeroSaldo = l.saldo === null ? NaN : Number(l.saldo);
+  const saldo = Number.isFinite(numeroSaldo) && numeroSaldo >= 0 ? numeroSaldo : null;
+  const valor = saldo === null ? "—" : dolar(saldo);
+  const horario = l.saldo_lido_em;
+  const leitura = Date.parse(horario ?? "");
+  const ultima = horario && Number.isFinite(leitura)
+    ? `Última leitura válida em ${dataHora(horario)}.`
+    : "Horário da última leitura válida indisponível.";
+  if (l.aviso || saldo === null) {
+    const falha = /recusou a chave/i.test(l.aviso) ? "O 2Captcha recusou a chave." : "O robô não conseguiu ler o saldo.";
+    return { ...base, nivel: "problema", titulo: TITULOS.problema, valor,
+      detalhe: `${falha} Tentativa em ${dataHora(l.atualizado_em)}. ${ultima}` };
   }
-  const saldo = Number(l.saldo);
-  const valor = dolar(saldo);
-  if (agora.getTime() - Date.parse(l.atualizado_em) > LEITURA_VELHA_MS) {
+  if (!Number.isFinite(leitura) || leitura > agora.getTime() || agora.getTime() - leitura > LEITURA_VELHA_MS) {
     return { ...base, nivel: "sem-leitura", titulo: TITULOS["sem-leitura"], valor,
-      detalhe: `Última leitura em ${dataHora(l.atualizado_em)}. Confira se o robô está ligado.` };
+      detalhe: `${ultima} Confira se o robô está ligado.` };
   }
   const nivel: Nivel = saldo <= DOISCAPTCHA_ACABOU ? "acabou" : saldo < DOISCAPTCHA_BAIXO ? "baixo" : "ok";
-  const detalhe = nivel === "ok" ? `Lido em ${dataHora(l.atualizado_em)}.`
-    : `Lido em ${dataHora(l.atualizado_em)}. Sem saldo, a NFC-e fica sem o DANFE da consulta pública.`;
+  const detalhe = nivel === "ok" ? ultima
+    : `${ultima} Sem saldo, a NFC-e fica sem o DANFE da consulta pública.`;
   return { ...base, nivel, titulo: TITULOS[nivel], valor, detalhe };
 }
 
@@ -67,47 +76,74 @@ export function cartaoMeuDanfe(l: LinhaSaldo | undefined, agora: Date): CartaoSa
       detalhe: "Ainda não houve download pelo Meu Danfe. O uso aparece aqui depois da primeira rodada." };
   }
   const mes = mesAtual(agora);
-  const usos = l.mes === mes ? l.uso_mes : 0;
-  const valor = `${real(usos * PRECO_MEUDANFE)} no mês`;
+  const usos = l.uso_mes;
+  const periodo = l.mes === mes ? "no mês" : `em ${mesBR(l.mes)} (último registro)`;
+  const valor = `Estimativa: ${real(usos * PRECO_MEUDANFE)} ${periodo}`;
+  const estimativa = `Referência de ${real(PRECO_MEUDANFE)} por XML reportado; não é cobrança confirmada nem saldo disponível.`;
   if (l.aviso) {
     const creditos = /cr[ée]dito/i.test(l.aviso);
     return { ...base, nivel: creditos ? "acabou" : "problema", titulo: creditos ? "Créditos esgotados" : TITULOS.problema, valor,
-      detalhe: `${frase(l.aviso)}${l.aviso_em ? ` (desde ${dataHora(l.aviso_em)})` : ""}. Os XML das NF-e emitidas ficam parados até resolver.` };
+      detalhe: `${frase(l.aviso)}${l.aviso_em ? ` (desde ${dataHora(l.aviso_em)})` : ""}. Os XML das NF-e emitidas ficam parados até resolver. ${estimativa}` };
   }
-  return { ...base, nivel: "ok", titulo: "Funcionando", valor,
-    detalhe: `${usos} XML baixados em ${mesBR(mes)}. O Meu Danfe não informa o saldo pela API: confira na Área do Cliente.` };
+  return { ...base, nivel: l.mes === mes ? "ok" : "sem-leitura", titulo: l.mes === mes ? "Uso informado" : "Sem uso informado no mês atual", valor,
+    detalhe: `${usos} XML baixados em ${mesBR(l.mes)}. O Meu Danfe não informa o saldo pela API: confira na Área do Cliente. ${estimativa}` };
 }
+
+const MODALIDADES: Record<string, string> = { free: "Gratuito", payAsYouGo: "Pré-pago", subscription: "Assinatura" };
+const periodoBrevo = (p: PlanoBrevo) => {
+  const data = (s?: string) => {
+    if (!s) return null;
+    const n = Number(s);
+    const d = new Date(Number.isFinite(n) ? n * 1000 : s);
+    return Number.isFinite(d.getTime()) ? d.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" }) : null;
+  };
+  return `início ${data(p.inicio) ?? "não informado"}, fim ${data(p.fim) ?? "não informado"}`;
+};
 
 export function cartaoBrevo(r: LeituraBrevo): CartaoSaldo {
-  const base = { servico: "brevo" as const, nome: "Brevo", uso: "E-mails do portal (alertas MEI e convites)",
+  const base = { servico: "brevo" as const, nome: "Brevo", uso: "Créditos de e-mail informados pela conta",
     recarga: { rotulo: "Ver plano no Brevo", href: "https://app.brevo.com/billing" } };
-  if (r.creditos === null) {
-    if (r.erro === "sem-chave") {
-      return { ...base, nivel: "sem-leitura", titulo: TITULOS["sem-leitura"], valor: "—",
-        detalhe: "Falta a BREVO_API_KEY nas variáveis de ambiente da Vercel." };
-    }
-    return { ...base, nivel: "problema", titulo: TITULOS.problema, valor: "—",
-      detalhe: `Não foi possível ler o saldo do Brevo agora (${r.erro ?? "sem resposta"}). Tente de novo em alguns minutos.` };
+  if (!r.planos?.length) {
+    return { ...base, nivel: r.erro === "sem-chave" ? "sem-leitura" : "problema", titulo: "Créditos indisponíveis", valor: "—",
+      detalhe: r.erro === "sem-chave" ? "Falta a BREVO_API_KEY nas variáveis de ambiente da Vercel."
+        : `Não foi possível ler os créditos de e-mail agora (${r.erro ?? "sem resposta"}).` };
   }
-  const nivel: Nivel = r.creditos <= 0 ? "acabou" : r.creditos < BREVO_BAIXO ? "baixo" : "ok";
-  return { ...base, nivel, titulo: TITULOS[nivel], valor: `${r.creditos.toLocaleString("pt-BR")} envios`,
-    detalhe: nivel === "ok" ? "Envios restantes no plano." : "Sem envios, os alertas MEI e os convites não saem." };
+  return { ...base, nivel: r.planos.every((p) => p.creditos === 0) ? "baixo" : "sem-leitura", titulo: "Créditos por modalidade",
+    valor: r.planos.map((p) => `${MODALIDADES[p.tipo]}: ${p.creditos.toLocaleString("pt-BR")} créditos`).join(" · "),
+    detalhe: r.planos.map((p) => `${MODALIDADES[p.tipo]}: ${periodoBrevo(p)}.`).join(" ")
+      + " Modalidades e períodos não são somados. Estes dados não confirmam a cota disponível para envio transacional; confira o plano na Brevo." };
 }
 
-type Buscar = (url: string, init: { headers: Record<string, string>; cache: "no-store" }) =>
+type Buscar = (url: string, init: { headers: Record<string, string>; cache: "no-store"; redirect: "error"; signal: AbortSignal }) =>
   Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
 
-/** Envios restantes no plano do Brevo (soma dos créditos do tipo sendLimit). */
+/** Planos de e-mail do GET /v3/account. SMS também usa sendLimit, em outra unidade. */
+const PLANOS_EMAIL = new Set(["free", "payAsYouGo", "subscription"]);
+
 export async function lerBrevo(chave: string | undefined, buscar: Buscar): Promise<LeituraBrevo> {
-  if (!chave) return { creditos: null, erro: "sem-chave" };
+  if (!chave) return { erro: "sem-chave" };
   try {
-    const r = await buscar("https://api.brevo.com/v3/account", { headers: { "api-key": chave, accept: "application/json" }, cache: "no-store" });
-    if (!r.ok) return { creditos: null, erro: `HTTP ${r.status}` };
-    const dados = await r.json() as { plan?: { creditsType?: string; credits?: number }[] };
-    const planos = (dados.plan ?? []).filter((p) => p.creditsType === "sendLimit" && typeof p.credits === "number");
-    return { creditos: planos.reduce((t, p) => t + (p.credits ?? 0), 0) };
-  } catch (e) {
-    return { creditos: null, erro: e instanceof Error ? e.message : "falha de rede" };
+    const r = await buscar("https://api.brevo.com/v3/account", {
+      headers: { "api-key": chave, accept: "application/json" }, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(4000),
+    });
+    if (!r.ok) return { erro: `HTTP ${r.status}` };
+    const dados = await r.json() as { plan?: unknown } | null;
+    const planos: unknown[] = Array.isArray(dados?.plan) ? dados.plan : [];
+    const planosEmail: PlanoBrevo[] = [];
+    for (const plano of planos) {
+      if (!plano || typeof plano !== "object") continue;
+      const p = plano as { type?: unknown; creditsType?: unknown; credits?: unknown; startDate?: unknown; endDate?: unknown };
+      if (typeof p.type !== "string" || !PLANOS_EMAIL.has(p.type) || p.creditsType !== "sendLimit") continue;
+      if (typeof p.credits !== "number" || !Number.isSafeInteger(p.credits) || p.credits < 0) {
+        return { erro: "saldo de e-mail inválido" };
+      }
+      planosEmail.push({ tipo: p.type, creditos: p.credits,
+        ...(typeof p.startDate === "string" ? { inicio: p.startDate } : {}),
+        ...(typeof p.endDate === "string" ? { fim: p.endDate } : {}) });
+    }
+    return planosEmail.length ? { planos: planosEmail } : { erro: "saldo de e-mail indisponível" };
+  } catch {
+    return { erro: "falha de conexão" };
   }
 }
 
