@@ -15,7 +15,9 @@
     "test:cnpja": "node --test tests/cnpja.test.cjs tests/cnpja-db.test.cjs",
     "test:interface": "node tests/interface.browser.cjs",
     "test:mei:descoberta": "node --test tests/mei-descoberta.test.cjs tests/mei-descoberta-db.test.cjs",
-    "test:cadastro": "node --test tests/cadastro-individual*.test.cjs"
+    "test:cadastro": "node --test tests/cadastro-individual*.test.cjs",
+    "test:painel": "node tests/painel.browser.cjs",
+    "test:saldos:nativo": "node tests/migracao-saldos.cjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

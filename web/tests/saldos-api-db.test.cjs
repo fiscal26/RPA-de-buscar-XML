@@ -6,7 +6,7 @@ const { PGlite } = require("@electric-sql/pglite");
 const { pgcrypto } = require("@electric-sql/pglite/contrib/pgcrypto");
 
 const mig = fs.readFileSync(path.join(__dirname, "../supabase/migrations/20261207130000_saldos_api.sql"), "utf8");
-const ajusteLeitura = fs.readFileSync(path.join(__dirname, "../supabase/migrations/20261207140000_saldo_ultima_leitura.sql"), "utf8");
+const ajusteLeitura = fs.readFileSync(path.join(__dirname, "../supabase/migrations/20261209230000_saldo_ultima_leitura.sql"), "utf8");
 const schemaInteiro = fs.readFileSync(path.join(__dirname, "../supabase/schema.sql"), "utf8");
 const schema = schemaInteiro.split("-- Cadastro MEI por CNPJ, integração NFS-e e reprocessamento")[0];
 const org = "00000000-0000-4000-8000-000000000001";

@@ -33,7 +33,7 @@ Projeto **próprio** do Supabase (separado do portal de CND; só o domínio e a 
 4. Anote em **Project Settings > API**: a URL, a chave `anon`/`publishable` e a `service_role`/`secret`.
 
 Para registrar o horário real da leitura de saldo do 2Captcha, aplique também
-[`20261207140000_saldo_ultima_leitura.sql`](supabase/migrations/20261207140000_saldo_ultima_leitura.sql)
+[`20261209230000_saldo_ultima_leitura.sql`](supabase/migrations/20261209230000_saldo_ultima_leitura.sql)
 no SQL Editor depois do esquema, em instalações novas e existentes. Após reaplicar o esquema consolidado,
 reaplique essa migração. O horário de sucesso aparece após a próxima leitura válida do robô. O contrato
 do robô continua compatível e o portal exibe o saldo legado com horário de leitura indisponível.
@@ -274,3 +274,32 @@ atende o RN. Detalhes: `robo/NFE_EMITIDAS.md`; serviços e chaves: `docs/APIS-E-
    o XML) de uma NF-e emitida de cada série, do mês atual ou dos 2 anteriores. A empresa precisa do A1 dela (ou da
    matriz) em **Certificados**.
 5. **Entrega:** XML e DANFE em `<MMAAAA>/NF-e Emitidas`; no portal, o XML de cada nota e o ZIP da competência.
+
+## Indicadores, pendências e migração B03 (PR 76)
+
+- Os indicadores usam até 50 agendamentos recentes por data de criação (desempate pelo ID). Serviços
+  são observações de empresa × serviço × execução, incluindo tentativas repetidas. A taxa é serviços
+  concluídos/sem movimento divididos por finalizados com ou sem erro; abertos, cancelados e estados
+  desconhecidos ficam fora. Empresas com resultado têm pelo menos um serviço finalizado no recorte;
+  empresas sem falhas não têm serviços abertos, com falha ou desconhecidos nesse mesmo recorte.
+- Pendências usam consulta histórica independente, com paginação por ID e orçamento de 5.000 tarefas.
+  Um resultado posterior só resolve a mesma organização/empresa/origem/competência/serviço. Outra
+  competência, origem, serviço, cancelamento ou nova tentativa aberta não resolve o erro anterior.
+  Se a leitura falhar, for incompleta ou exceder o orçamento, a tela informa a limitação e oferece o
+  histórico paginado de Agendamentos; não afirma ausência global de intervenções. As páginas são
+  leituras sucessivas, sem snapshot transacional: mudanças concorrentes exigem atualização da tela.
+- A Brevo informa créditos por modalidade e período. Não somamos as modalidades nem afirmamos cota
+  transacional disponível com esses dados. A aceitação de convites/e-mails continua sendo confirmada
+  pelo fluxo próprio de envio; este painel não bloqueia nem autoriza esses fluxos.
+- Meu Danfe: downloads reportados × R$ 0,03 é **estimativa**, não cobrança conciliada ou saldo. O último
+  mês reportado fica identificado quando não há leitura do mês atual. LV-15 permanece dependente do
+  contrato de evento/débito/período/conciliação, sem contabilidade comercial nova.
+- A migração ainda candidata foi renumerada de `20261207140000_saldo_ultima_leitura.sql` para
+  `20261209230000_saldo_ultima_leitura.sql`, por autorização do PO, sem mudar o SQL. A versão anterior
+  colidia com a migração B01 reportada. Conferir o histórico real antes de aplicar: se já houver registro
+  aplicado com a versão antiga, não apagar/reescrever esse histórico nem aplicar a renumeração às cegas;
+  reconciliar o procedimento com o responsável pelo B01/STATE. O SQL B01 `dd26d081` não está disponível
+  neste checkout/remoto, portanto a composição SQL integral permanece pendente.
+
+Provas locais e limites: [aceite do painel](tests/PAINEL.md). Este PR não altera a autenticação nem o
+contrato de envio do PR 75; a composição deve manter esses arquivos e passar novamente suas jornadas.

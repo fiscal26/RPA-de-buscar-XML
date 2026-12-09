@@ -5,12 +5,12 @@ import Link from "next/link";
 import Icone from "@/components/Icones";
 import { contexto } from "@/lib/sessao";
 import { competenciaBR, dataHoraBR, formatarDocumento, formatarIe } from "@/lib/documentos";
-import { atividadeRecente, lerTarefasDoPainel, LIMITE_AGENDAMENTOS_PAINEL, LIMITE_TAREFAS_PAINEL, maioresFaturamentosMei,
+import { atividadeRecente, lerPendenciasDoPainel, lerTarefasDoPainel, LIMITE_AGENDAMENTOS_PAINEL, LIMITE_TAREFAS_PAINEL, maioresFaturamentosMei,
   meisEmAlerta, resumoCertificados, resumoPainel, type AgendamentoPainel, type CertificadoPainel,
-  type MeiPainel, type MonitorPainel, type NotaPainel, type TarefaPainel } from "@/lib/painel";
+  type MeiPainel, type MonitorPainel, type NotaPainel, type TarefaHistorica, type TarefaPainel } from "@/lib/painel";
 import { carregarMeis } from "@/lib/mei-dados";
 import { NIVEIS } from "@/lib/mei";
-import { ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
+import { nomeTipo, ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
 import css from "./visao-geral.module.css";
 import SaldosApi, { carregarSaldos, textoAlerta } from "./SaldosApi";
 
@@ -43,9 +43,10 @@ function Pendencias({ acoes }: { acoes: ReturnType<typeof resumoPainel>["acoes"]
       {acoes.map((a, i) => (
         <li key={`${a.ie}-${i}`} className={css.pendencia}>
           <div className={css.pendenciaEmpresa}>
-            <b>{a.nome || "Empresa"}</b>
+            <b>{a.execucao ? <Link href={a.execucao} aria-label={`Ver execução da pendência de ${a.nome || a.ie}${a.competencia ? ` · ${competenciaBR(a.competencia)}` : ""}`}>{a.nome || "Empresa"}</Link> : a.nome || "Empresa"}</b>
             <span>{a.ie.length === 14 ? `CNPJ\u00a0${formatarDocumento(a.ie)}` : `IE\u00a0${formatarIe(a.ie)}`}</span>
-            {a.quando && <time dateTime={a.quando}>{dataHoraBR(a.quando)}</time>}
+            {a.competencia && <span>{competenciaBR(a.competencia)} · {a.origem === "nfse" ? "NFS-e" : "SEFAZ"} · {a.servicos?.map(nomeTipo).join(", ")}</span>}
+            {a.quando && !a.competencia && <time dateTime={a.quando}>{dataHoraBR(a.quando)}</time>}
           </div>
           <div className={css.pendenciaMotivo}><b>{a.motivo}</b><span>{a.oQueFazer}</span></div>
           <Link href={a.link} className={`botao secundario pequeno ${css.pendenciaBotao}`} aria-label={`${a.botao} para ${a.nome || a.ie}`}>{a.botao}</Link>
@@ -61,9 +62,17 @@ export default async function Inicio() {
   const ano = Number(new Date().toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }).slice(0, 4));
   const agendamentos = supabase.from("xml_agendamentos").select("id, competencia, criado_em, origem")
     .order("criado_em", { ascending: false }).order("id", { ascending: false }).limit(LIMITE_AGENDAMENTOS_PAINEL);
-  const [{ data: agsBanco, error: erroAgs }, sefaz, nfse, { data: robos, error: erroRobos }, { count: pessoas },
+  const historico = lerPendenciasDoPainel(async (depois, limite) => {
+    let q = supabase.from("xml_tarefas")
+      .select("id, org_id, agendamento_id, ie, nome, status, mensagem, tipos, detalhes, concluido_em, xml_empresas(cnpj, xml_acessos(login)), xml_agendamentos!inner(id, competencia, criado_em, origem)")
+      .order("id").limit(limite);
+    if (depois) q = q.gt("id", depois);
+    const { data, error } = await q;
+    return { data: data as unknown as TarefaHistorica[] | null, error };
+  }, (t, origem) => chaveEmpresa({ org_id: t.org_id, cnpj: origem === "nfse" ? t.ie : t.xml_empresas?.cnpj ?? "", origem, id: t.ie }));
+  const [{ data: agsBanco, error: erroAgs }, sefaz, nfse, { data: robos, error: erroRobos }, { count: pessoas, error: erroPessoas },
     { data: certificados, error: erroCertificados }, { data: notas, error: erroNotas },
-    { count: notasHoje, error: erroNotasHoje }, { data: monitores }, meis, saldos] = await Promise.all([
+    { count: notasHoje, error: erroNotasHoje }, { data: monitores, error: erroMonitores }, meis, saldos, pendencias] = await Promise.all([
     agendamentos,
     supabase.from("xml_empresas").select("id").limit(1),
     supabase.from("xml_nfse_empresas").select("id").limit(1),
@@ -77,6 +86,7 @@ export default async function Inicio() {
     supabase.from("xml_nfe_monitor").select("id, org_id, cnpj, nome"),
     meisDoAno(supabase, ano),
     admin ? carregarSaldos(supabase) : null,
+    historico,
   ]);
   const ags = (agsBanco ?? []) as AgendamentoPainel[];
   const ids = ags.map((a) => a.id);
@@ -102,6 +112,9 @@ export default async function Inicio() {
   const erroProcessamento = leituraTarefas.estado === "ok" ? null : leituraTarefas.estado === "limite"
     ? `O recorte excede ${numero(LIMITE_TAREFAS_PAINEL)} tarefas. Confira os resultados em Agendamentos.`
     : "Resultados de processamento temporariamente indisponíveis.";
+  const erroPendencias = pendencias.estado === "ok" ? null : pendencias.estado === "limite"
+    ? `A consulta de pendências excedeu ${numero(LIMITE_TAREFAS_PAINEL)} tarefas do histórico. Consulte os agendamentos anteriores para verificar intervenções.`
+    : "Pendências temporariamente indisponíveis. Consulte os agendamentos para verificar intervenções.";
   const cadastradas = !!(sefaz.data?.length || nfse.data?.length);
   const robo = robos?.[0];
   const roboOnline = !!robo && Date.now() - Date.parse(robo.ultimo_sinal) < ROBO_ONLINE_SEGUNDOS * 1000;
@@ -115,13 +128,14 @@ export default async function Inicio() {
       texto: "Ele roda junto com o Chrome e busca os agendamentos sozinho.", href: "/painel/agendamentos" }] : []),
     ...(erroAgs ? [] : [{ feito: ags.length > 0, titulo: "Agendar a primeira competência",
       texto: "Escolha as empresas, a competência e o horário de execução.", href: "/painel/agendar" }]),
-    ...(gerencia ? [{ feito: (pessoas ?? 0) > 1, titulo: "Cadastrar a equipe",
+    ...(gerencia && !erroPessoas ? [{ feito: (pessoas ?? 0) > 1, titulo: "Cadastrar a equipe",
       texto: "Cada pessoa do escritório com o próprio acesso.", href: "/painel/equipe" }] : []),
   ];
   const proximoPasso = passos.find((p) => !p.feito);
   const concluidos = passos.filter((p) => p.feito).length;
-  const acoes = r.acoes.length;  // ações/pendências: uma empresa pode ter mais de uma (ex.: ATF e NFS-e)
-  const empresasComAcao = r.empresasComAcao;
+  const acoesOperacionais = pendencias.estado === "ok" ? pendencias.acoes : [];
+  const acoes = acoesOperacionais.length;  // ações/pendências: uma empresa pode ter mais de uma (ex.: ATF e NFS-e)
+  const empresasComAcao = pendencias.estado === "ok" ? pendencias.empresasComAcao : 0;
   const finalizadas = r.realizadas + r.erros;
   const execucoes = r.execucoes.slice(0, 10);
   const atividade = atividadeRecente(ags, (notas ?? []) as NotaPainel[], (monitores ?? []) as MonitorPainel[]);
@@ -161,28 +175,31 @@ export default async function Inicio() {
       <section className={css.secao} id="acoes" aria-labelledby="titulo-pendencias">
         <div className={css.secaoTopo}>
           <h2 id="titulo-pendencias">Pendências</h2>
+          <Link href="/painel/agendamentos" aria-label="Consultar agendamentos e páginas anteriores">Histórico completo</Link>
           {acoes > 0 && <span className={css.contagem}><Icone nome="alerta" tamanho={16} />{numero(empresasComAcao)} {empresasComAcao === 1 ? "empresa exige" : "empresas exigem"} intervenção{acoes !== empresasComAcao && <> · {numero(acoes)} pendências</>}</span>}
         </div>
-        {erroProcessamento ? <p className={css.vazio} role="status">{erroProcessamento}</p> : acoes ? (
+        {erroPendencias ? <p className={css.vazio} role="status">{erroPendencias}</p> : acoes ? (
           <>
-            <Pendencias acoes={r.acoes.slice(0, 2)} />
+            <Pendencias acoes={acoesOperacionais.slice(0, 2)} />
             {acoes > 2 && <details className={css.mais}>
               <summary>Mais {numero(acoes - 2)} {acoes === 3 ? "pendência" : "pendências"}</summary>
-              <Pendencias acoes={r.acoes.slice(2)} />
+              <Pendencias acoes={acoesOperacionais.slice(2)} />
             </details>}
           </>
-        ) : <p className={css.vazio}><Icone nome="visto" tamanho={17} />Nenhuma empresa exige intervenção.</p>}
+        ) : <p className={css.vazio}>{!(pendencias.estado === "ok" && pendencias.desconhecidas > 0) && <Icone nome="visto" tamanho={17} />}{pendencias.estado === "ok" && pendencias.desconhecidas > 0 ? "Há resultados desconhecidos; consulte as execuções para confirmar as intervenções." : "Nenhuma intervenção identificada no histórico consultado."}</p>}
+        {pendencias.estado === "ok" && acoes > 0 && pendencias.desconhecidas > 0 && <p role="status">Há resultados desconhecidos; não foi possível confirmar todas as intervenções.</p>}
       </section>
 
       <section className={css.secao} aria-labelledby="titulo-indicadores">
         <div className={css.secaoTopo}><h2 id="titulo-indicadores">Indicadores de processamento</h2></div>
         <p className="suave">Até {LIMITE_AGENDAMENTOS_PAINEL} agendamentos mais recentes, pela data de criação.
           {ags.length > 0 && <> De {dataHoraBR(ags.at(-1)!.criado_em)} a {dataHoraBR(ags[0].criado_em)}.</>}
+          Serviços contados por execução. Taxa: sem erro ÷ finalizados; abertos, cancelados e desconhecidos ficam fora.
         </p>
         {erroProcessamento ? <p className={css.vazio} role="status">{erroProcessamento}</p> : <dl className={css.indicadores}>
           <div className={css.indicador}>
-            <dt>Empresas processadas</dt>
-            <dd><strong>{numero(r.empresasProcessadas)}</strong><span className={css.indicadorNota}>Empresas distintas no recorte</span></dd>
+            <dt>Empresas com resultado</dt>
+            <dd><strong>{numero(r.empresasProcessadas)}</strong><span className={css.indicadorNota}>Com algum serviço finalizado no recorte</span></dd>
           </div>
           <div className={css.indicador}>
             <dt>Agendamentos</dt>
@@ -190,11 +207,11 @@ export default async function Inicio() {
           </div>
           <div className={css.indicador}>
             <dt>Serviços realizados</dt>
-            <dd><strong>{numero(r.realizadas)}</strong><span className={css.indicadorNota}><b>{numero(r.abertas)}</b> em andamento · <b>{numero(r.erros)}</b> com falha</span></dd>
+            <dd><strong>{numero(r.realizadas)}</strong><span className={css.indicadorNota}><b>{numero(r.abertas)}</b> em andamento · <b>{numero(r.erros)}</b> com falha{r.desconhecidas > 0 && <> · <b>{numero(r.desconhecidas)}</b> desconhecidos</>}</span></dd>
           </div>
           <div className={css.indicador}>
-            <dt>Empresas em dia</dt>
-            <dd><strong>{numero(r.empresasOk)}</strong><span className={css.indicadorNota}>{acoes > 0 ? <a href="#acoes">{numero(empresasComAcao)} {empresasComAcao === 1 ? "com pendência" : "com pendências"}</a> : "Sem pendências para resolver"}</span></dd>
+            <dt>Empresas sem falhas</dt>
+            <dd><strong>{numero(r.empresasOk)}</strong><span className={css.indicadorNota}>Todos os serviços finalizados sem erro no recorte</span></dd>
           </div>
           <div className={`${css.indicador} ${css.taxa}`}>
             <dt>Taxa de sucesso</dt>
@@ -222,7 +239,7 @@ export default async function Inicio() {
                 <tr>
                   <th scope="col">Competência</th><th scope="col">Origem</th><th scope="col">Agendado em</th>
                   <th scope="col" className={css.num}>Empresas</th><th scope="col" className={css.num}>Tarefas realizadas</th>
-                  <th scope="col" className={css.num}>Em andamento</th><th scope="col" className={css.num}>Empresas em dia</th>
+                  <th scope="col" className={css.num}>Em andamento</th><th scope="col" className={css.num}>Empresas sem falhas</th>
                   <th scope="col" className={css.num}>Sucesso</th><th scope="col" className={css.num}>Intervenção</th>
                 </tr>
               </thead>
@@ -305,6 +322,7 @@ export default async function Inicio() {
               <h2 id="titulo-mei">MEI perto do limite</h2>
               <Link href="/painel/mei" className="link-discreto">Ver monitoramento <Icone nome="seta" tamanho={15} /></Link>
             </div>
+            {meis?.some((m) => m.ano.conferirFontes || m.ano.faturamento.nivel === "sem_dados") && <p role="status">Há MEIs com apuração parcial ou sem leitura. Confira as fontes no detalhe antes de concluir que não há faturamento ou alerta.</p>}
             {alertasMei.total === 0 ? (
               <p className={css.vazio}><Icone nome="visto" tamanho={17} />{meis?.length ? `Nenhum MEI perto do limite em ${ano}.` : "Nenhum MEI acompanhado ainda."}</p>
             ) : (
@@ -343,6 +361,7 @@ export default async function Inicio() {
           <h2 id="titulo-ranking-mei">Maiores faturamentos MEI em {ano}</h2>
           <Link href="/painel/mei" className="link-discreto">Ver monitoramento <Icone nome="seta" tamanho={15} /></Link>
         </div>
+        <p className="suave">Valores apurados até as consultas disponíveis; meses sem leitura não significam faturamento zero.</p>
         {ranking === null ? <p className={css.vazio} role="status">Faturamento anual temporariamente indisponível.</p> :
           ranking.length === 0 ? <p className={css.vazio}>Nenhum faturamento apurado em {ano}.</p> : (
             <ol className={css.listaCompacta}>
@@ -351,7 +370,7 @@ export default async function Inicio() {
                   <span className={css.itemNome}>
                     <Link href={`/painel/mei/${m.ie}?ano=${ano}${admin ? `&org=${m.org}` : ""}`}>{m.nome || "MEI"}</Link>
                   </span>
-                  <b>{reais.format(m.ano.faturamento.total)}</b>
+                  <span><b>{reais.format(m.ano.faturamento.total)}</b>{m.ano.conferirFontes && <small> Apuração parcial: confira as fontes no detalhe</small>}</span>
                 </li>
               ))}
             </ol>
@@ -365,6 +384,7 @@ export default async function Inicio() {
             ? "Contagem de NF-e recebidas hoje indisponível"
             : `${numero(notasHoje)} ${notasHoje === 1 ? "NF-e recebida encontrada" : "NF-e recebidas encontradas"} hoje`}</span>
         </div>
+        {erroMonitores && <p role="status">Identificação das empresas monitoradas temporariamente indisponível.</p>}
         {(erroAgs || erroNotas) && <p className={css.vazio} role="status">
           {erroAgs && erroNotas ? "Atividade recente temporariamente indisponível." :
             erroAgs ? "Agendamentos temporariamente indisponíveis." : "NF-e recebidas temporariamente indisponíveis."}
