@@ -33,6 +33,30 @@ export async function contexto() {
  const h = await headers();
  const admin = h.get("x-interface-papel") !== "usuario";
  const perfil: Perfil = {id:"usuario-exemplo",org_id:"org-1",nome:"Marina Oliveira",email:"marina@example.invalid",papel:admin ? "admin" : "usuario",ativo:true};
+ const testeConferencia = h.get("x-interface-conferencia-xml");
+ if (testeConferencia) {
+   const casos = cenarioConferenciaXml();
+   const db = { ...interfaceDb, from: (tabela: string) => {
+     if (!casos[tabela]) return interfaceDb.from(tabela);
+     const q = consulta(tabela, casos[tabela]);
+     if (tabela === "xml_tarefas") {
+       const order = q.order;
+       q.order = (campo: string, opcoes?: { ascending?: boolean }) =>
+         // As linhas do cenário já vêm na ordem decrescente de criação.
+         campo === "id" && opcoes?.ascending === false ? q : order(campo, opcoes);
+       const not = q.not;
+       q.not = (campo: string, operador: string, valor: unknown) => {
+         if (testeConferencia === "falha" && campo === "detalhes->conferencia_xml") {
+           q.then = (resolver: any, rejeitar: any) => Promise.resolve({ data: null, error: { code: "08006" } }).then(resolver, rejeitar);
+           return q;
+         }
+         return not(campo, operador, valor);
+       };
+     }
+     return q;
+   } };
+   return {supabase:db as unknown as SupabaseClient,user:{id:perfil.id},perfil,org:orgs[0],admin};
+ }
  const sinal = h.get("x-interface-sinal");
  const robos = sinal === "ausente" ? [] : [{id:"Robô XML",ultimo_sinal:new Date(Date.now() - 600_000).toISOString()}];
  const equipe = h.get("x-interface-equipe") === "completa" ? [...dados.perfis,{id:'colaborador-exemplo',org_id:'org-1',nome:'Rafael Souza',email:'rafael@example.invalid',papel:'usuario',ativo:true,criado_em:'2026-10-29T12:00:00Z'}] : null;
@@ -207,3 +231,22 @@ export const interfaceDb={from:consulta,async rpc(nome:string,p:Record<string,an
  }
  throw new Error('Escrita fictícia não prevista neste teste');
 }};
+
+function cenarioConferenciaXml(): Record<string, any[]> {
+  const antiga = { ...ags[0], id: "xml-conferencia-antes", competencia: "2026-09" };
+  const repeticao = { ...antiga, id: "xml-conferencia", criado_em: "2026-11-17T12:00:00Z" };
+  const recentes = Array.from({ length: 51 }, (_, i) => ({ ...ags[0], id: `xml-recente-${i}` }));
+  const mensagem = "XMLs divergentes em 1 chave(s). Subtotal parcial de R$ 89,21. Confira Aviso do Sistema.txt.";
+  const detalhe = { situacao: "erro", mensagem };
+  const conferencia_xml = { competencia: "2026-09", servicos: { nfe_saida: {
+    quantidade: 1, assinatura: "a".repeat(64), aviso_gravado: true, copias_destacadas: true,
+  } } };
+  const t = { ...tarefas[0], tipos: ["nfe_saida"], status: "erro", mensagem,
+    detalhes: { nfe_saida: detalhe, conferencia_xml } };
+  return { xml_agendamentos: [...recentes, repeticao, antiga], xml_tarefas: [
+    { ...t, id: "xml-ok", agendamento_id: recentes[0].id, status: "concluido", mensagem: "",
+      detalhes: { nfe_saida: { situacao: "concluido" } } },
+    { ...t, id: "xml-repeticao", agendamento_id: repeticao.id, criado_em: repeticao.criado_em },
+    { ...t, id: "xml-primeiro", agendamento_id: antiga.id, criado_em: antiga.criado_em },
+  ] };
+}

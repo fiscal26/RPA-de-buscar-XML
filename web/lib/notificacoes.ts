@@ -1,11 +1,11 @@
 import "server-only";
 import { carregarLembretesCadastroMei } from "@/lib/mei-sugestoes";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { formatarDocumento, formatarIe, dataHoraBR } from "@/lib/documentos";
+import { competenciaBR, formatarDocumento, formatarIe, dataHoraBR } from "@/lib/documentos";
 import { NIVEIS, pct } from "@/lib/mei";
 import { carregarMeis } from "@/lib/mei-dados";
 import { situacaoValidade } from "@/lib/nfse";
-import { ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
+import { expandirTipos, nomeTipo, ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
 import { resumoPainel, type AgendamentoPainel, type TarefaPainel } from "@/lib/painel";
 
 export type Notificacao = {
@@ -18,15 +18,61 @@ export type Notificacao = {
   quando: string | null;
 };
 
+type ConferenciaXml = {
+  competencia: string;
+  servicos: Record<string, {
+    quantidade: number; assinatura: string; aviso_gravado: boolean; copias_destacadas: boolean; pdf_incompleto?: boolean;
+  }>;
+};
+type TarefaComConferencia = {
+  org_id: string; agendamento_id: string; ie: string; nome: string;
+  detalhes: unknown; concluido_em: string | null; criado_em: string;
+};
+const LIMITE_CONFERENCIAS = 500;
+
+function lerConferenciaXml(detalhes: unknown): ConferenciaXml | null {
+  const valor = (detalhes as { conferencia_xml?: ConferenciaXml } | null)?.conferencia_xml;
+  if (!valor || !/^\d{4}-(0[1-9]|1[0-2])$/.test(valor.competencia) || !valor.servicos) return null;
+  return valor;
+}
+
+function avisosConferenciaXml(tarefas: TarefaComConferencia[]): Notificacao[] {
+  const avisos: Notificacao[] = [];
+  const vistos = new Set<string>();
+  // Retentativas da mesma empresa/competência/serviço atualizam o destino do aviso, sem duplicá-lo.
+  for (const t of tarefas) {
+    const conferencia = lerConferenciaXml(t.detalhes);
+    if (!conferencia) continue;
+    const { competencia, servicos } = conferencia;
+    for (const [tipo, dados] of Object.entries(servicos)) {
+      if (!Number.isSafeInteger(dados?.quantidade) || dados.quantidade <= 0 || !/^[a-f0-9]{64}$/.test(dados.assinatura)) continue;
+      const chave = JSON.stringify([t.org_id, t.ie, competencia, tipo]);
+      if (vistos.has(chave)) continue;
+      vistos.add(chave);
+      const quantas = dados.quantidade === 1 ? "Uma chave fiscal tem" : `${dados.quantidade} chaves fiscais têm`;
+      const comoConferir = dados.aviso_gravado && dados.copias_destacadas
+        ? "Abra Aviso do Sistema.txt na raiz da empresa e confira os XMLs antes de importar."
+        : "Parte dos arquivos de conferência ficou indisponível. Fale com a LotiVisse antes de importar.";
+      const pdfIncompleto = dados.pdf_incompleto ? " O PDF das notas sem divergência ainda está incompleto." : "";
+      avisos.push({ id: `xml-conferencia:${chave}:${dados.assinatura}`, tipo: "acao", gravidade: "erro",
+        titulo: `XMLs divergentes em ${t.nome || "Empresa"}`,
+        texto: `${nomeTipo(tipo)} de ${competenciaBR(competencia)}. ${quantas} versões diferentes. ${comoConferir}${pdfIncompleto}`,
+        link: `/painel/agendamentos/${encodeURIComponent(t.agendamento_id)}`, quando: t.concluido_em ?? t.criado_em });
+    }
+  }
+  return avisos;
+}
+
 /** Tudo o que pede atenção do escritório: empresas que dependem de um ajuste, MEIs perto ou acima do limite,
  *  certificados vencendo e (para o administrador) o robô desligado. Do mais grave ao mais leve. */
 export async function carregarNotificacoes(supabase: SupabaseClient, admin: boolean, podeCadastrarMei = true): Promise<Notificacao[]> {
   const ano = new Date().getFullYear();
   const ontem = new Date(Date.now() - 86_400_000).toISOString();
-  const [{ data: agendamentos }, { data: tarefas }, { data: certificados }, meis, robos, { data: monitores }, { data: novasNfe }, lembretesMei] = await Promise.all([
+  const [{ data: agendamentos }, { data: tarefas }, { data: certificados }, meis, robos, { data: monitores }, { data: novasNfe }, lembretesMei,
+    { data: conferencias, error: erroConferencias }] = await Promise.all([
     supabase.from("xml_agendamentos").select("id, competencia, criado_em, origem").order("criado_em", { ascending: false }).limit(50),
     supabase.from("xml_tarefas")
-      .select("id, agendamento_id, ie, nome, status, mensagem, tipos, detalhes, concluido_em, xml_empresas(xml_acessos(login))")
+      .select("id, org_id, agendamento_id, ie, nome, status, mensagem, tipos, detalhes, criado_em, concluido_em, xml_empresas(xml_acessos(login))")
       .order("criado_em", { ascending: false }).limit(5000),
     supabase.from("xml_nfse_certificados").select("id, nome, cnpj, validade"),
     carregarMeis(supabase, ano).then((r) => r.erros.length ? [] : r.meis).catch(() => []),
@@ -35,10 +81,28 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
     supabase.from("xml_nfe_monitor").select("id, org_id, cnpj, nome, status, mensagem, ultima_consulta").eq("ativo", true),
     supabase.from("xml_nfe_notas").select("org_id, cnpj, encontrada_em").gte("encontrada_em", ontem).limit(5000),
     carregarLembretesCadastroMei(supabase, podeCadastrarMei).catch(() => []),
+    // Usa a mesma sessão/RLS do sino e busca conferências independentemente dos 50 agendamentos recentes.
+    supabase.from("xml_tarefas").select("org_id, agendamento_id, ie, nome, detalhes, concluido_em, criado_em")
+      .not("detalhes->conferencia_xml", "is", null).neq("status", "cancelado")
+      .order("criado_em", { ascending: false }).order("id", { ascending: false }).limit(LIMITE_CONFERENCIAS + 1),
   ]);
-  const lista: Notificacao[] = [...lembretesMei];
+  const recorteConferencias = erroConferencias
+    ? (tarefas ?? []).filter((t) => t.status !== "cancelado")
+    : (conferencias ?? []).slice(0, LIMITE_CONFERENCIAS);
+  const lista: Notificacao[] = [...lembretesMei, ...avisosConferenciaXml(recorteConferencias as TarefaComConferencia[])];
+  if (erroConferencias || (conferencias?.length ?? 0) > LIMITE_CONFERENCIAS) {
+    lista.push({ id: "xml-conferencia:consulta-parcial", tipo: "acao", gravidade: "alerta",
+      titulo: "Conferência de XMLs com consulta parcial",
+      texto: erroConferencias ? "A consulta ao histórico falhou. Confira os avisos recentes e reabra o sino para tentar novamente."
+        : "O sino mostra as conferências mais recentes. Consulte as execuções anteriores e o aviso na pasta da empresa.",
+      link: "/painel/agendamentos", quando: null });
+  }
 
-  const r = resumoPainel((tarefas ?? []) as unknown as TarefaPainel[], (agendamentos ?? []) as AgendamentoPainel[]);
+  const outrasAcoes = ((tarefas ?? []) as unknown as TarefaPainel[]).map((t) => {
+    const conferencia = lerConferenciaXml(t.detalhes);
+    return conferencia ? { ...t, tipos: expandirTipos(t.tipos).filter((tipo) => !conferencia.servicos[tipo]) } : t;
+  });
+  const r = resumoPainel(outrasAcoes, (agendamentos ?? []) as AgendamentoPainel[]);
   for (const a of r.acoes) {
     const doc = a.ie.length === 14 ? `CNPJ\u00a0${formatarDocumento(a.ie)}` : `IE\u00a0${formatarIe(a.ie)}`;
     lista.push({ id: `acao:${a.ie}:${a.quando ?? ""}`, tipo: "acao", gravidade: "erro", titulo: `${a.nome || "Empresa"} precisa da sua ação`,

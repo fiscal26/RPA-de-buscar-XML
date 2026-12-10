@@ -593,6 +593,34 @@ async function acessivel(page, seletor = 'main') {
     await page.getByRole('button', { name: 'Fechar notificações', exact: true }).click();
     await page.unroute('**/api/notificacoes');
   });
+  await teste('Sino mantém XML divergente de competência antiga e abre a conferência da execução', async () => {
+    const ctx = await navegador.newContext({ extraHTTPHeaders: { 'x-interface-conferencia-xml': '1' } });
+    try {
+      const p = await ctx.newPage();
+      await p.goto(`${url}/painel`);
+      await p.getByRole('button', { name: /^Notificações/ }).click();
+      const aviso = p.getByRole('link', { name: /XMLs divergentes em Ateliê Ponto Fino/ });
+      await aviso.waitFor();
+      assert.equal(await aviso.count(), 1);
+      assert.match(await aviso.innerText(), /09\/2026.*Aviso do Sistema\.txt/s);
+      assert.equal(await aviso.getAttribute('href'), '/painel/agendamentos/xml-conferencia');
+      await aviso.click();
+      await p.waitForURL(`${url}/painel/agendamentos/xml-conferencia`);
+      await p.getByRole('rowheader', { name: /Ateliê Ponto Fino/ }).waitFor();
+      await p.locator('summary[aria-label*="Erro. Ver detalhe de Ateliê Ponto Fino"]').click();
+      assert.match(await p.locator('.tarefa-texto').innerText(), /XMLs divergentes.*Subtotal parcial de R\$ 89,21/s);
+
+      const respostaParcial = await ctx.request.get(`${url}/api/notificacoes`, {
+        headers: { 'x-interface-conferencia-xml': 'falha' },
+      });
+      assert.ok(respostaParcial.ok());
+      const { avisos } = await respostaParcial.json();
+      assert.ok(avisos.some((a) => a.titulo === 'Conferência de XMLs com consulta parcial'));
+      assert.equal(avisos.filter((a) => a.titulo === 'XMLs divergentes em Ateliê Ponto Fino').length, 1);
+    } finally {
+      await ctx.close();
+    }
+  });
   await teste('Fallback sem Popover nem Anchor Positioning mantém seleção e fechamento', async () => {
     const antigo = await navegador.newContext({ viewport: { width: 390, height: 844 } });
     await antigo.addInitScript(() => {

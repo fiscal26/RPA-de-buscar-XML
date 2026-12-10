@@ -615,6 +615,7 @@ class Executor:
                     self._guardar_para_conferencia(t, por_destino.get((t.ie, tipo), []))
             return Resultado("erro", "Reserva ATF encerrada. Confira os anexos e a caixa da rodada.")
         detalhes: dict = {}
+        conferencias_xml: dict = {}
         sem_notas, faltando, falhas, partes = [], [], [], []
         exige_conferencia = False
         total_notas = 0
@@ -665,6 +666,7 @@ class Executor:
             resposta = recolha.respostas.get(chave)
             baixados = por_destino.get(chave, []) if resposta else []
             r = self._salvar_originais(t, tipo, baixados) if baixados else None
+            conferencia_xml = r.get("conferencia_xml") if r else None
             incerta = chave in recolha.incertas
             # Na releitura ainda pode chegar um XML que contradiga uma ausência da caixa.
             sem = envio.ok and (envio.sem_notas or (resposta == [] and (final or not faltam)))
@@ -696,7 +698,8 @@ class Executor:
                 exige_conferencia = True
             if r:
                 total_notas += r["notas"]
-                partes.append(f"{nome}: {r['notas']} nota(s), {arquivos.reais(r['valor'])}")
+                if not conferencia_xml:
+                    partes.append(f"{nome}: {r['notas']} nota(s), {arquivos.reais(r['valor'])}")
                 log.info("   %s %s: %d arquivo(s) novo(s), %d nota(s), %s — %s", t.nome, nome, r["novos"], r["notas"],
                          arquivos.reais(r["valor"]), r["pasta"])
             elif not envio.ok:
@@ -708,6 +711,22 @@ class Executor:
                 faltando.append(nome)
             if incerta:
                 aviso = "Resposta do ATF ilegível ou sem confirmação de ausência de dados. Confira os anexos."
+                detalhes[tipo].update(situacao="erro", mensagem=aviso, sem_notas=False)
+                falhas.append(f"{nome}: {aviso}")
+                exige_conferencia = True
+            if conferencia_xml:
+                conferencias_xml[tipo] = conferencia_xml
+                quantas = conferencia_xml["quantidade"]
+                subtotal = f"Subtotal parcial de {arquivos.reais(r['valor'])} em {r['notas']} nota(s) sem divergência"
+                aviso = f"XMLs divergentes em {quantas} chave(s). {subtotal}. As chaves divergentes ficaram fora da apuração."
+                if conferencia_xml["copias_destacadas"] and conferencia_xml["aviso_gravado"]:
+                    aviso += f" Abra {arquivos.AVISO_CONFERENCIA_XML} na raiz da empresa e confira os XMLs antes de importar."
+                else:
+                    aviso += " Não foi possível gravar todos os arquivos de conferência. Fale com a LotiVisse antes de importar."
+                if conferencia_xml.get("pdf_incompleto"):
+                    aviso += " O PDF das notas sem divergência ainda está incompleto."
+                if r["ilegiveis"] or incerta:
+                    aviso += " " + detalhes[tipo]["mensagem"]
                 detalhes[tipo].update(situacao="erro", mensagem=aviso, sem_notas=False)
                 falhas.append(f"{nome}: {aviso}")
                 exige_conferencia = True
@@ -733,6 +752,8 @@ class Executor:
             status = "erro"
         else:
             status = "sem_notas"
+        if conferencias_xml:
+            detalhes["conferencia_xml"] = {"competencia": f"{t.inicio:%Y-%m}", "servicos": conferencias_xml}
         return Resultado(status, msg[:1].upper() + msg[1:], total_notas, detalhes, pasta,
                          pendente=bool(faltando) and not final)
 
