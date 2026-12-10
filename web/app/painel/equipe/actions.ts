@@ -4,9 +4,10 @@ import { revalidatePath } from "next/cache";
 import { contexto } from "@/lib/sessao";
 import { clienteAdmin } from "@/lib/supabase/admin";
 import { corrigirNome } from "@/lib/nomes";
-import { emailConfigurado, enderecoSite, enviarEmail, linkCriarSenha } from "@/lib/email";
+import { consultarLimite, registrarTentativa } from "@/lib/freio";
+import { enderecoRecuperacao, enderecoSite, enviarEmail, linkCriarSenha, problemaEnvio } from "@/lib/email";
 
-export type EstadoEquipe = { ok?: string; erro?: string } | undefined;
+export type EstadoEquipe = { ok?: string; aviso?: string; erro?: string } | undefined;
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -22,8 +23,16 @@ function conferir({ nome, email, senha }: ReturnType<typeof campos>): string | n
   if (!nome) return "Informe o nome.";
   if (!EMAIL.test(email)) return "Informe um e-mail válido.";
   if (senha && senha.length < 8) return "A senha provisória precisa de pelo menos 8 caracteres.";
-  if (!senha && !emailConfigurado()) return "Defina uma senha provisória: o envio de e-mail ainda não está configurado.";
+  if (!senha) {
+    const problema = conferirConvite();
+    if (problema) return `${problema} Defina uma senha provisória ou corrija a configuração antes de cadastrar.`;
+  }
   return null;
+}
+
+function conferirConvite(): string | null {
+  if (!enderecoRecuperacao()) return "O convite está indisponível: configure a origem HTTPS do portal (NEXT_PUBLIC_SITE_URL).";
+  return problemaEnvio();
 }
 
 /** Cria o login (já confirmado) e o perfil. Se o perfil falhar, o login é desfeito. */
@@ -46,21 +55,33 @@ async function criarAcesso(dados: ReturnType<typeof campos>, orgId: string, pape
   return null;
 }
 
-/** Boas-vindas com o link para criar a senha. Devolve o texto para quem cadastrou. */
-async function boasVindas(dados: ReturnType<typeof campos>, escritorio: string): Promise<string> {
-  const comSenha = dados.senha ? " Também dá para entrar com a senha provisória." : "";
-  if (!emailConfigurado()) return `${dados.nome} já pode entrar com ${dados.email} e a senha provisória.`;
-  const link = await linkCriarSenha(dados.email);
-  const falha = link ? await enviarEmail({
-    para: { email: dados.email, nome: dados.nome }, assunto: "Seu acesso à LotiVisse", titulo: "Seu acesso foi criado",
-    paragrafos: [`Olá, ${dados.nome.split(" ")[0]}.`,
-      `Você agora tem acesso ao portal da LotiVisse${escritorio ? ` pelo escritório ${escritorio}` : ""}. Para começar, crie a sua senha pelo botão abaixo.`,
-      `Depois, entre sempre por ${await enderecoSite()}/login com o e-mail ${dados.email}. Se o link expirar, use "Esqueci minha senha" na tela de login.`],
-    botao: { texto: "Criar minha senha", url: link },
-  }) : "não consegui gerar o link";
+/** Resultado do envio separado do cadastro: falha de convite não desfaz um acesso persistido. */
+async function boasVindas(dados: ReturnType<typeof campos>, escritorio: string, gestor: boolean): Promise<NonNullable<EstadoEquipe>> {
+  const acesso = dados.senha
+    ? `${dados.nome} já pode entrar com ${dados.email} e a senha provisória. Passe a senha por outro meio.`
+    : `Cadastro de ${dados.nome} salvo. Se a pessoa ainda não tem senha, precisa concluir a ativação.`;
+  const retomar = gestor
+    ? 'Na lista da equipe, use "Reenviar convite" para tentar novamente ou "Senha" para definir uma senha provisória.'
+    : 'Na lista da equipe, use "Senha" para definir uma senha provisória, ou peça que a pessoa use "Esqueci minha senha" na tela de entrada.';
+  const problema = conferirConvite();
+  if (problema) return { aviso: `${acesso} Convite não enviado. ${problema} ${retomar}` };
+  // Não expor erros brutos do gerador de tokens nem transformar uma falha de envio em falha de cadastro.
+  let falha: string | null;
+  try {
+    const link = await linkCriarSenha(dados.email);
+    falha = link ? await enviarEmail({
+      para: { email: dados.email, nome: dados.nome }, assunto: "Seu acesso à LotiVisse", titulo: "Seu acesso foi criado",
+      paragrafos: [`Olá, ${dados.nome.split(" ")[0]}.`,
+        `Você agora tem acesso ao portal da LotiVisse${escritorio ? ` pelo escritório ${escritorio}` : ""}. Para começar, crie a sua senha pelo botão abaixo.`,
+        `Depois, entre sempre por ${await enderecoSite()}/login com o e-mail ${dados.email}. Se o link expirar, use "Esqueci minha senha" na tela de login.`],
+      botao: { texto: "Criar minha senha", url: link },
+    }) : "Não foi possível gerar o link de criação da senha.";
+  } catch {
+    falha = "O serviço de convite está indisponível no momento.";
+  }
   return falha
-    ? `Acesso de ${dados.nome} criado, mas o e-mail não foi enviado (${falha}). Peça para usar "Esqueci minha senha".${comSenha}`
-    : `Acesso de ${dados.nome} criado. Enviamos para ${dados.email} o link para criar a senha.${comSenha}`;
+    ? { aviso: `${acesso} O envio do convite não foi confirmado. ${falha} ${retomar}` }
+    : { ok: `Convite enviado para ${dados.email}. Para criar a senha, a pessoa deve abrir o link.${dados.senha ? ` ${acesso}` : ""}` };
 }
 
 /** Admin: novo escritório e o gestor dele. */
@@ -82,7 +103,10 @@ export async function criarEscritorio(_: EstadoEquipe, form: FormData): Promise<
     return { erro: falha };
   }
   revalidatePath("/painel/equipe");
-  return { ok: `Escritório ${escritorio} criado. ${await boasVindas(gestor, escritorio)}` };
+  const convite = await boasVindas(gestor, escritorio, false);
+  return convite.aviso
+    ? { aviso: `Escritório ${escritorio} criado. ${convite.aviso}` }
+    : { ok: `Escritório ${escritorio} criado. ${convite.ok}` };
 }
 
 /** Admin: pessoa em qualquer escritório (gestor ou colaborador). Gestor: colaborador do próprio escritório. */
@@ -99,18 +123,72 @@ export async function criarPessoa(_: EstadoEquipe, form: FormData): Promise<Esta
   if (falha) return { erro: falha };
   revalidatePath("/painel/equipe");
   const { data: org } = await clienteAdmin().from("organizacoes").select("nome").eq("id", orgId).maybeSingle();
-  return { ok: await boasVindas(dados, org?.nome ?? "") };
+  return boasVindas(dados, org?.nome ?? "", !admin);
 }
 
-/** Confere se quem pede pode mexer nessa pessoa: admin em qualquer uma; gestor só nos colaboradores do escritório. */
+type Alvo = { id: string; org_id: string | null; papel: string; ativo: boolean; nome: string; email: string };
+type Consulta = { alvo: Alvo; escritorio: string } | { negado: true } | { indisponivel: true };
+
+/**
+ * Quem pede pode mexer nessa pessoa? Admin: qualquer uma; gestor: só os colaboradores do escritório.
+ * Com `soGestor`, só o gestor passa (o administrador não). Separa "não pode" (ou não existe) de
+ * "não consegui consultar", que não prova nada sobre a permissão. O escritório vem do contexto da sessão,
+ * que já encerra o acesso de escritório suspenso.
+ */
+async function consultarAlvo(id: string, soGestor = false): Promise<Consulta> {
+  const { perfil, admin, org } = await contexto();
+  const podePedir = soGestor ? perfil.papel === "gestor" : admin || perfil.papel === "gestor";
+  if (!podePedir || !id || id === perfil.id) return { negado: true };  // ninguém desativa nem troca a própria senha por aqui
+  const { data: alvo, error } = await clienteAdmin().from("perfis").select("id, org_id, papel, ativo, nome, email").eq("id", id).maybeSingle<Alvo>();
+  if (error) {
+    console.error("equipe: leitura do cadastro indisponível.");
+    return { indisponivel: true };
+  }
+  if (!alvo) return { negado: true };
+  if (admin || (alvo.org_id === perfil.org_id && alvo.papel === "usuario")) return { alvo, escritorio: org?.nome ?? "" };
+  return { negado: true };
+}
+
 async function alvoPermitido(id: string) {
-  const { perfil, admin } = await contexto();
-  if (!id || id === perfil.id) return null;  // ninguém desativa nem troca a própria senha por aqui
-  const { data: alvo } = await clienteAdmin().from("perfis").select("id, org_id, papel, ativo, nome").eq("id", id).maybeSingle();
-  if (!alvo) return null;
-  if (admin) return alvo;
-  if (perfil.papel === "gestor" && alvo.org_id === perfil.org_id && alvo.papel === "usuario") return alvo;
-  return null;
+  const consulta = await consultarAlvo(id);
+  return "alvo" in consulta ? consulta.alvo : null;
+}
+
+const SEM_CONSULTA = "Não consegui consultar o cadastro agora e nada foi enviado. Tente de novo em instantes.";
+const SEM_CONTROLE = 'Não consegui conferir o limite de envios agora e nada foi enviado. Tente de novo em instantes ou defina uma senha provisória em "Senha".';
+
+/**
+ * Gestor reenvia o convite de um colaborador do próprio escritório que ainda não entrou no portal
+ * (por exemplo, o link venceu). Não recria usuário nem altera a senha. Quem já entrou troca a senha
+ * em "Senha" ou pelo "Esqueci minha senha".
+ */
+export async function reenviarConvite(_: EstadoEquipe, form: FormData): Promise<EstadoEquipe> {
+  const consulta = await consultarAlvo(String(form.get("id") ?? ""), true);
+  if ("indisponivel" in consulta) return { erro: SEM_CONSULTA };
+  if ("negado" in consulta) return { erro: "Você não pode reenviar o convite dessa pessoa." };
+  const { alvo, escritorio } = consulta;
+  if (!alvo.ativo) return { erro: "Reative o acesso antes de reenviar o convite." };
+  // "Já entrou" vem do login (auth.users.last_sign_in_at), sem estado novo no banco. Sem leitura, não afirma nada.
+  const { data: conta, error: erroConta } = await clienteAdmin().auth.admin.getUserById(alvo.id);
+  if (erroConta || !conta?.user) {
+    console.error("equipe: leitura do acesso indisponível.");
+    return { erro: SEM_CONSULTA };
+  }
+  if (conta.user.last_sign_in_at) return { erro: `${alvo.nome || "Essa pessoa"} já entrou no portal, então não há convite a reenviar. Para trocar a senha, use "Senha"; a própria pessoa também pode usar "Esqueci minha senha" na tela de entrada.` };
+  const problema = conferirConvite();
+  if (problema) return { erro: `${problema} Você também pode definir uma senha provisória em "Senha".` };
+  // Controle de limite compartilhado com "esqueci minha senha". Aqui, sem prova do limite, nada é enviado.
+  let limite: Awaited<ReturnType<typeof consultarLimite>> = "indisponivel";
+  try {
+    limite = await consultarLimite("senha", alvo.email);
+  } catch {
+    console.error("equipe: controle de limite indisponível.");
+  }
+  if (limite === "indisponivel") return { erro: SEM_CONTROLE };
+  if (limite === "excedido") return { erro: 'Aguarde 15 minutos antes de reenviar. Se precisar liberar a entrada agora, defina uma senha provisória em "Senha".' };
+  const registrada = await registrarTentativa("senha", alvo.email).catch(() => false);
+  if (!registrada) return { erro: SEM_CONTROLE };
+  return boasVindas({ nome: alvo.nome, email: alvo.email, senha: "" }, escritorio, true);
 }
 
 export async function alternarAcesso(form: FormData) {

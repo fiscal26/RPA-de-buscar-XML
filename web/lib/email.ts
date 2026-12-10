@@ -1,6 +1,6 @@
 import "server-only";
-import { headers } from "next/headers";
 import { MARCA } from "@/lib/marca";
+import { origemHttps, SITE_URL_PADRAO } from "@/lib/site";
 import { clienteAdmin } from "@/lib/supabase/admin";
 
 /**
@@ -9,13 +9,25 @@ import { clienteAdmin } from "@/lib/supabase/admin";
  *   EMAIL_REMETENTE        endereço verificado na Brevo (ex.: avisos@lotivisse.com.br)
  *   EMAIL_REMETENTE_NOME   nome que aparece (padrão: LotiVisse)
  */
-export const emailConfigurado = () => !!(process.env.BREVO_API_KEY && process.env.EMAIL_REMETENTE);
+const limpar = (valor: string | undefined) => (valor ?? "").trim().replace(/^["']|["']$/g, "").trim();
+const chave = () => limpar(process.env.BREVO_API_KEY);
+
+/** Variáveis presentes depois da limpeza (aspas e espaços), a mesma que o envio usa. */
+export const emailConfigurado = () => !!(chave() && limpar(process.env.EMAIL_REMETENTE));
 
 /** O endereço do remetente, aceitando também "LotiVisse <avisos@...>", aspas ou espaços colados junto. */
 export function remetente(): string | null {
-  const bruto = (process.env.EMAIL_REMETENTE ?? "").trim().replace(/^["']|["']$/g, "");
+  const bruto = limpar(process.env.EMAIL_REMETENTE);
   const email = (bruto.match(/<([^>]+)>/)?.[1] ?? bruto).trim().toLowerCase();
   return /^[^\s@<>"]+@[^\s@<>"]+\.[a-z]{2,}$/.test(email) ? email : null;
+}
+
+/** Única checagem local do envio (sem chamar a Brevo), usada antes de cadastrar e antes de enviar. */
+export function problemaEnvio(): string | null {
+  if (!emailConfigurado()) return "O envio de e-mail não está configurado (BREVO_API_KEY e EMAIL_REMETENTE).";
+  if (!/^[\x21-\x7e]+$/.test(chave())) return "A BREVO_API_KEY está inválida: use só a chave de API, sem espaços.";
+  if (!remetente()) return "O remetente está inválido (EMAIL_REMETENTE): informe o endereço de um remetente verificado.";
+  return null;
 }
 
 export type Email = { para: { email: string; nome?: string }; assunto: string; titulo: string; paragrafos: string[];
@@ -44,38 +56,39 @@ function montar(e: Email) {
 
 /** Envia um e-mail. Devolve o motivo quando não envia (sem configuração ou recusado pela Brevo). */
 export async function enviarEmail(e: Email): Promise<string | null> {
-  if (!emailConfigurado()) return "envio de e-mail não configurado (BREVO_API_KEY e EMAIL_REMETENTE)";
-  const de = remetente();
-  if (!de) return `EMAIL_REMETENTE inválido na Vercel ("${process.env.EMAIL_REMETENTE}"): use só o endereço, por exemplo avisos@lotivisse.com.br`;
+  const problema = problemaEnvio();
+  if (problema) return problema;
   const { html, texto } = montar(e);
   try {
-    let corpo = "";
     const r = await fetch("https://api.brevo.com/v3/smtp/email", {
       method: "POST",
-      headers: { "api-key": process.env.BREVO_API_KEY!.trim().replace(/^["']|["']$/g, ""), "content-type": "application/json", accept: "application/json" },
+      headers: { "api-key": chave(), "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({
-        sender: { email: de, name: (process.env.EMAIL_REMETENTE_NOME ?? "").trim() || MARCA },
+        sender: { email: remetente()!, name: (process.env.EMAIL_REMETENTE_NOME ?? "").trim() || MARCA },
         to: [{ email: e.para.email, ...(e.para.nome ? { name: e.para.nome } : {}) }],
         subject: e.assunto, htmlContent: html, textContent: texto,
       }),
       cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
     });
-    if (r.status === 401) return "a Brevo não reconheceu a BREVO_API_KEY (use a chave de API, que começa com xkeysib-, não a chave SMTP)";
-    if (r.status === 400 && /sender/i.test(corpo = await r.text())) {
-      return `a Brevo não aceitou o remetente ${de}: cadastre e confirme esse endereço em Remetentes na Brevo (ou autentique o domínio)`;
-    }
-    if (!r.ok) return `Brevo recusou (${r.status}): ${(corpo || await r.text()).slice(0, 200)}`;
+    if (r.status === 401) return "A Brevo não reconheceu a BREVO_API_KEY (use a chave de API, que começa com xkeysib-, não a chave SMTP)";
+    if (!r.ok) return `A Brevo recusou o envio (HTTP ${r.status}). Confira o serviço e o remetente.`;
     return null;
-  } catch (erro) {
-    return `sem contato com a Brevo: ${(erro as Error).message}`;
+  } catch {
+    return "Sem contato com a Brevo.";
   }
 }
 
 /** Endereço do portal (para os links dos e-mails). */
 export async function enderecoSite() {
-  if (process.env.NEXT_PUBLIC_SITE_URL) return process.env.NEXT_PUBLIC_SITE_URL.replace(/\/$/, "");
-  const h = await headers();
-  return `${h.get("x-forwarded-proto") ?? "https"}://${h.get("x-forwarded-host") ?? h.get("host")}`;
+  return origemHttps(process.env.NEXT_PUBLIC_SITE_URL) ?? SITE_URL_PADRAO;
+}
+
+/** URLs de recuperação exigem a origem HTTPS do ambiente, configurada pelo operador. */
+export function enderecoRecuperacao(): URL | null {
+  const origem = origemHttps(process.env.NEXT_PUBLIC_SITE_URL);
+  return origem ? new URL("/auth/confirmar?proximo=/redefinir-senha", origem) : null;
 }
 
 /**
@@ -83,8 +96,12 @@ export async function enderecoSite() {
  * navegador: vai para /auth/confirmar com o token, que abre a sessão e leva para "Crie uma senha nova".
  */
 export async function linkCriarSenha(email: string): Promise<string | null> {
+  const destino = enderecoRecuperacao();
+  if (!destino) return null;
   const { data, error } = await clienteAdmin().auth.admin.generateLink({ type: "recovery", email });
   const token = data?.properties?.hashed_token;
   if (error || !token) return null;
-  return `${await enderecoSite()}/auth/confirmar?token_hash=${encodeURIComponent(token)}&type=recovery&proximo=/redefinir-senha`;
+  destino.searchParams.set("token_hash", token);
+  destino.searchParams.set("type", "recovery");
+  return destino.href;
 }

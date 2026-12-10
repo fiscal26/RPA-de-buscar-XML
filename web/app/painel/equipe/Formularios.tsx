@@ -6,7 +6,7 @@ import BotaoConfirmar from "@/components/ui/BotaoConfirmar";
 import Escolha from "@/components/ui/Escolha";
 import Icone from "@/components/Icones";
 import { useActionState, useRef } from "react";
-import { criarEscritorio, criarPessoa, excluirEscritorio, excluirPessoa, trocarSenha, type EstadoEquipe } from "./actions";
+import { criarEscritorio, criarPessoa, excluirEscritorio, excluirPessoa, reenviarConvite, trocarSenha, type EstadoEquipe } from "./actions";
 
 type Org = { id: string; nome: string };
 
@@ -28,7 +28,7 @@ function CampoSenha({ id, opcional = false }: { id: string; opcional?: boolean }
 
 function Aviso({ estado }: { estado: EstadoEquipe }) {
   if (!estado) return null;
-  return <div className={`faixa ${estado.erro ? "erro" : "ok"}`}>{estado.erro ?? estado.ok}</div>;
+  return <div className={`faixa ${estado.erro ? "erro" : estado.aviso ? "alerta" : "ok"}`} role={estado.erro || estado.aviso ? "alert" : "status"}>{estado.erro ?? estado.aviso ?? estado.ok}</div>;
 }
 
 export function FormEscritorio() {
@@ -85,6 +85,17 @@ export function FormSenha({ id }: { id: string }) {
       <input type="hidden" name="id" value={id} />
       <CampoSenha id={`senha-${id}`} />
       <button type="submit" className="pequeno" disabled={enviando}>{enviando ? "Salvando…" : "Definir senha"}</button>
+      <Aviso estado={estado} />
+    </Formulario>
+  );
+}
+
+export function FormConvite({ id }: { id: string }) {
+  const [estado, acao, enviando] = useActionState(reenviarConvite, undefined);
+  return (
+    <Formulario action={acao}>
+      <input type="hidden" name="id" value={id} />
+      <button type="submit" className="secundario pequeno" disabled={enviando}>{enviando ? "Enviando…" : "Reenviar convite"}</button>
       <Aviso estado={estado} />
     </Formulario>
   );
