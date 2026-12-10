@@ -32,6 +32,8 @@ estado do alvo (já entrou), escritório e papel do alvo, a própria pessoa, ace
 papel de quem pede (administrador e colaborador), sem sessão e escritório suspenso; depois, falha de leitura do
 cadastro, do acesso e do controle de limite, com retomada e limite excedido. Cada caso confere a mensagem,
 quantos e-mails saíram e, no fim, que nenhum registro foi criado nem senha alterada.
+No pedido de "Esqueci minha senha" além do limite (2 por e-mail em 15 minutos), a tela mostra a orientação de falar com o
+administrador do portal, e a mensagem é **idêntica** para um e-mail com conta e para um sem conta.
 
 Resultados, logs e capturas ficam em `/tmp/xml-acesso-*`, informado ao terminar. A cópia descartável do portal
 e a chave de teste são apagadas ao final, com sucesso ou falha; `node_modules` do repositório nunca é tocado.

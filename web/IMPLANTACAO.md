@@ -144,6 +144,10 @@ aguardar ou definir senha provisória. Diferente do login e do "Esqueci minha se
 liberados se o controle falhar, o reenvio **não envia nada** quando o controle de limite está
 indisponível: a tela pede para tentar de novo ou definir senha provisória. Esse controle depende da tabela
 `xml_tentativas` do `schema.sql`; sem ela, só a senha provisória libera a entrada.
+Na tela de entrada, quem pede o terceiro link de "Esqueci minha senha" em 15 minutos vê a orientação de
+conferir o spam, aguardar e **falar com o administrador do portal**. A mensagem é a mesma exista ou não a
+conta, porque o limite conta qualquer e-mail digitado antes de consultar o cadastro. Para mudar a cota, altere
+só o número em `REGRAS` de `web/lib/freio.ts` (sem SQL).
 O rótulo **Ativo** significa acesso liberado administrativamente; não confirma entrega de convite
 nem criação de senha. Não há migração nem novo estado persistido de ativação neste recorte.
 

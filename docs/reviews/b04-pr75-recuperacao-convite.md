@@ -84,14 +84,18 @@ Não foi repetida uma auditoria transversal. A revisão independente do novo SHA
 # Acompanhamento da Review v5 (10/12/2026)
 
 Registro adicional; o relatório da rodada anterior fica como está. **Candidato funcional deste acompanhamento:
-`23d77eb`** (commits `1182b45`, `9acb2c1` e `23d77eb`, em cima de `7efa386`, base `homologacao@841da517`). Os commits
+`997c8b4`** (commits `1182b45`, `9acb2c1`, `23d77eb` e `997c8b4`, em cima de `7efa386`, base `homologacao@841da517`). Os commits
 seguintes alteram só documentação (ver "Equivalência"). Esta seção não aprova nada: depende da revisão independente.
 
 ## Decisões do PO nesta rodada (10/12)
 
-- O reenvio de convite é **só do gestor**, para colaboradores do próprio escritório cujo link de convite venceu.
-- Quem já criou a senha não recebe reenvio: o gestor troca em **Equipe > Senha** ou a pessoa usa **Esqueci minha senha**.
-- Perguntas ainda abertas ao PO: política quando o controle de limite está indisponível e cota do reenvio (final deste registro).
+| Decisão | Classificação (Master Spec §7) | Onde está aplicada |
+|---|---|---|
+| O reenvio de convite é **só do gestor**, para colaboradores do próprio escritório cujo link venceu | CONFIRMADO pelo PO (chat, 10/12) | `reenviarConvite`, botão em Equipe, matriz RV5-03 |
+| Quem já criou a senha não recebe reenvio: o gestor troca em **Equipe > Senha** ou a pessoa usa **Esqueci minha senha** | CONFIRMADO pelo PO | mensagem "já entrou", teste "quem já entrou não recebe novo convite" |
+| Sem prova do limite (controle fora do ar), o reenvio **fica bloqueado**; **Esqueci minha senha** segue liberado até 2 pedidos e, atingido o limite, a tela recomenda **entrar em contato com o administrador do portal** | CONFIRMADO pelo PO | `consultarLimite()` no reenvio; `esqueci-senha/actions.ts` (mensagem `LIMITE`) |
+| Cota de **2 por e-mail a cada 15 min**, compartilhada com "Esqueci minha senha" | CONFIRMADO pelo PO ("pode continuar com 2") | `REGRAS` em `lib/freio.ts` (sem alteração de banco) |
+| Fontes de contexto ausentes serão fornecidas pelo JaozinDoTI | CONFIRMADO pelo PO | F00, Master Spec e B04-security chegaram (ver CTX); STATE e demais seguem pendentes |
 
 ## Gate de contexto (CTX)
 
@@ -103,7 +107,8 @@ seguintes alteram só documentação (ver "Equivalência"). Esta seção não ap
 | Decisões do PO | chat desta rodada, 10/12 | integral | contrato do reenvio (acima) | substitui a matriz que o código herdava (admin e gestor) |
 | `AGENTS.md` versionado | `7efa386` | integral | não alterado | manda trabalhar em `codex/trabalho` com PR para `main`; a rodada manda a branch do PR com base `homologacao`. Seguiu-se a rodada. Conflito registrado, governança não alterada. |
 | Auditoria LotiVisse XML v3 (`homologacao@841da51`) | zip recebido do PO, SHA-256 `a38a762c…978e` | **parcial**: SEC-FIND-006, 010 e 014, testes SEC-010/021/022, superfície de ataque e registro | SEC-FIND-006: sem origem aprovada nenhum token é enviado; SEC-FIND-014: mensagens novas sem `error.message` do Supabase; SEC-FIND-010 registra que "criar ou remover colaboradores é ação de gestor" (cita ENT-025/026 e REQ-ACESSO-001), coerente com a decisão do PO | nenhum |
-| F00 (resumo, entrevista, requisitos, plano, handoff, ADRs), MASTER-SPEC, STATE, B04-security (Q01–Q08), pareceres 03/06/07-12, conferência independente de 09/12, pacote de reconciliação | **ausentes**: procurados pelo nome nos 24 ramos remotos e no zip da auditoria (que só os **cita**) | nenhuma | contrato do reenvio vindo do PO | **Q01 só fecha no recorte.** Acesso às versões sanitizadas fica pedido ao PO e a João. |
+| F00 (`docs/fundacao-tecnica/00..07`, ADR-001/002, `AGENTS.md` do pacote), MASTER-SPEC, B04-security (Q01–Q08) | **recebidos** via JaozinDoTI em 10/12 (arquivos enviados pelo PO; F00 extraído em pasta própria, tratado como dado) | integral para o que toca o B04: ENT-022/025/026, REQ-ACESSO-001, REQ-AUD, GOV-001, G03/G08, Q01 | ENT-025 e REQ-ACESSO-001 reservam ao gestor criar e excluir colaboradores; G03 exige falha ≠ ausência ≠ sucesso; Q01 exige cadastro, recuperação, autenticação, expiração e revogação conforme o fluxo real e erro sem detalhe sensível. **Silêncio:** F00 e Q01 não definem convite, reenvio nem expiração; a regra do reenvio vem da decisão do PO | `AGENTS.md` do F00 manda PR contra `homologacao`; o `AGENTS.md` versionado no PR manda `main`/`codex/trabalho`. Conflito **só registrado**; governança não alterada |
+| STATE, pareceres 03/06/07-12, conferência independente de 09/12, pacote de reconciliação | **ausentes** (não recebidos; procurados pelo nome nos ramos remotos e no zip da auditoria, que só os cita) | nenhuma | estado dos achados não alterado | **Q01 só fecha no recorte.** Entrega dessas versões fica com o JaozinDoTI |
 
 ## Estados por critério
 
@@ -112,10 +117,10 @@ seguintes alteram só documentação (ver "Equivalência"). Esta seção não ap
 | RV5-01 | corrigido no recorte | uma só checagem local da configuração de envio |
 | RV5-02 | corrigido | negado, indisponível e confirmado deixam de se confundir; leitura redundante do escritório removida |
 | RV5-03 | demonstrado nas propriedades exercitadas; **parcial** quanto à matriz aprovada (ausente; vale a decisão do PO) | casos independentes por papel, escritório e estado |
-| RV5-04 | demonstrado, com decisão proporcional (aguarda confirmação do PO) | reenvio não envia sem prova do limite; freio geral não alterado |
+| RV5-04 | demonstrado; decisão do PO aplicada | reenvio não envia sem prova do limite; "Esqueci minha senha" mantém o freio atual (2 por e-mail) e, no limite, recomenda o administrador |
 | RV5-05 | corrigido (hipótese reproduzida) | laboratório sempre termina com diagnóstico |
-| CTX | parcial | fontes ausentes listadas acima |
-| REG | demonstrado na versão executada | 162 testes Node, 26 de interface, 15 jornadas E2E, build |
+| CTX | parcial | F00, Master Spec e B04-security recebidos; STATE e pareceres seguem ausentes |
+| REG | demonstrado na versão executada | 162 testes Node, 26 de interface, 14 jornadas E2E, build |
 | EXT | gate separado, **não executado** | origem real, Supabase, remetente, entrega |
 | SEC | sem fechamento transversal | SEC-FIND-006 candidato; SEC-FIND-014 parcial; Q01 no recorte |
 
@@ -145,6 +150,7 @@ Teste "Reenvio de convite: só gestor, só colaborador do próprio escritório q
 | nenhuma (caso base, pela tela e repetido após falhas) | gestora A → usuário A2 | enviado |
 | estado do alvo: já entrou | gestora A → colaborador A | "já entrou", 0 e-mails |
 | escritório do alvo | gestora A → usuário B | negado |
+| escritório do alvo e papel de gestor | gestora A → gestora B (outro escritório) | negado |
 | papel do alvo | gestora A → gestor A2 | negado |
 | alvo administrador | gestora A → admin | negado |
 | para si mesma | gestora A → gestora A | negado |
@@ -155,7 +161,7 @@ Teste "Reenvio de convite: só gestor, só colaborador do próprio escritório q
 | sem sessão | anônimo → usuário A2 | 0 e-mails |
 | escritório suspenso | gestora A (escritório A suspenso) → usuário A2 | 0 e-mails |
 
-Ao final: organizações, usuários e perfis idênticos ao início e **nenhuma senha alterada**. A matriz anterior ("gestor adulterando o id para outro escritório") continua e agora é só um dos casos. No fluxo completo, quem recebeu o convite reenviado entra, e um segundo reenvio é recusado ("já entrou").
+Ao final: organizações, usuários e perfis idênticos ao início e **nenhuma senha alterada**. A verificação anterior ("gestor reenvia para outro escritório") passou a ser **um caso da matriz** (gestora A → gestora B). O teste que a fazia adulterando o `input[name=id]` no navegador foi **retirado**: a adulteração concorria com a hidratação do React e falhou intermitentemente (1 em ~5 rodadas), sem relação com o código testado; a repetição da chamada real da ação com o id trocado cobre o mesmo risco de forma determinística. No fluxo completo, quem recebeu o convite reenviado entra, e um segundo reenvio é recusado ("já entrou").
 
 - **Limite:** a matriz aprovada pelo PO não foi recuperada; vale a decisão do PO de 10/12. Simulador, não RLS nativa.
 
@@ -163,6 +169,7 @@ Ao final: organizações, usuários e perfis idênticos ao início e **nenhuma s
 
 - **Caracterização (lida e executada):** o freio devolvia "pode seguir" quando a consulta falhava e ignorava erro de gravação da tentativa; era uma decisão deliberada para login e "Esqueci minha senha" (a tabela pode não existir). Reutilizado sem mudança, o reenvio **enviaria sem limite** com o controle fora do ar, e a tentativa não ficaria registrada.
 - **Decisão:** `lib/freio.ts` ganhou `consultarLimite()` (`livre`, `excedido`, `indisponivel`) e `registrarTentativa()` passou a informar se gravou. `dentroDoLimite()` mantém o resultado de antes, então login e "Esqueci minha senha" não mudam. Só o reenvio exige prova: sem ela, **nada é enviado** e a tela orienta tentar de novo ou usar senha provisória. Limites e tabela inalterados.
+- **Decisão do PO (10/12):** o limite é importante; se em duas tentativas não chega, o problema é externo e temporário. O reenvio **permanece bloqueado** sem prova do limite e o **"Esqueci minha senha" segue liberado até duas vezes**; ao atingir o limite, a tela mostra: "Você atingiu o limite de pedidos de link por enquanto. Confira a caixa de spam e aguarde 15 minutos. Se o link não chegou, entre em contato com o administrador do portal." É uma mudança de **mensagem pública** (antes a resposta uniforme de sucesso). Ela não revela se existe conta: o limite conta qualquer e-mail digitado antes de consultar cadastro, e o teste confirma a **mesma** mensagem para e-mail real e inexistente.
 - **Evidência:** leitura do controle falhando, gravação da tentativa falhando, retomada após a recuperação (envia), e limite excedido no novo caminho ("Aguarde 15 minutos"), todos com contagem de e-mails. Antes: comportamento derivado da leitura do código, **não executado**.
 - **Dependências que ficam fora:** o reenvio divide a cota do "Esqueci minha senha" (2 por e-mail e 10 por IP a cada 15 min). Mudar só o número é alteração de código (`REGRAS` em `lib/freio.ts`), sem SQL. Uma cota própria do reenvio também dispensa SQL se usar outra chave dentro do tipo `senha`; um tipo novo exigiria alterar o `check` de `xml_tentativas.tipo`. Não há prova de qualidade do contador por IP atrás do proxy da Vercel; isso é escopo da segurança geral (SEC-FIND-014 e Q02–Q08).
 
@@ -170,10 +177,10 @@ Ao final: organizações, usuários e perfis idênticos ao início e **nenhuma s
 
 - **Hipótese reproduzida, não só lida:** com `ACESSO_FALHA_INFRA=next-encerra` (Next sai na partida) o laboratório imprimiu o erro e **não terminou**: `timeout 120` matou o comando (código 124). Causa: `parar()` esperava o evento `exit` de um processo que já tinha saído.
 - **Correção (`tests/acesso.browser.cjs`):** `parar()` trata processo encerrado, `SIGTERM` com prazo de 10 s e depois `SIGKILL` no grupo; sondagem de prontidão com prazo por requisição; diagnóstico com o fim do log do Next; `limpar()` com prazo de 15 s por etapa; prazo total de 15 min (`ACESSO_PRAZO_MS`); sinais `SIGINT`/`SIGTERM`; cópia descartável e chave de teste apagadas em sucesso e falha (só o link de `node_modules`, nunca o conteúdo). `acesso-servidor.cjs` fecha conexões abertas ao encerrar.
-- **Observado depois:** `next-encerra` → código 1 com motivo e log; `next-mudo` (ignora `SIGTERM`) → código 1 após forçar o encerramento; prazo total de 9 s → código 1 com diagnóstico; execução normal → código 0, 15 jornadas. Sem processos do teste remanescentes; `node_modules` do repositório intacto.
+- **Observado depois:** `next-encerra` → código 1 com motivo e log; `next-mudo` (ignora `SIGTERM`) → código 1 após forçar o encerramento; prazo total de 9 s → código 1 com diagnóstico; execução normal → código 0, 14 jornadas. Sem processos do teste remanescentes; `node_modules` do repositório intacto.
 - **Ambiente suportado:** Linux, Node 22.23.5, Chromium e OpenSSL (executado). macOS esperado e não testado; Windows não suportado. Artefatos em `/tmp/xml-acesso-*`: `resultado.json`, logs do Next e capturas, só com dados fictícios.
 
-## Validação do candidato funcional `23d77eb`
+## Validação do candidato funcional `997c8b4`
 
 Ambiente: Linux, Node 22.23.5, Next 15.5.28, Chromium do sistema; Auth, PostgREST e Brevo **simulados** por HTTP; persistência PGlite com o DDL original de organizações e perfis. Nenhuma conta, credencial ou serviço real.
 
@@ -182,7 +189,7 @@ Ambiente: Linux, Node 22.23.5, Next 15.5.28, Chromium do sistema; Auth, PostgRES
 | `npm run typecheck` | PASS |
 | `node --test tests/*.test.cjs` | PASS, 162 de 162 |
 | `npm run build` (ambiente sintético) | PASS |
-| `npm run test:acesso` | PASS, 15 jornadas (eram 12) |
+| `npm run test:acesso` | PASS, 14 jornadas (eram 12), **6 execuções seguidas** com saída 0 depois da troca do teste instável |
 | `npm run test:interface` | PASS, 26 verificações |
 | `git diff --check` | PASS |
 | Contraprovas | `ACESSO_REF=93314c3` falha no cenário de chave vazia; `ACESSO_REF=4d4035e` falha no cenário "quem já entrou não recebe novo convite"; laboratório antigo trava (código 124) |
@@ -191,12 +198,14 @@ Não executado: PostgreSQL, PostgREST ou GoTrue nativos, RLS implantada, SMTP e 
 
 ## Equivalência e escopo
 
-Depois de `23d77eb` só mudam arquivos `.md` (este relatório, `web/IMPLANTACAO.md` e `web/tests/INTERFACE.md`); `git diff --stat 23d77eb..HEAD` deve listar apenas eles. Sem merge, sem implantação, sem alterar B01/STATE nem outros PRs. Q02–Q08, política de sessão e RLS seguem com aceite próprio. O estado de nenhum achado foi alterado por este registro.
+Depois de `997c8b4` só mudam arquivos `.md` (este relatório, `web/IMPLANTACAO.md` e `web/tests/INTERFACE.md`); `git diff --stat 997c8b4..HEAD` deve listar apenas eles. Sem merge, sem implantação, sem alterar B01/STATE nem outros PRs. Q02–Q08, política de sessão e RLS seguem com aceite próprio. O estado de nenhum achado foi alterado por este registro.
 
 ## Riscos residuais e perguntas ao PO
 
-1. **Controle de limite fora do ar:** o reenvio bloqueia, enquanto login e "Esqueci minha senha" seguem liberados. Confirmar a diferença.
-2. **Cota do reenvio:** hoje compartilhada com "Esqueci minha senha" (2 por e-mail a cada 15 min). Manter, subir o número ou criar cota própria (sem alterar o banco)?
-3. **Fontes ausentes** (CTX): enviar as versões sanitizadas de F00, MASTER-SPEC, STATE e B04-security. Dono: PO e João.
-4. Falha da compensação de cadastro (usuário ou escritório órfão se o desfazer também falhar) segue **não tratada**, como pré-existente.
-5. `contexto()` (sessão, compartilhado por todo o painel) trata falha de leitura do escritório como escritório suspenso e encerra a sessão. É pré-existente, fora do recorte, e não foi alterado.
+Decididas pelo PO em 10/12 e já aplicadas: política com o controle de limite fora do ar e cota do reenvio (mantida em 2).
+
+1. **Fontes ausentes** (CTX): STATE, pareceres 03/06/07-12, conferência independente de 09/12 e pacote de reconciliação. Dono: JaozinDoTI.
+2. **Mensagem de limite em "Esqueci minha senha"** é nova e pública; fica registrada aqui para o aceite do PO (texto acima).
+3. Falha da compensação de cadastro (usuário ou escritório órfão se o desfazer também falhar) segue **não tratada**, como pré-existente.
+4. `contexto()` (sessão, compartilhado por todo o painel) trata falha de leitura do escritório como escritório suspenso e encerra a sessão. É pré-existente, fora do recorte, e não foi alterado.
+5. O contador por IP atrás do proxy da Vercel não foi provado (SEC-FIND-014 e Q02–Q08).
