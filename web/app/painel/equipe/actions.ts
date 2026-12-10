@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { contexto } from "@/lib/sessao";
 import { clienteAdmin } from "@/lib/supabase/admin";
 import { corrigirNome } from "@/lib/nomes";
-import { dentroDoLimite, registrarTentativa } from "@/lib/freio";
+import { consultarLimite, registrarTentativa } from "@/lib/freio";
 import { enderecoRecuperacao, enderecoSite, enviarEmail, linkCriarSenha, problemaEnvio } from "@/lib/email";
 
 export type EstadoEquipe = { ok?: string; aviso?: string; erro?: string } | undefined;
@@ -124,29 +124,68 @@ export async function criarPessoa(_: EstadoEquipe, form: FormData): Promise<Esta
   return boasVindas(dados, org?.nome ?? "");
 }
 
-/** Confere se quem pede pode mexer nessa pessoa: admin em qualquer uma; gestor só nos colaboradores do escritório. */
-async function alvoPermitido(id: string) {
+type Alvo = { id: string; org_id: string | null; papel: string; ativo: boolean; nome: string; email: string };
+type Consulta = { alvo: Alvo } | { negado: true } | { indisponivel: true };
+
+/**
+ * Quem pede pode mexer nessa pessoa? Admin: qualquer uma; gestor: só os colaboradores do escritório.
+ * Separa "não pode" (ou não existe) de "não consegui consultar", que não prova nada sobre a permissão.
+ */
+async function consultarAlvo(id: string): Promise<Consulta> {
   const { perfil, admin } = await contexto();
-  if (!id || id === perfil.id) return null;  // ninguém desativa nem troca a própria senha por aqui
-  const { data: alvo } = await clienteAdmin().from("perfis").select("id, org_id, papel, ativo, nome, email").eq("id", id).maybeSingle();
-  if (!alvo) return null;
-  if (admin) return alvo;
-  if (perfil.papel === "gestor" && alvo.org_id === perfil.org_id && alvo.papel === "usuario") return alvo;
-  return null;
+  if ((!admin && perfil.papel !== "gestor") || !id || id === perfil.id) return { negado: true };  // ninguém desativa nem troca a própria senha por aqui
+  const { data: alvo, error } = await clienteAdmin().from("perfis").select("id, org_id, papel, ativo, nome, email").eq("id", id).maybeSingle<Alvo>();
+  if (error) {
+    console.error("equipe: leitura do cadastro indisponível.");
+    return { indisponivel: true };
+  }
+  if (!alvo) return { negado: true };
+  if (admin || (alvo.org_id === perfil.org_id && alvo.papel === "usuario")) return { alvo };
+  return { negado: true };
 }
+
+async function alvoPermitido(id: string) {
+  const consulta = await consultarAlvo(id);
+  return "alvo" in consulta ? consulta.alvo : null;
+}
+
+const SEM_CONSULTA = "Não consegui consultar o cadastro agora e nada foi enviado. Tente de novo em instantes.";
+const SEM_CONTROLE = 'Não consegui conferir o limite de envios agora e nada foi enviado. Tente de novo em instantes ou defina uma senha provisória em "Senha".';
 
 /** Retoma o convite de um cadastro existente, sem recriar usuário nem alterar a senha atual. */
 export async function reenviarConvite(_: EstadoEquipe, form: FormData): Promise<EstadoEquipe> {
-  const alvo = await alvoPermitido(String(form.get("id") ?? ""));
-  if (!alvo) return { erro: "Você não pode reenviar o convite dessa pessoa." };
+  const consulta = await consultarAlvo(String(form.get("id") ?? ""));
+  if ("indisponivel" in consulta) return { erro: SEM_CONSULTA };
+  if ("negado" in consulta) return { erro: "Você não pode reenviar o convite dessa pessoa." };
+  const { alvo } = consulta;
   if (!alvo.ativo) return { erro: "Reative o acesso antes de reenviar o convite." };
-  const { data: org } = await clienteAdmin().from("organizacoes").select("nome, ativo").eq("id", alvo.org_id).maybeSingle();
-  if (!org?.ativo) return { erro: "Libere o escritório antes de reenviar o convite." };
+  let escritorio = "";  // administrador não pertence a escritório
+  if (alvo.papel !== "admin") {
+    const { data: org, error } = alvo.org_id
+      ? await clienteAdmin().from("organizacoes").select("nome, ativo").eq("id", alvo.org_id).maybeSingle()
+      : { data: null, error: null };
+    if (error) {
+      console.error("equipe: leitura do escritório indisponível.");
+      return { erro: SEM_CONSULTA };
+    }
+    if (!org) return { erro: "O escritório dessa pessoa não foi encontrado. Fale com o suporte da LotiVisse antes de reenviar." };
+    if (!org.ativo) return { erro: "Libere o escritório antes de reenviar o convite." };
+    escritorio = org.nome;
+  }
   const problema = conferirConvite();
   if (problema) return { erro: `${problema} Você também pode definir uma senha provisória em "Senha".` };
-  if (!(await dentroDoLimite("senha", alvo.email))) return { erro: 'Aguarde 15 minutos antes de reenviar. Se precisar liberar a entrada agora, defina uma senha provisória em "Senha".' };
-  await registrarTentativa("senha", alvo.email);
-  return boasVindas({ nome: alvo.nome, email: alvo.email, senha: "" }, org.nome);
+  // Controle de limite compartilhado com "esqueci minha senha". Aqui, sem prova do limite, nada é enviado.
+  let limite: Awaited<ReturnType<typeof consultarLimite>> = "indisponivel";
+  try {
+    limite = await consultarLimite("senha", alvo.email);
+  } catch {
+    console.error("equipe: controle de limite indisponível.");
+  }
+  if (limite === "indisponivel") return { erro: SEM_CONTROLE };
+  if (limite === "excedido") return { erro: 'Aguarde 15 minutos antes de reenviar. Se precisar liberar a entrada agora, defina uma senha provisória em "Senha".' };
+  const registrada = await registrarTentativa("senha", alvo.email).catch(() => false);
+  if (!registrada) return { erro: SEM_CONTROLE };
+  return boasVindas({ nome: alvo.nome, email: alvo.email, senha: "" }, escritorio);
 }
 
 export async function alternarAcesso(form: FormData) {

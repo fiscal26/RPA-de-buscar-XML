@@ -41,6 +41,8 @@ async function iniciar() {
     linkFalha: false,
     perfilFalha: false,
     nativoFalha: false,
+    leituraFalha: null, // nome da tabela cuja leitura pelo servidor (service role) falha
+    tentativasEscritaFalha: false,
   };
   const mensagens = [],
     tokens = new Map(),
@@ -256,6 +258,19 @@ async function iniciar() {
           params.push(valor.slice(ponto + 1));
           filtros.push(`${coluna}${operadores[op]}$${params.length}`);
         }
+        if (
+          id === "service" &&
+          ["GET", "HEAD"].includes(req.method) &&
+          controles.leituraFalha === tabela
+        )
+          return erro(res, 503, "DIAGNOSTICO_PRIVADO_FICTICIO");
+        if (
+          id === "service" &&
+          req.method === "POST" &&
+          tabela === "xml_tentativas" &&
+          controles.tentativasEscritaFalha
+        )
+          return erro(res, 503, "DIAGNOSTICO_PRIVADO_FICTICIO");
         if (id !== "service") {
           const p = (await db.query("select * from perfis where id=$1", [id]))
             .rows[0];
@@ -342,6 +357,7 @@ async function iniciar() {
     ADMIN,
     SERVICE,
     async fechar() {
+      server.closeAllConnections?.();
       await new Promise((r) => server.close(r));
       await db.close();
     },

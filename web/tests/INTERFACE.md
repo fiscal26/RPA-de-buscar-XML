@@ -23,10 +23,24 @@ e tokens fictícios, uso único e verificação do desafio PKCE. Isso não compr
 RLS implantada, SMTP, entrega à caixa postal ou configuração real. Apenas a página fiscal de destino
 `/painel` é substituída, na cópia temporária, por uma confirmação que usa o `contexto()` original.
 
-Os cenários atravessam criação de escritório/gestor e colaborador, configuração ausente, senha provisória,
-falha e retomada de convite sem duplicar cadastros, falha de perfil com compensação, permissão do reenvio
-entre escritórios e recuperação até nova entrada pelos mecanismos Brevo e Supabase/PKCE.
-Resultados, logs e capturas ficam no diretório `/tmp/xml-acesso-*` informado ao terminar.
-Para a contraprova da versão original do PR, use
-`ACESSO_REF=95d2e9be73c0aa1064bc05c40c048130f884a582 npm run test:acesso`;
-o primeiro cenário deve falhar por persistir o cadastro sem origem e sem senha conhecida.
+Os cenários atravessam criação de escritório/gestor e colaborador, configuração ausente ou inválida
+(origem, chave e remetente), senha provisória, falha e retomada de convite sem duplicar cadastros, falha
+de perfil com compensação e recuperação até nova entrada pelos mecanismos Brevo e Supabase/PKCE.
+A matriz do reenvio de convite repete a chamada real da ação com sessões diferentes e varia **uma condição
+por vez**: papel de quem pede, papel e escritório do alvo, pedir para si mesmo, sem sessão, acesso inativo,
+escritório suspenso, alvo inexistente e administrador (sem escritório); depois, falha de leitura do cadastro,
+do escritório e do controle de limite, com retomada e limite excedido. Cada caso confere a mensagem, quantos
+e-mails saíram e, no fim, que nenhum registro foi criado nem senha alterada.
+
+Resultados, logs e capturas ficam em `/tmp/xml-acesso-*`, informado ao terminar. A cópia descartável do portal
+e a chave de teste são apagadas ao final, com sucesso ou falha; `node_modules` do repositório nunca é tocado.
+
+**Ambiente suportado:** Linux ou macOS (o encerramento usa grupo de processos POSIX), Node 24, OpenSSL e
+Chromium. Windows não é suportado nem foi testado. Prazos: partida do Next 45 s, encerramento 10 s e depois
+`SIGKILL`, limpeza 15 s por etapa e prazo total de 15 min (`ACESSO_PRAZO_MS` altera). Em qualquer falha o
+comando termina com código diferente de zero e mostra o motivo; falhas de infraestrutura controladas:
+`ACESSO_FALHA_INFRA=next-encerra` (Next sai na partida) e `ACESSO_FALHA_INFRA=next-mudo` (Next ignora `SIGTERM`).
+
+Contraprovas: `ACESSO_REF=<sha> npm run test:acesso` restaura do SHA os arquivos do fluxo de equipe, de
+recuperação e `lib/email.ts`. Com `95d2e9be73c0aa1064bc05c40c048130f884a582` o primeiro cenário falha (cadastro
+sem origem e sem senha conhecida); com `93314c36d398812059574eb4760eee1ad62d08a5`, o cenário de chave vazia.

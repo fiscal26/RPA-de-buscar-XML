@@ -131,8 +131,17 @@ outro meio e confira o aviso na tela. A senha nunca é enviada no e-mail de conv
 Se o envio ou a geração do link falhar depois do cadastro, o cadastro fica salvo e a tela informa
 **envio não confirmado**, com o próximo passo: **Equipe > Reenviar convite** ou **Senha > Definir senha**.
 O reenvio também atende cadastros antigos; não cria outro usuário nem troca a senha vigente.
-Só admin ou gestor autorizado podem fazê-lo, com acesso e escritório ativos. O reenvio usa o freio
-de recuperação existente; ao atingir o limite, a tela orienta aguardar ou definir senha provisória.
+Só admin ou gestor autorizado podem fazê-lo (admin: qualquer pessoa; gestor: colaboradores do próprio
+escritório), com o acesso e o escritório ativos. A tela só diz "Libere o escritório" ou "Reative o acesso"
+quando o cadastro confirma isso. Se a leitura do cadastro falhar, avisa que não conseguiu consultar e não
+envia nada.
+
+O reenvio usa o freio de recuperação existente (2 links por e-mail a cada 15 minutos, **o mesmo limite do
+"Esqueci minha senha"**: um reenvio conta como um pedido dessa pessoa). Ao atingir o limite, a tela orienta
+aguardar ou definir senha provisória. Diferente do login e do "Esqueci minha senha", que continuam
+liberados se o controle falhar, o reenvio **não envia nada** quando o controle de limite está
+indisponível: a tela pede para tentar de novo ou definir senha provisória. Esse controle depende da tabela
+`xml_tentativas` do `schema.sql`; sem ela, só a senha provisória libera a entrada.
 O rótulo **Ativo** significa acesso liberado administrativamente; não confirma entrega de convite
 nem criação de senha. Não há migração nem novo estado persistido de ativação neste recorte.
 

@@ -26,15 +26,58 @@ async function teste(nome, fn) {
   resultados.push(nome);
   console.log(`✓ ${nome}`);
 }
+const comPrazo = (promessa, ms, nome) =>
+  Promise.race([
+    promessa,
+    new Promise((_, falhar) =>
+      setTimeout(() => falhar(Error(`${nome}: prazo de ${ms} ms excedido`)), ms).unref(),
+    ),
+  ]);
 async function parar() {
-  if (servidor) {
-    const atual = servidor;
-    servidor = null;
-    const fim = new Promise((r) => atual.once("exit", r));
+  const atual = servidor;
+  servidor = null;
+  if (!atual || atual.exitCode !== null || atual.signalCode !== null) return;
+  const saiu = new Promise((r) => atual.once("exit", r));
+  const grupo = (sinal) => {
     try {
-      process.kill(-atual.pid, "SIGTERM");
+      process.kill(-atual.pid, sinal); // grupo de processos: só POSIX (Linux, macOS)
     } catch {}
-    await fim;
+  };
+  grupo("SIGTERM");
+  try {
+    await comPrazo(saiu, 10000, "Encerramento do Next");
+  } catch (e) {
+    console.error(`${e.message}; forçando com SIGKILL.`);
+  }
+  grupo("SIGKILL"); // varre o que sobrou do grupo
+  await comPrazo(saiu, 5000, "Encerramento forçado do Next");
+}
+function cauda(modo) {
+  try {
+    return fs.readFileSync(path.join(pasta, `next-${modo}.log`), "utf8").trim().split("\n").slice(-15).join("\n");
+  } catch {
+    return "(sem log)";
+  }
+}
+async function limpar() {
+  for (const [nome, fn] of [
+    ["navegador", () => navegador?.close()],
+    ["portal", parar],
+    ["simulador", () => sim?.fechar()],
+  ])
+    try {
+      await comPrazo(Promise.resolve(fn()), 15000, nome);
+    } catch (e) {
+      console.error(`Limpeza (${nome}): ${e.message}`);
+      process.exitCode = 1;
+    }
+  // Remove a cópia descartável do portal e a chave de teste; logs, capturas e resultado.json ficam como evidência.
+  try {
+    fs.rmSync(path.join(app, "node_modules"), { force: true }); // só o link, nunca o conteúdo
+    fs.rmSync(app, { recursive: true, force: true });
+    fs.rmSync(path.join(pasta, "key.pem"), { force: true });
+  } catch (e) {
+    console.error(`Limpeza (arquivos): ${e.message}`);
   }
 }
 async function iniciarPortal(modo) {
@@ -59,9 +102,14 @@ async function iniciarPortal(modo) {
         }),
   };
   const log = fs.openSync(path.join(pasta, `next-${modo}.log`), "w");
+  // Falhas de infraestrutura controladas, para provar que o laboratório sempre termina com diagnóstico.
+  const falha = {
+    "next-encerra": ["-e", "console.error('Next simulado encerrou na partida'); process.exit(3)"],
+    "next-mudo": ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"],
+  }[process.env.ACESSO_FALHA_INFRA];
   servidor = spawn(
     process.execPath,
-    [
+    falha || [
       path.join(root, "node_modules/next/dist/bin/next"),
       "dev",
       "--hostname",
@@ -78,23 +126,25 @@ async function iniciarPortal(modo) {
   );
   fs.closeSync(log);
   for (let i = 0; i < 90; i++) {
-    if (servidor.exitCode !== null) throw Error(`Next encerrou: ${pasta}`);
+    if (servidor.exitCode !== null || servidor.signalCode !== null)
+      throw Error(`Next encerrou (código ${servidor.exitCode ?? servidor.signalCode}) antes de ficar pronto. Evidências: ${pasta}\n${cauda(modo)}`);
     // Exceção de certificado restrita à sondagem do servidor local de teste.
     const ok = await new Promise((r) => {
       const req = https.get(
         url + "/login",
-        { rejectUnauthorized: false },
+        { rejectUnauthorized: false, timeout: 2000 },
         (res) => {
           res.resume();
           r(res.statusCode === 200);
         },
       );
+      req.on("timeout", () => req.destroy());
       req.on("error", () => r(false));
     });
     if (ok) return;
     await esperar(500);
   }
-  throw Error("Next não iniciou.");
+  throw Error(`Next não ficou pronto em 45 s. Evidências: ${pasta}\n${cauda(modo)}`);
 }
 async function contexto() {
   const c = await navegador.newContext({
@@ -227,6 +277,18 @@ async function recuperar(c, email) {
   await p.locator(".faixa.ok").waitFor();
   return p;
 }
+const PRAZO_TOTAL_MS = Number(process.env.ACESSO_PRAZO_MS) || 15 * 60_000;
+const relogio = setTimeout(async () => {
+  console.error(`Prazo total de ${PRAZO_TOTAL_MS} ms excedido. Evidências: ${pasta}`);
+  if (sim) console.error("Últimas rotas:", sim.requisicoes.slice(-18));
+  await limpar();
+  process.exit(1);
+}, PRAZO_TOTAL_MS);
+for (const sinal of ["SIGINT", "SIGTERM"])
+  process.once(sinal, async () => {
+    await limpar();
+    process.exit(130);
+  });
 (async () => {
   fs.cpSync(root, app, {
     recursive: true,
@@ -576,6 +638,127 @@ async function recuperar(c, email) {
     },
   );
   await teste(
+    "Reenvio de convite: autorização, estado e falhas de consulta e de limite, cada condição isolada",
+    async () => {
+      await sim.db.query("delete from xml_tentativas");
+      const um = async (sql, p = []) => (await sim.db.query(sql, p)).rows[0];
+      const orgA = (await um("select org_id from perfis where email='gestora@example.test'")).org_id;
+      const orgB = (await um("select org_id from perfis where email='segunda-gestora@example.test'")).org_id;
+      const orgC = (await um("insert into organizacoes(nome,ativo) values ('Escritório Suspenso Fictício', false) returning id")).id;
+      // Pessoas fictícias de apoio, gravadas direto no banco simulado (o convite é o que se testa, não o cadastro).
+      async function pessoa(email, org, papel, ativo = true) {
+        const { id } = await um("insert into auth.users(id,email,password) values (gen_random_uuid(),$1,'Fixa123!') returning id", [email]);
+        await sim.db.query("insert into perfis(id,org_id,nome,email,papel,ativo) values ($1,$2,'Pessoa Fictícia',$3,$4,$5)", [id, org, email, papel, ativo]);
+        return id;
+      }
+      const id = (email) => um("select id from perfis where email=$1", [email]).then((r) => r.id);
+      const alvo = {
+        colaboradorA: await id("colaborador@example.test"),
+        gestoraA: await id("gestora@example.test"),
+        gestoraB: await id("segunda-gestora@example.test"),
+        usuarioA2: await pessoa("usuario-a2@example.test", orgA, "usuario"),
+        gestorA2: await pessoa("gestor-a2@example.test", orgA, "gestor"),
+        usuarioB: await pessoa("usuario-b@example.test", orgB, "usuario"),
+        inativoA: await pessoa("inativo-a@example.test", orgA, "usuario", false),
+        usuarioC: await pessoa("usuario-c@example.test", orgC, "usuario"),
+        admin2: await pessoa("admin2@example.test", null, "admin"),
+        inexistente: "11111111-1111-4111-8111-111111111111",
+      };
+      const email = async (i) => (await um("select email from perfis where id=$1", [i]))?.email;
+      // Modelo da chamada real da ação, capturado do clique do administrador (caso 2 abaixo).
+      await admin.reload();
+      const linha = admin.locator("tr", { hasText: "segunda-gestora@example.test" });
+      const [captura] = await Promise.all([
+        admin.waitForRequest((r) => r.method() === "POST" && !!r.headers()["next-action"]),
+        linha.getByRole("button", { name: "Reenviar convite", exact: true }).click(),
+      ]);
+      await linha.locator(".faixa.ok").waitFor();
+      const modelo = captura.postDataBuffer().toString();
+      assert.ok(modelo.includes(alvo.gestoraB), "A chamada capturada carrega o id da pessoa");
+      const cabecalhos = Object.fromEntries(
+        Object.entries(captura.headers()).filter(([k]) => !["cookie", "content-length", "host"].includes(k)),
+      );
+      const colabCtx = await contexto();
+      await login(colabCtx, "colaborador@example.test", "Colaborador123!");
+      const anonimoCtx = await contexto();
+      const atores = { admin: adminCtx, gestoraA: gestoraCtx, colaboradorA: colabCtx, anonimo: anonimoCtx };
+      async function reenviar(ator, alvoId) {
+        const n = sim.mensagens.length;
+        const r = await atores[ator].request.post(url + "/painel/equipe", {
+          headers: cabecalhos,
+          data: Buffer.from(modelo.replaceAll(alvo.gestoraB, alvoId)),
+          maxRedirects: 0,
+        });
+        return { texto: await r.text(), enviados: sim.mensagens.length - n };
+      }
+      const contagemAntes = await contagens();
+      const senhasAntes = (await sim.db.query("select email,password from auth.users order by email")).rows;
+      const ENVIADO = /Convite enviado/;
+      const NEGADO = /Você não pode reenviar o convite dessa pessoa/;
+      const proibidos = (texto) => assert.doesNotMatch(texto, /DIAGNOSTICO_PRIVADO/);
+      // [ator, alvo, esperado, quantos e-mails saem]
+      const casos = [
+        ["admin", "colaboradorA", ENVIADO, 1],
+        ["admin", "admin2", ENVIADO, 1],
+        ["gestoraA", "usuarioA2", ENVIADO, 1],
+        ["gestoraA", "usuarioB", NEGADO, 0], // mesmo papel de alvo, outro escritório
+        ["gestoraA", "gestorA2", NEGADO, 0], // mesmo escritório, outro papel de alvo
+        ["gestoraA", "admin2", NEGADO, 0],
+        ["gestoraA", "gestoraA", NEGADO, 0], // ninguém reenvia para si mesmo
+        ["colaboradorA", "usuarioA2", NEGADO, 0], // mesmo alvo que o gestor pode; muda só o papel de quem pede
+        ["admin", "inativoA", /Reative o acesso/, 0],
+        ["admin", "usuarioC", /Libere o escritório/, 0], // suspensão confirmada
+        ["admin", "inexistente", NEGADO, 0], // ausência recebe a mesma resposta de "não pode"
+      ];
+      for (const [ator, quem, esperado, enviados] of casos) {
+        const r = await reenviar(ator, alvo[quem]);
+        assert.match(r.texto, esperado, `${ator} → ${quem}`);
+        assert.equal(r.enviados, enviados, `${ator} → ${quem}: e-mails`);
+        if (enviados) assert.equal(sim.mensagens.at(-1).to[0].email, await email(alvo[quem]));
+        proibidos(r.texto);
+      }
+      const anonimo = await reenviar("anonimo", alvo.usuarioA2);
+      assert.equal(anonimo.enviados, 0, "Sem sessão nada sai");
+      // Falhas de consulta não viram "não pode" nem "escritório suspenso", e nada é enviado.
+      const SEM_CONSULTA = /Não consegui consultar o cadastro agora e nada foi enviado/;
+      const SEM_CONTROLE = /Não consegui conferir o limite de envios agora e nada foi enviado/;
+      for (const [falha, ator, esperado, naoDeve] of [
+        ["perfis", "admin", SEM_CONSULTA, /não pode|Libere/],
+        ["perfis", "gestoraA", SEM_CONSULTA, /não pode|Libere/],
+        ["perfis", "colaboradorA", NEGADO, /Não consegui/], // papel sem permissão é recusado antes de consultar
+        ["organizacoes", "admin", SEM_CONSULTA, /Libere|não pode/],
+        ["xml_tentativas", "admin", SEM_CONTROLE, /Libere|não pode|Aguarde/],
+        ["escrita-tentativas", "admin", SEM_CONTROLE, /Libere|não pode|Aguarde/],
+      ]) {
+        sim.controles.leituraFalha = ["perfis", "organizacoes", "xml_tentativas"].includes(falha) ? falha : null;
+        sim.controles.tentativasEscritaFalha = falha === "escrita-tentativas";
+        const r = await reenviar(ator, alvo.usuarioA2);
+        assert.match(r.texto, esperado, `falha ${falha} / ${ator}`);
+        assert.doesNotMatch(r.texto, naoDeve, `falha ${falha} / ${ator}`);
+        assert.equal(r.enviados, 0, `falha ${falha} / ${ator}: e-mails`);
+        proibidos(r.texto);
+      }
+      sim.controles.leituraFalha = null;
+      sim.controles.tentativasEscritaFalha = false;
+      // Retomada depois da recuperação do serviço e limite existente preservado no novo caminho.
+      const retomada = await reenviar("admin", alvo.usuarioA2);
+      assert.match(retomada.texto, ENVIADO);
+      assert.equal(retomada.enviados, 1);
+      const excedido = await reenviar("admin", alvo.usuarioA2);
+      assert.match(excedido.texto, /Aguarde 15 minutos/);
+      assert.equal(excedido.enviados, 0);
+      // Reenvio não cria registros nem muda senha.
+      assert.deepEqual(await contagens(), contagemAntes);
+      assert.deepEqual(
+        (await sim.db.query("select email,password from auth.users order by email")).rows,
+        senhasAntes,
+      );
+      await sim.db.query("delete from xml_tentativas"); // os próximos cenários contam o limite do zero
+      await colabCtx.close();
+      await anonimoCtx.close();
+    },
+  );
+  await teste(
     "Recuperação Brevo: pedido → link HTTPS → senha nova → entrada, com resposta uniforme e limite existente",
     async () => {
       const c = await contexto();
@@ -694,7 +877,6 @@ async function recuperar(c, email) {
     process.exitCode = 1;
   })
   .finally(async () => {
-    if (navegador) await navegador.close();
-    await parar();
-    if (sim) await sim.fechar();
+    clearTimeout(relogio);
+    await limpar();
   });
