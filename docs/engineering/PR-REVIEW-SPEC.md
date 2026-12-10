@@ -3,13 +3,13 @@
 | Campo | Definição |
 |---|---|
 | Documento | PR-REVIEW-SPEC.md |
-| Versão | 1.0 — 09/12/2026 |
+| Versão | 1.1 — revisão de 09/12/2026 |
 | Repositório | `fiscal26/RPA-de-buscar-XML` |
 | Finalidade | Revisar PRs, pushes, correções e integrações produzidas por Claude, Codex ou desenvolvedores humanos |
 | Ativação | Solicitação do PO ou responsável técnico para iniciar uma rodada de revisão |
 | Autoridade | Complementa AGENTS.md, MASTER-SPEC.md, STATE.md, F00 e decisões vigentes; não substitui contratos aprovados |
-| Responsabilidade | Codex principal coordena dois subagentes; revisão final e autorização de integração permanecem humanas |
-| Estado | Proposta de adoção permanente; instalar e reconciliar com as instruções vigentes antes de aplicar |
+| Responsabilidade | Agente principal autorizado (Codex ou Claude) coordena até dois subagentes especializados; revisão externa e autorização de integração permanecem humanas |
+| Estado | Publicado no PR documental #78; adoção permanente e reconciliação com AGENTS dependem de autorização. Para estabilização V1, usar também a Release Blockers Spec 1.1. |
 
 ## 1. Instalação e acionamento
 
@@ -36,17 +36,19 @@ Atue como Staff Software Engineer responsável pela revisão independente, orien
 
 ## 3. Papéis e independência — máximo de dois subagentes
 
-O Codex principal é o coordenador. Use dois subagentes especializados, sem criar um grupo de agentes redundantes.
+O agente principal autorizado (Codex ou Claude) é o coordenador. Acione dois subagentes especializados quando o recurso estiver disponível, sem criar um grupo de agentes redundantes. Preservar o modo de autorização, papéis e independência em qualquer ferramenta.
 
 | Papel | Atuação | Escrita |
 |---|---|---|
-| Coordenador (Codex principal) | Inventário remoto, delimitação, reconciliação, análise própria, decisão e relatório | Somente registros e publicações autorizados; implementação apenas em modo separado |
+| Coordenador (agente principal) | Inventário remoto, delimitação, reconciliação, análise própria, decisão e relatório | Somente registros e publicações autorizados; implementação apenas em modo separado |
 | Subagente A — Arquitetura e diagnóstico | Contexto, causa-raiz, invariantes, consumidores, dependências, compatibilidade, mudanças simultâneas e necessidade do código | Somente leitura do produto; evidências em área isolada |
 | Subagente B — Independent Reviewer / Quality Engineer | Critérios independentes, revisão do diff, validação funcional/integração/E2E, regressões e controles defensivos afetados | Somente leitura do produto; ensaios e evidências em ambiente descartável |
 
 O coordenador fornece a ambos o SHA, a base, o escopo, as decisões aplicáveis e as fontes. Os agentes devem formar conclusões próprias antes de receber o parecer um do outro ou o veredito do implementador. Os diagnósticos podem ocorrer em paralelo. Quando a execução compartilhada afetar recursos, use ambientes separados ou sequencie os ensaios.
 
 O coordenador resolve divergências por contrato, evidência, impacto e confiança; não por votação. Se um subagente descobrir uma lacuna, a lacuna deve ser examinada mesmo que os demais concordem com a implementação. Não simule acionamento de subagentes. Caso o recurso esteja indisponível, faça passagens distintas de análise e validação, identifique a perda de independência e não alegue revisão multiagente efetiva.
+
+**SR-09 — Independência de critérios:** o subagente B registra critérios esperados e contraexemplos derivados da fonte confirmada, antes de receber a implementação escolhida ou a conclusão do autor. Em REVIEW de código existente, derivar o esperado antes de analisar o comportamento como evidência; em IMPLEMENTATION, fixar os critérios antes da escrita. Alterações posteriores precisam de justificativa rastreável e fonte autorizada; não adaptar aceite para aprovar solução. O agente A diagnostica independentemente. O coordenador é responsável pela reconciliação, não pela fabricação de consenso. Se a independência não for possível, declarar a limitação e pedir revisão externa antes do aceite final.
 
 **Modo padrão: REVIEW (somente leitura).** Não corrigir código de Claude ou aprovar sua própria implementação. Se o PO autorizar explicitamente IMPLEMENTATION, delimite a branch, o responsável e os contratos; mantenha um único escritor por componente. Submeta o novo SHA a reavaliação independente. Não misture uma revisão com uma alteração funcional não autorizada.
 
@@ -81,9 +83,13 @@ Na adoção inicial, reconcilie as fontes necessárias em profundidade. Nas roda
 
 Ordem de decisão: instruções e autorizações vigentes → regras confirmadas e alterações autorizadas → contratos canônicos → código em SHA fixo → testes/pareceres → hipóteses e propostas. O código demonstra implementação, não revoga regra de negócio. Relato do autor não constitui aceite independente. Resumo de chat não substitui fonte que precisa ser verificada integralmente.
 
-**Atenção ao histórico conhecido:** em 09/12, o AGENTS publicado ainda orientava main/codex/trabalho, enquanto GOV-001 e a rodada de estabilização definiam integração em homologacao. Os relatórios dos PRs #75 e #76 declararam ausência de fontes integrais no ambiente do autor. Revalide ambos os fatos no corte atual. Não presumir que essa divergência já foi corrigida. Se houver conflito, preservar o trabalho e obter reconciliação com João/PO, sem alterar governança unilateralmente.
+**Atenção ao contexto histórico de adoção de dezembro de 2026:** em 09/12, o AGENTS publicado ainda orientava main/codex/trabalho, enquanto GOV-001 e a rodada de estabilização definiam integração em homologacao. Os relatórios dos PRs #75 e #76 declararam ausência de fontes integrais no ambiente do autor. Revalide ambos os fatos no corte atual. Não presumir que essa divergência já foi corrigida. Se houver conflito, preservar o trabalho e obter reconciliação com João/PO, sem alterar governança unilateralmente.
 
 Se uma fonte faltar, localize-a por caminhos e nomes conhecidos ou solicite ao responsável somente o material indispensável. Não varra dados privados indiscriminadamente nem reproduza segredos. Continue análise independente que não dependa da lacuna. Bloqueie somente a conclusão afetada, informando fonte, impacto e condição de desbloqueio. Autorização para prosseguir não equivale a autorização para inventar regra ou aprovar um critério sem prova.
+
+### B1. Acesso demonstrado às fontes e precedência (SR-05)
+
+Registrar índice de fontes indispensáveis com localização/versionamento autorizados, dono, autoridade, leitura/acesso efetivo pelo agente, divergência, decisão aplicável, requisito afetado e condição de desbloqueio. Não tratar pacote local de outro colaborador como fonte disponível. Coordenar a disponibilização de extrato ou pacote mínimo sanitizado pelo responsável; confirmar que os ambientes dos agentes têm acesso ao mesmo corte. Não publicar fontes privadas, credenciais ou dados fiscais. A reconciliação do AGENTS exige autoridade e autorização explícitas; se houver conflito de fluxo, confirmar branch/escopo antes de escrever e solicitar correção ao mantenedor. Não alterar instruções globais, contratos ou STATE por conta própria. Falta de contexto bloqueia apenas a decisão dependente; registrar BLOCKED e continuar diagnóstico independente possível. O registro não substitui a leitura da fonte nem deve criar documentação concorrente. Para release, usar matriz de capacidades e critérios da spec do release, sem adivinhar escopo comercial.
 
 ## 6. Fase C — diagnóstico técnico e revisão de comportamento
 
@@ -121,6 +127,8 @@ Claude pode desenvolver diretamente no GitHub sem compartilhar o worktree do Cod
 5. Separe aceite individual, aceite da composição e prontidão de release. Uma suíte aprovada em uma composição não aprova automaticamente o PR de origem. Uma migração renumerada não comprova que o histórico real admite a mudança. Nunca modificar migração aplicada sem estratégia autorizada.
 6. Se Claude publicar um novo delta durante a rodada, determine impacto e revise o necessário. Se ainda estiver trabalhando, entregue parecer provisório sobre o corte existente, com status em andamento. Não inventar entrega futura nem esperar sem realizar o trabalho possível.
 
+**Registro de coordenação (SR-07):** para cada intervenção simultânea, documentar responsável autorizado, PR/branch/worktree, SHA/base, componentes e contratos de escrita, dependências, escopo, estado e condição de integração. Um único escritor por componente/contrato compartilhado; acordar a responsabilidade entre agentes e atualizar quando novo delta surgir. Se houver sobreposição sem decisão, não escrever nem incorporar automaticamente o trabalho afetado; investigar em área isolada e encaminhar somente o conflito ao dono. Prosseguir no trabalho independente. Não supor que consulta periódica ao GitHub revela edições ainda não publicadas. A prova de integração inclui composição final por SHA e compatibilidade semântica, não somente mergeability.
+
 ## 8. Fase E — evidência e validação independente
 
 O subagente B deve formular resultados esperados a partir dos contratos antes de tomar a implementação como referência. Validação não consiste em escrever asserts que reproduzem a mesma hipótese do autor.
@@ -139,6 +147,12 @@ Use testes existentes quando suficientes. Escolha a menor combinação capaz de 
 Registre SHA, ambiente, versões, dados fictícios, comando/procedimento, esperado, observado, PASS/FAIL/SKIP/NOT RUN/BLOCKED e limitações. Diferencie resultados reportados pelo autor de execução própria. Diferencie PGlite, PostgreSQL/PostgREST nativos, Auth simulado, navegador real e provedores externos. Logs locais inacessíveis são evidência reportada, não verificada. Preview Vercel e checks de compilação não são homologação operacional. Falhas ambientais exigem comparação com a base no mesmo ambiente quando viável; não atribuir automaticamente ao código ou descartar sem prova.
 
 Não acessar serviços fiscais, fornecedores pagos, ambientes reais, contas de clientes ou certificados/segredos sem autorização. A validação operacional autorizada tem gate e evidência próprios. Se o ambiente não permitir uma execução necessária, declare a limitação e seu impacto; não simular resultado ou inflar confiança.
+
+### E1. Evidência reproduzível e cobertura do contrato (SR-02/03/04/06/08/09)
+
+Quando o escopo incluir entrega ou persistência, avaliar conjunto obrigatório esperado por identidade, artefatos opcionais separados, incompletude e recuperação; a presença de um documento ou flag de sucesso não demonstra completude. Quando houver risco de perda/corrupção anterior, exigir delimitação da população/versões afetadas, prova de reconciliação segura ou condição explícita de recuperação, sem presumir incidentes ou reprocessar toda a carteira indiscriminadamente. Para retomada, examinar idade da pendência, interrupções, reinício, mudança de competência e retenção conforme contratos. Para controles defensivos, vincular risco/condição, efeito, controle efetivo e evidência sanitizada ao perímetro aplicável; não exigir auditoria total a cada PR. Para prontidão operacional, exigir perfil e critérios de piloto acordados com o responsável; não inventar metas nem confundir validação local com validação externa.
+
+O revisor deve ter acesso a evidência mínima durável e suficiente para reproduzir o resultado: referência versionada ou artefato autorizado, comandos/ambiente/fixtures seguros, saídas relevantes, esperado/observado, SHA, limites e cobertura por contrato. Logs temporários inacessíveis continuam REPORTADOS, não verificados independentemente. Obter material sanitizado ou repetir o ensaio; não transformar ausência de acesso em aprovação. Não publicar dados reais, segredos ou logs brutos; para ensaio externo autorizado, registrar evidência segura do operador e o alcance observado. Não exigir duplicação de relatórios ou volume de anexos. Classificar N/A apenas com fundamento no contrato e no escopo autorizado. Preservar resultados negativos e critérios anteriores; não ocultar falhas com uma contagem agregada de testes.
 
 ## 9. Fase F — decisão técnica e retorno ao autor
 
@@ -162,6 +176,8 @@ Severidade não é confiança. Classifique evidência como reproduzida, estátic
 
 APPROVED não significa aprovação do bloco inteiro, segurança integral, conformidade LGPD ou autorização de produção. CHANGES_REQUESTED não significa fechar o PR, descartar a arquitetura ou reescrever o sistema. Não bloquear progresso por preferência pessoal, estilo ou dívida independente. Se o problema for refutado com evidência suficiente, retire o achado de forma rastreável.
 
+**SR-10 — Decisões separadas:** APPROVED/CHANGES_REQUESTED/BLOCKED/IN_PROGRESS são pareceres técnicos do escopo/SHA, não permissões automáticas. Registrar separadamente estado da implementação/validação local, autorização de integração/homologação, validação operacional e decisão humana de lançamento. Um candidato tecnicamente aceitável pode ter release NO-GO por gate externo pendente. Não tratar autorização para escrever, abrir PR ou integrar como autorização para lançar. Quando houver spec específica de release, aplicar suas dimensões/gates sem substituí-las pelo veredito do PR.
+
 ### F3. Especificação de correção quando necessária
 
 Por achado, informe ID, severidade/confiança, SHA, arquivo/símbolo e linha/diff quando pertinente, requisito/decisão, causa, comportamento anterior e atual, impacto, evidência, resultado obrigatório e critério objetivo de aceite. Inclua dependências e consumidores, regressões a preservar, escopo e limitações. Diferencie solução recomendada de requisito obrigatório. Dê autonomia para o autor escolher alternativa melhor. Não criar uma spec gigante por padrão: use comentário claro para achado simples e documento versionado para revisão complexa, preservando evidência anterior.
@@ -174,7 +190,7 @@ Por padrão, a revisão é somente leitura e entregue ao solicitante. Publicar c
 
 Se for autorizado adicionar uma spec ao PR, delimite o arquivo e a branch, confirme que o novo commit é exclusivamente documental, preserve código do autor e vincule parecer ao SHA funcional revisado e ao novo HEAD. Não empilhar arquivos de orientação concorrentes. Prefira atualizar registro canônico existente quando autorizado, preservando versões e histórico.
 
-STATE continua sob responsabilidade do escritor designado (João/Codex X, conforme a Master Spec vigente). Os revisores fornecem delta rastreável, não criam STATE concorrente nem alteram o estado alheio. Proponha atualização dos contratos canônicos somente quando uma decisão realmente mudar. Não confundir revisão, integração em homologacao, validação operacional e promoção autorizada a main. Não presumir que todos os blocos podem ser integrados juntos.
+STATE continua sob responsabilidade do escritor designado pela governança vigente (na rodada histórica de dezembro de 2026, João/Codex X, conforme Master Spec; revalidar a atribuição atual). Os revisores fornecem delta rastreável, não criam STATE concorrente nem alteram o estado alheio. Proponha atualização dos contratos canônicos somente quando uma decisão realmente mudar. Não confundir revisão, integração em homologacao, validação operacional e promoção autorizada a main. Não presumir que todos os blocos podem ser integrados juntos.
 
 ## 11. Formato de saída — reutilizar em cada rodada
 
@@ -215,9 +231,13 @@ A rodada está concluída quando o estado remoto foi inventariado no escopo auto
 
 **Regra final:** o sucesso do processo é reduzir reincidência e demonstrar comportamento correto, não gerar mais relatórios, consumir menos créditos ou aprovar rapidamente. A autonomia técnica dos agentes é preservada; a autoridade de negócio e a decisão final de integração permanecem com os responsáveis humanos.
 
-## Referências históricas para adoção inicial
+### Registro de revisão 1.1
 
-Estas referências orientam a reconciliação; não representam o estado remoto atual. Consulte os HEADs, decisões e revisões vigentes.
+SR-05: acesso às fontes e precedência verificáveis; SR-07: dono por contrato e concorrência semântica; SR-09: critérios independentes e evidências acessíveis; SR-10: decisões separadas; SR-12: contexto de adoção explicitamente informativo. SR-01–04, SR-06 e SR-08 possuem critérios específicos na Release Blockers Spec 1.1 e são tratados pelo protocolo de acordo com o escopo ativo. A revisão não altera os dois papéis especializados, modo REVIEW padrão, autorização humana, disciplina de contexto, proteção de trabalho alheio ou a regra de não economizar tokens em detrimento da qualidade. Não constitui parecer externo independente nem comprovação de disponibilidade dos agentes.
+
+## Anexo informativo — contexto transitório de adoção (SR-12)
+
+As referências e responsabilidades nominais abaixo, assim como exemplos históricos de B01–B04, #63–#77 e AGENTS de dezembro de 2026 mencionados no corpo, são contexto da adoção inicial, não regras permanentes nem lista fechada de PRs a revisar. O protocolo normativo é aplicável ao escopo autorizado atual e aos contratos vigentes. Não incorporar IDs antigos como pré-condições universais; atualizar este anexo quando necessário, sem alterar regras por conveniência. A referência ao PR #78 indica a publicação desta revisão, não autorização automática de adoção/implementação. Consulte os HEADs, decisões e revisões vigentes.
 
 - `MASTER-SPEC.md`, `STATE.md`, `blocks/B01-fiscal.md`, `blocks/B02-storage.md`, `blocks/B03-operational.md`, `blocks/B04-security.md` — recuperar versões vigentes e caminhos efetivos.
 - F00 e pacote de reconciliação: AGENTS proposto, 01-RECONCILIAR-FONTES.md, 03-MAPA-DE-PROBLEMAS.md, 04-EXECUCAO-E-ACEITE.md, 05-REGISTROS.md.
