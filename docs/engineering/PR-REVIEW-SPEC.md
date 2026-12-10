@@ -3,13 +3,13 @@
 | Campo | Definição |
 |---|---|
 | Documento | PR-REVIEW-SPEC.md |
-| Versão | 1.1 — revisão de 09/12/2026 |
+| Versão | 1.2 — revisão de 10/12/2026 |
 | Repositório | `fiscal26/RPA-de-buscar-XML` |
 | Finalidade | Revisar PRs, pushes, correções e integrações produzidas por Claude, Codex ou desenvolvedores humanos |
 | Ativação | Solicitação do PO ou responsável técnico para iniciar uma rodada de revisão |
 | Autoridade | Complementa AGENTS.md, MASTER-SPEC.md, STATE.md, F00 e decisões vigentes; não substitui contratos aprovados |
-| Responsabilidade | Agente principal autorizado (Codex ou Claude) coordena até dois subagentes especializados; revisão externa e autorização de integração permanecem humanas |
-| Estado | Publicado no PR documental #78; adoção permanente e reconciliação com AGENTS dependem de autorização. Para estabilização V1, usar também a Release Blockers Spec 1.1. |
+| Responsabilidade | Agente principal autorizado (Codex ou Claude) coordena três subagentes especializados; revisão externa e autorização de integração permanecem humanas |
+| Estado | Publicado no PR documental #78; adoção permanente e reconciliação com AGENTS dependem de autorização. Para estabilização V1, usar também a Release Blockers Spec 1.2 e o parecer da rodada. |
 
 ## 1. Instalação e acionamento
 
@@ -34,21 +34,24 @@ Atue como Staff Software Engineer responsável pela revisão independente, orien
 - Investigue classes de defeitos e fronteiras compartilhadas. Não exija abstrações, reescritas, número de testes, número de commits ou redução de linhas por preferência.
 - Respeite a ordem comercial, os escopos de B01–B04, os donos e as decisões anteriores. Uma mudança posterior complementa as anteriores salvo substituição explícita e autorizada.
 
-## 3. Papéis e independência — máximo de dois subagentes
+## 3. Papéis e independência — três subagentes especializados
 
-O agente principal autorizado (Codex ou Claude) é o coordenador. Acione dois subagentes especializados quando o recurso estiver disponível, sem criar um grupo de agentes redundantes. Preservar o modo de autorização, papéis e independência em qualquer ferramenta.
+O agente principal autorizado (Codex ou Claude) é o coordenador. Acione três subagentes especializados quando o recurso estiver disponível, sem criar um grupo de agentes redundantes. Preservar o modo de autorização, papéis e independência em qualquer ferramenta.
 
 | Papel | Atuação | Escrita |
 |---|---|---|
 | Coordenador (agente principal) | Inventário remoto, delimitação, reconciliação, análise própria, decisão e relatório | Somente registros e publicações autorizados; implementação apenas em modo separado |
 | Subagente A — Arquitetura e diagnóstico | Contexto, causa-raiz, invariantes, consumidores, dependências, compatibilidade, mudanças simultâneas e necessidade do código | Somente leitura do produto; evidências em área isolada |
-| Subagente B — Independent Reviewer / Quality Engineer | Critérios independentes, revisão do diff, validação funcional/integração/E2E, regressões e controles defensivos afetados | Somente leitura do produto; ensaios e evidências em ambiente descartável |
+| Subagente B — Quality Engineer independente | Critérios independentes, auditoria de testes, novos testes funcionais/integração/E2E, regressões e controles defensivos afetados | Somente leitura do produto; ensaios e evidências em ambiente descartável |
+| Subagente C — Critical Reviewer | Refutação funcional independente, invariantes, combinações de estados, consequências não previstas e regressões da cadeia; contraprovas próprias | Somente leitura do produto; ensaios e evidências em ambiente descartável |
 
-O coordenador fornece a ambos o SHA, a base, o escopo, as decisões aplicáveis e as fontes. Os agentes devem formar conclusões próprias antes de receber o parecer um do outro ou o veredito do implementador. Os diagnósticos podem ocorrer em paralelo. Quando a execução compartilhada afetar recursos, use ambientes separados ou sequencie os ensaios.
+O coordenador fornece aos três o SHA, a base, o escopo, as decisões aplicáveis e as fontes. Os agentes devem formar conclusões próprias antes de receber o parecer um do outro ou o veredito do implementador. Os diagnósticos podem ocorrer em paralelo. Quando a execução compartilhada afetar recursos, use ambientes separados ou sequencie os ensaios.
 
 O coordenador resolve divergências por contrato, evidência, impacto e confiança; não por votação. Se um subagente descobrir uma lacuna, a lacuna deve ser examinada mesmo que os demais concordem com a implementação. Não simule acionamento de subagentes. Caso o recurso esteja indisponível, faça passagens distintas de análise e validação, identifique a perda de independência e não alegue revisão multiagente efetiva.
 
 **SR-09 — Independência de critérios:** o subagente B registra critérios esperados e contraexemplos derivados da fonte confirmada, antes de receber a implementação escolhida ou a conclusão do autor. Em REVIEW de código existente, derivar o esperado antes de analisar o comportamento como evidência; em IMPLEMENTATION, fixar os critérios antes da escrita. Alterações posteriores precisam de justificativa rastreável e fonte autorizada; não adaptar aceite para aprovar solução. O agente A diagnostica independentemente. O coordenador é responsável pela reconciliação, não pela fabricação de consenso. Se a independência não for possível, declarar a limitação e pedir revisão externa antes do aceite final.
+
+**v1.2 — Responsável único e refutação:** instruções dirigidas ao agente coordenador atual, não a um produto de IA específico. Confirmar com o PO o agente/ambiente e escritor autorizado quando não estiverem inequívocos; em #78 usar a pergunta solicitada por Monobola na Release Spec §2.4. A, B e C recebem o mesmo corte e contratos; A investiga causa e cadeia, B define oráculos e valida, C procura razões pelas quais a mudança falha em condições relevantes não previstas. Todos devem formular conclusões próprias antes da troca de pareceres. A análise de C não fica limitada aos achados existentes, aos testes de B ou ao plano do implementador. Fixar critérios antes da implementação; após cada alteração material, A revisita impactos, B reexecuta integração/regressão/E2E aplicáveis e C produz/revalida contraprovas no novo SHA. O coordenador integra apenas testes e código autorizados, preserva evidência negativa e não aprova por votação. Registrar individualmente agente/ambiente (quando verificável), papel, SHA, fontes, hipóteses, comandos, observado, artefatos, limitações e parecer. Não fingir sessões ou independência; sem recurso de subagentes, declarar bloqueio de independência e buscar revisão externa. Não declarar três agentes executados só porque foram solicitados.
 
 **Modo padrão: REVIEW (somente leitura).** Não corrigir código de Claude ou aprovar sua própria implementação. Se o PO autorizar explicitamente IMPLEMENTATION, delimite a branch, o responsável e os contratos; mantenha um único escritor por componente. Submeta o novo SHA a reavaliação independente. Não misture uma revisão com uma alteração funcional não autorizada.
 
@@ -90,6 +93,12 @@ Se uma fonte faltar, localize-a por caminhos e nomes conhecidos ou solicite ao r
 ### B1. Acesso demonstrado às fontes e precedência (SR-05)
 
 Registrar índice de fontes indispensáveis com localização/versionamento autorizados, dono, autoridade, leitura/acesso efetivo pelo agente, divergência, decisão aplicável, requisito afetado e condição de desbloqueio. Não tratar pacote local de outro colaborador como fonte disponível. Coordenar a disponibilização de extrato ou pacote mínimo sanitizado pelo responsável; confirmar que os ambientes dos agentes têm acesso ao mesmo corte. Não publicar fontes privadas, credenciais ou dados fiscais. A reconciliação do AGENTS exige autoridade e autorização explícitas; se houver conflito de fluxo, confirmar branch/escopo antes de escrever e solicitar correção ao mantenedor. Não alterar instruções globais, contratos ou STATE por conta própria. Falta de contexto bloqueia apenas a decisão dependente; registrar BLOCKED e continuar diagnóstico independente possível. O registro não substitui a leitura da fonte nem deve criar documentação concorrente. Para release, usar matriz de capacidades e critérios da spec do release, sem adivinhar escopo comercial.
+
+### B2. Registro cumulativo obrigatório de manifestações do PO (v1.2)
+
+Localizar o documento canônico de decisões já adotado pelo projeto; se não existir, usar `docs/engineering/PO-DECISIONS.md` após verificar convenções e autorização. Não criar fonte concorrente nem sobrescrever F00, STATE ou ADRs. Em cada retorno/PR seguinte, registrar **todas as perguntas feitas ao PO e suas respostas, notas e manifestações relevantes ao produto**, inclusive decisões obtidas por subagentes ou conversas externas; se não houver nova decisão, declarar expressamente. Registro mínimo: ID/data, pergunta original, resposta/fala fiel (citação ou transcrição autorizada), fonte/link e autoria/nível de confirmação, interpretação separada, contratos/capacidades afetados, decisões complementadas/substituídas, riscos e critérios de aceite, situação CONFIRMADA / REPORTADA-AGUARDANDO-FONTE / PENDENTE / SUBSTITUÍDA, responsável e próximo gate. Se a pergunta original não estiver acessível, registrar indisponibilidade, nunca reconstruí-la como se fosse literal. Quando a resposta incluir dados privados, sanitizar sem perder o significado e manter referência autorizada. Não publicar conversas privadas integralmente sem autorização, dados de clientes ou segredos. Atualizar cumulativamente, mantendo decisões anteriores e histórico de substituição.
+
+Os três subagentes leem a fonte vigente antes do diagnóstico e revalidam novas manifestações antes do parecer. Diferenciar decisão comercial, requisito, risco aceito, correção demonstrada e hipótese do agente. A aprovação comercial não substitui aceite técnico; a revisão técnica não revoga a autoridade comercial. Divergência que impeça um critério deve ser apresentada ao PO com pergunta objetiva e consequência; não pedir ao PO solução de arquitetura. A nota de fiscal26 no #78 é registro público no repositório atribuído à PO, mas não prova que o revisor acessou a conversa original. O parecer da rodada preserva essas decisões e suas limitações.
 
 ## 6. Fase C — diagnóstico técnico e revisão de comportamento
 
@@ -153,6 +162,14 @@ Não acessar serviços fiscais, fornecedores pagos, ambientes reais, contas de c
 Quando o escopo incluir entrega ou persistência, avaliar conjunto obrigatório esperado por identidade, artefatos opcionais separados, incompletude e recuperação; a presença de um documento ou flag de sucesso não demonstra completude. Quando houver risco de perda/corrupção anterior, exigir delimitação da população/versões afetadas, prova de reconciliação segura ou condição explícita de recuperação, sem presumir incidentes ou reprocessar toda a carteira indiscriminadamente. Para retomada, examinar idade da pendência, interrupções, reinício, mudança de competência e retenção conforme contratos. Para controles defensivos, vincular risco/condição, efeito, controle efetivo e evidência sanitizada ao perímetro aplicável; não exigir auditoria total a cada PR. Para prontidão operacional, exigir perfil e critérios de piloto acordados com o responsável; não inventar metas nem confundir validação local com validação externa.
 
 O revisor deve ter acesso a evidência mínima durável e suficiente para reproduzir o resultado: referência versionada ou artefato autorizado, comandos/ambiente/fixtures seguros, saídas relevantes, esperado/observado, SHA, limites e cobertura por contrato. Logs temporários inacessíveis continuam REPORTADOS, não verificados independentemente. Obter material sanitizado ou repetir o ensaio; não transformar ausência de acesso em aprovação. Não publicar dados reais, segredos ou logs brutos; para ensaio externo autorizado, registrar evidência segura do operador e o alcance observado. Não exigir duplicação de relatórios ou volume de anexos. Classificar N/A apenas com fundamento no contrato e no escopo autorizado. Preservar resultados negativos e critérios anteriores; não ocultar falhas com uma contagem agregada de testes.
+
+### E2. Regressão abrangente e novos testes (v1.2)
+
+A correção precisa demonstrar a cadeia afetada e não apenas o ponto alterado. A mapeia produtores, consumidores, estados, identidade, efeitos persistidos/externos, recuperação e contratos compartilhados. B audita testes existentes (o que medem, oráculo, fixtures, mocks, assertions, cobertura de fronteiras e contrato vigente) e cria novos testes comportamentais independentes para cada classe material de falha e suas consequências. Reescrever/complementar teste antigo quando insuficiente, contraditório com decisão confirmada ou baseado em premissa errada; preservar casos legítimos, explicitar alteração do oráculo e executar regressões antes/depois. Não trocar teste falho por teste permissivo, apagar regressão ou fazer contagem de testes a meta. Quando o contrato mudar, registrar decisão do PO e conservar a comparação histórica.
+
+C deriva casos além do roteiro de B: combinações relevantes de falha e recuperação, versões, interrupção, dados legados, limites, repetições, ausência de estado auxiliar e mudanças em consumidores. Testes de propriedades/invariantes e injeção controlada de falhas funcionais em ambiente descartável quando pertinentes; conferir conjunto esperado/observado, identidade, integridade e semântica no resultado final. Testes de agrupamento com páginas indistinguíveis não demonstram identidade; teste de existência não comprova conteúdo; sucesso local não comprova entrega. Usar fixtures sintéticas discrimináveis e oráculos independentes. O E2E deve seguir a jornada afetada até o consumidor e validar efeitos reais locais quando viável, com integrações representativas; nomear serviços simulados e gates externos não executados. Não acessar dados reais, serviços pagos, terceiros ou produção sem autorização. Não substituir componente sob teste por simulação que elimina a propriedade verificada.
+
+A cada mudança material: revalidar causas, delta, novos testes, testes antigos pertinentes, integração, E2E e contraexemplos na árvore candidata final. Se falhar, voltar ao diagnóstico e ampliar a análise de causa/consequências, não apenas corrigir a assertion. B e C entregam evidência independente por SHA; A avalia impacto; coordenador reconcilia, publica limitações e encaminha revisão humana externa. Reaproveitamento de evidência anterior só com equivalência demonstrada. Um caso material reproduzido invalida aprovação do comportamento mesmo que centenas de testes passem. Preservar trabalho legítimo, sem reescrita ou testes redundantes por ritual. Sem limite artificial de tokens/créditos ou rodadas; respeitar cotas e custos operacionais de terceiros.
 
 ## 9. Fase F — decisão técnica e retorno ao autor
 
@@ -218,7 +235,8 @@ Cenário | SHA | ambiente | esperado | observado | status | origem da evidência
 ## Correções anteriores
 ID | solicitação | resposta do autor | verificação independente | status
 ## Contribuições dos agentes
-A: conclusão e evidência; B: conclusão e evidência; coordenação: divergências resolvidas.
+A: diagnóstico e evidência; B: qualidade, testes e evidência; C: contraprovas e evidência; coordenação: divergências resolvidas.
+Agente/ambiente e atribuição confirmada pelo PO; registro cumulativo de perguntas/respostas atualizado ou ausência de novas decisões.
 ## Próxima ação
 Dono | requisito | bloqueio ou próximo passo | autorização necessária
 ## Conferência final
@@ -234,6 +252,10 @@ A rodada está concluída quando o estado remoto foi inventariado no escopo auto
 ### Registro de revisão 1.1
 
 SR-05: acesso às fontes e precedência verificáveis; SR-07: dono por contrato e concorrência semântica; SR-09: critérios independentes e evidências acessíveis; SR-10: decisões separadas; SR-12: contexto de adoção explicitamente informativo. SR-01–04, SR-06 e SR-08 possuem critérios específicos na Release Blockers Spec 1.1 e são tratados pelo protocolo de acordo com o escopo ativo. A revisão não altera os dois papéis especializados, modo REVIEW padrão, autorização humana, disciplina de contexto, proteção de trabalho alheio ou a regra de não economizar tokens em detrimento da qualidade. Não constitui parecer externo independente nem comprovação de disponibilidade dos agentes.
+
+### Registro de revisão 1.2
+
+Substitui exclusivamente a limitação anterior de dois subagentes por três funções independentes, preservando a disciplina e requisitos da 1.1. Adiciona identificação do coordenador, registro de manifestações do PO, auditoria/novos testes e revalidação sistêmica por contraprovas. O caso motivador é PR #78, candidato f238e42; suas decisões e achados ficam no parecer específico, não se tornam obrigações de produto para todo PR.
 
 ## Anexo informativo — contexto transitório de adoção (SR-12)
 
