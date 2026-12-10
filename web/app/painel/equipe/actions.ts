@@ -56,11 +56,13 @@ async function criarAcesso(dados: ReturnType<typeof campos>, orgId: string, pape
 }
 
 /** Resultado do envio separado do cadastro: falha de convite não desfaz um acesso persistido. */
-async function boasVindas(dados: ReturnType<typeof campos>, escritorio: string): Promise<NonNullable<EstadoEquipe>> {
+async function boasVindas(dados: ReturnType<typeof campos>, escritorio: string, gestor: boolean): Promise<NonNullable<EstadoEquipe>> {
   const acesso = dados.senha
     ? `${dados.nome} já pode entrar com ${dados.email} e a senha provisória. Passe a senha por outro meio.`
     : `Cadastro de ${dados.nome} salvo. Se a pessoa ainda não tem senha, precisa concluir a ativação.`;
-  const retomar = 'Na lista da equipe, use "Reenviar convite" para tentar novamente ou "Senha" para definir uma senha provisória.';
+  const retomar = gestor
+    ? 'Na lista da equipe, use "Reenviar convite" para tentar novamente ou "Senha" para definir uma senha provisória.'
+    : 'Na lista da equipe, use "Senha" para definir uma senha provisória, ou peça que a pessoa use "Esqueci minha senha" na tela de entrada.';
   const problema = conferirConvite();
   if (problema) return { aviso: `${acesso} Convite não enviado. ${problema} ${retomar}` };
   // Não expor erros brutos do gerador de tokens nem transformar uma falha de envio em falha de cadastro.
@@ -101,7 +103,7 @@ export async function criarEscritorio(_: EstadoEquipe, form: FormData): Promise<
     return { erro: falha };
   }
   revalidatePath("/painel/equipe");
-  const convite = await boasVindas(gestor, escritorio);
+  const convite = await boasVindas(gestor, escritorio, false);
   return convite.aviso
     ? { aviso: `Escritório ${escritorio} criado. ${convite.aviso}` }
     : { ok: `Escritório ${escritorio} criado. ${convite.ok}` };
@@ -121,26 +123,29 @@ export async function criarPessoa(_: EstadoEquipe, form: FormData): Promise<Esta
   if (falha) return { erro: falha };
   revalidatePath("/painel/equipe");
   const { data: org } = await clienteAdmin().from("organizacoes").select("nome").eq("id", orgId).maybeSingle();
-  return boasVindas(dados, org?.nome ?? "");
+  return boasVindas(dados, org?.nome ?? "", !admin);
 }
 
 type Alvo = { id: string; org_id: string | null; papel: string; ativo: boolean; nome: string; email: string };
-type Consulta = { alvo: Alvo } | { negado: true } | { indisponivel: true };
+type Consulta = { alvo: Alvo; escritorio: string } | { negado: true } | { indisponivel: true };
 
 /**
  * Quem pede pode mexer nessa pessoa? Admin: qualquer uma; gestor: só os colaboradores do escritório.
- * Separa "não pode" (ou não existe) de "não consegui consultar", que não prova nada sobre a permissão.
+ * Com `soGestor`, só o gestor passa (o administrador não). Separa "não pode" (ou não existe) de
+ * "não consegui consultar", que não prova nada sobre a permissão. O escritório vem do contexto da sessão,
+ * que já encerra o acesso de escritório suspenso.
  */
-async function consultarAlvo(id: string): Promise<Consulta> {
-  const { perfil, admin } = await contexto();
-  if ((!admin && perfil.papel !== "gestor") || !id || id === perfil.id) return { negado: true };  // ninguém desativa nem troca a própria senha por aqui
+async function consultarAlvo(id: string, soGestor = false): Promise<Consulta> {
+  const { perfil, admin, org } = await contexto();
+  const podePedir = soGestor ? perfil.papel === "gestor" : admin || perfil.papel === "gestor";
+  if (!podePedir || !id || id === perfil.id) return { negado: true };  // ninguém desativa nem troca a própria senha por aqui
   const { data: alvo, error } = await clienteAdmin().from("perfis").select("id, org_id, papel, ativo, nome, email").eq("id", id).maybeSingle<Alvo>();
   if (error) {
     console.error("equipe: leitura do cadastro indisponível.");
     return { indisponivel: true };
   }
   if (!alvo) return { negado: true };
-  if (admin || (alvo.org_id === perfil.org_id && alvo.papel === "usuario")) return { alvo };
+  if (admin || (alvo.org_id === perfil.org_id && alvo.papel === "usuario")) return { alvo, escritorio: org?.nome ?? "" };
   return { negado: true };
 }
 
@@ -152,26 +157,24 @@ async function alvoPermitido(id: string) {
 const SEM_CONSULTA = "Não consegui consultar o cadastro agora e nada foi enviado. Tente de novo em instantes.";
 const SEM_CONTROLE = 'Não consegui conferir o limite de envios agora e nada foi enviado. Tente de novo em instantes ou defina uma senha provisória em "Senha".';
 
-/** Retoma o convite de um cadastro existente, sem recriar usuário nem alterar a senha atual. */
+/**
+ * Gestor reenvia o convite de um colaborador do próprio escritório que ainda não entrou no portal
+ * (por exemplo, o link venceu). Não recria usuário nem altera a senha. Quem já entrou troca a senha
+ * em "Senha" ou pelo "Esqueci minha senha".
+ */
 export async function reenviarConvite(_: EstadoEquipe, form: FormData): Promise<EstadoEquipe> {
-  const consulta = await consultarAlvo(String(form.get("id") ?? ""));
+  const consulta = await consultarAlvo(String(form.get("id") ?? ""), true);
   if ("indisponivel" in consulta) return { erro: SEM_CONSULTA };
   if ("negado" in consulta) return { erro: "Você não pode reenviar o convite dessa pessoa." };
-  const { alvo } = consulta;
+  const { alvo, escritorio } = consulta;
   if (!alvo.ativo) return { erro: "Reative o acesso antes de reenviar o convite." };
-  let escritorio = "";  // administrador não pertence a escritório
-  if (alvo.papel !== "admin") {
-    const { data: org, error } = alvo.org_id
-      ? await clienteAdmin().from("organizacoes").select("nome, ativo").eq("id", alvo.org_id).maybeSingle()
-      : { data: null, error: null };
-    if (error) {
-      console.error("equipe: leitura do escritório indisponível.");
-      return { erro: SEM_CONSULTA };
-    }
-    if (!org) return { erro: "O escritório dessa pessoa não foi encontrado. Fale com o suporte da LotiVisse antes de reenviar." };
-    if (!org.ativo) return { erro: "Libere o escritório antes de reenviar o convite." };
-    escritorio = org.nome;
+  // "Já entrou" vem do login (auth.users.last_sign_in_at), sem estado novo no banco. Sem leitura, não afirma nada.
+  const { data: conta, error: erroConta } = await clienteAdmin().auth.admin.getUserById(alvo.id);
+  if (erroConta || !conta?.user) {
+    console.error("equipe: leitura do acesso indisponível.");
+    return { erro: SEM_CONSULTA };
   }
+  if (conta.user.last_sign_in_at) return { erro: `${alvo.nome || "Essa pessoa"} já entrou no portal, então não há convite a reenviar. Para trocar a senha, use "Senha"; a própria pessoa também pode usar "Esqueci minha senha" na tela de entrada.` };
   const problema = conferirConvite();
   if (problema) return { erro: `${problema} Você também pode definir uma senha provisória em "Senha".` };
   // Controle de limite compartilhado com "esqueci minha senha". Aqui, sem prova do limite, nada é enviado.
@@ -185,7 +188,7 @@ export async function reenviarConvite(_: EstadoEquipe, form: FormData): Promise<
   if (limite === "excedido") return { erro: 'Aguarde 15 minutos antes de reenviar. Se precisar liberar a entrada agora, defina uma senha provisória em "Senha".' };
   const registrada = await registrarTentativa("senha", alvo.email).catch(() => false);
   if (!registrada) return { erro: SEM_CONTROLE };
-  return boasVindas({ nome: alvo.nome, email: alvo.email, senha: "" }, escritorio);
+  return boasVindas({ nome: alvo.nome, email: alvo.email, senha: "" }, escritorio, true);
 }
 
 export async function alternarAcesso(form: FormData) {

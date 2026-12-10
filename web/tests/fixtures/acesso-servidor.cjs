@@ -9,7 +9,7 @@ const SERVICE = "service-ficticia";
 async function iniciar() {
   const db = new PGlite();
   await db.exec(
-    "create schema auth; create table auth.users(id uuid primary key, email text unique, password text);",
+    "create schema auth; create table auth.users(id uuid primary key, email text unique, password text, last_sign_in_at timestamptz);",
   );
   const schema = fs.readFileSync(
     path.join(__dirname, "../../supabase/schema.sql"),
@@ -27,7 +27,7 @@ async function iniciar() {
   await db.exec(
     "create table xml_tentativas(id uuid default gen_random_uuid(), tipo text, chave text, criado_em timestamptz default now());",
   );
-  await db.query("insert into auth.users values ($1,$2,$3)", [
+  await db.query("insert into auth.users(id,email,password) values ($1,$2,$3)", [
     ADMIN,
     "admin@example.test",
     "Provisoria123!",
@@ -66,6 +66,9 @@ async function iniciar() {
     aud: "authenticated",
     role: "authenticated",
     email_confirmed_at: new Date().toISOString(),
+    last_sign_in_at: u.last_sign_in_at
+      ? new Date(u.last_sign_in_at).toISOString()
+      : null,
     app_metadata: {},
     user_metadata: {},
     created_at: new Date().toISOString(),
@@ -126,7 +129,7 @@ async function iniciar() {
         ) {
           const uid = randomUUID();
           try {
-            await db.query("insert into auth.users values ($1,$2,$3)", [
+            await db.query("insert into auth.users(id,email,password) values ($1,$2,$3)", [
               uid,
               corpo.email,
               corpo.password,
@@ -138,6 +141,12 @@ async function iniciar() {
         }
         if (acao.startsWith("admin/users/") && id === "service") {
           const uid = acao.split("/").at(-1);
+          if (req.method === "GET") {
+            if (controles.leituraFalha === "auth-usuario")
+              return erro(res, 503, "DIAGNOSTICO_PRIVADO_FICTICIO");
+            const u = await usuario(uid);
+            return u ? json(res, publico(u)) : erro(res, 404, "User not found");
+          }
           if (req.method === "DELETE") {
             await db.query("delete from auth.users where id=$1", [uid]);
             return json(res, {});
@@ -190,9 +199,10 @@ async function iniciar() {
           if (!token || corpo.type !== "recovery")
             return erro(res, 403, "Token expirado");
           const u = (
-            await db.query("select * from auth.users where email=$1", [
-              token.email,
-            ])
+            await db.query(
+              "update auth.users set last_sign_in_at=now() where email=$1 returning *",
+              [token.email],
+            )
           ).rows[0];
           return json(res, sessao(u));
         }
@@ -222,6 +232,13 @@ async function iniciar() {
             }
           } else if (url.searchParams.get("grant_type") === "refresh_token")
             u = await usuario(renovacoes.get(corpo.refresh_token));
+          if (u)
+            u = (
+              await db.query(
+                "update auth.users set last_sign_in_at=now() where id=$1 returning *",
+                [u.id],
+              )
+            ).rows[0];
           return u
             ? json(res, sessao(u))
             : erro(res, 400, "Credenciais inválidas");

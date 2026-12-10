@@ -236,6 +236,20 @@ async function contagens() {
     )
   ).rows[0];
 }
+// Pessoas fictícias de apoio gravadas direto no banco simulado: o que se testa é o convite, não o cadastro.
+async function pessoaDireta(email, org, papel, ativo = true) {
+  const { id } = (
+    await sim.db.query(
+      "insert into auth.users(id,email,password) values (gen_random_uuid(),$1,'Fixa123!') returning id",
+      [email],
+    )
+  ).rows[0];
+  await sim.db.query(
+    "insert into perfis(id,org_id,nome,email,papel,ativo) values ($1,$2,'Pessoa Fictícia',$3,$4,$5)",
+    [id, org, email, papel, ativo],
+  );
+  return id;
+}
 function linkMensagem(m) {
   const link =
     m.tipo === "nativo"
@@ -438,11 +452,21 @@ for (const sinal of ["SIGINT", "SIGTERM"])
   adminCtx = await contexto();
   admin = await login(adminCtx, "admin@example.test", "Provisoria123!");
   await admin.goto(url + "/painel/equipe");
+  const gestoraCtx = await contexto();
+  const gestora = await login(
+    gestoraCtx,
+    "gestora@example.test",
+    "Provisoria123!",
+  );
+  await gestora.goto(url + "/painel/equipe");
   await teste(
-    "Cadastro prévio: reenvio retoma a ativação sem duplicar registros e link funciona em outro navegador",
+    "Cadastro prévio: gestor reenvia o convite vencido sem duplicar registros; quem já entrou não recebe novo convite",
     async () => {
+      const org = (await sim.db.query("select org_id from perfis where email='gestora@example.test'")).rows[0].org_id;
+      await pessoaDireta("anterior@example.test", org, "usuario");
+      await gestora.reload();
       const antes = await contagens();
-      const linha = admin.locator("tr", { hasText: "gestora@example.test" });
+      const linha = gestora.locator("tr", { hasText: "anterior@example.test" });
       await linha
         .getByRole("button", { name: "Reenviar convite", exact: true })
         .click();
@@ -451,16 +475,26 @@ for (const sinal of ["SIGINT", "SIGTERM"])
       assert.deepEqual(await contagens(), antes);
       const link = linkMensagem(sim.mensagens.at(-1));
       const c = await contexto();
-      await ativar(c, link, "NovaGestora123!");
+      await ativar(c, link, "Anterior123!");
       await c.close();
       const entrada = await contexto();
-      await login(entrada, "gestora@example.test", "NovaGestora123!");
+      await login(entrada, "anterior@example.test", "Anterior123!");
       await entrada.close();
       const repetida = await contexto();
       const p = await repetida.newPage();
       await p.goto(link);
       await p.waitForURL(url + "/login?erro=link");
       await repetida.close();
+      // Depois de entrar, a pessoa não tem convite a reenviar.
+      await gestora.reload();
+      const n = sim.mensagens.length;
+      const depois = gestora.locator("tr", { hasText: "anterior@example.test" });
+      await depois
+        .getByRole("button", { name: "Reenviar convite", exact: true })
+        .click();
+      await depois.locator(".faixa.erro").waitFor();
+      assert.match(await depois.innerText(), /já entrou no portal/);
+      assert.equal(sim.mensagens.length, n);
     },
   );
   await teste(
@@ -485,12 +519,6 @@ for (const sinal of ["SIGINT", "SIGTERM"])
       await login(entrada, "segunda-gestora@example.test", "SegundaSenha123!");
       await entrada.close();
     },
-  );
-  const gestoraCtx = await contexto();
-  const gestora = await login(
-    gestoraCtx,
-    "gestora@example.test",
-    "NovaGestora123!",
   );
   await gestora.goto(url + "/painel/equipe");
   await teste(
@@ -638,46 +666,41 @@ for (const sinal of ["SIGINT", "SIGTERM"])
     },
   );
   await teste(
-    "Reenvio de convite: autorização, estado e falhas de consulta e de limite, cada condição isolada",
+    "Reenvio de convite: só gestor, só colaborador do próprio escritório que ainda não entrou; falhas de consulta e de limite",
     async () => {
       await sim.db.query("delete from xml_tentativas");
       const um = async (sql, p = []) => (await sim.db.query(sql, p)).rows[0];
       const orgA = (await um("select org_id from perfis where email='gestora@example.test'")).org_id;
       const orgB = (await um("select org_id from perfis where email='segunda-gestora@example.test'")).org_id;
-      const orgC = (await um("insert into organizacoes(nome,ativo) values ('Escritório Suspenso Fictício', false) returning id")).id;
-      // Pessoas fictícias de apoio, gravadas direto no banco simulado (o convite é o que se testa, não o cadastro).
-      async function pessoa(email, org, papel, ativo = true) {
-        const { id } = await um("insert into auth.users(id,email,password) values (gen_random_uuid(),$1,'Fixa123!') returning id", [email]);
-        await sim.db.query("insert into perfis(id,org_id,nome,email,papel,ativo) values ($1,$2,'Pessoa Fictícia',$3,$4,$5)", [id, org, email, papel, ativo]);
-        return id;
-      }
       const id = (email) => um("select id from perfis where email=$1", [email]).then((r) => r.id);
       const alvo = {
-        colaboradorA: await id("colaborador@example.test"),
+        colaboradorA: await id("colaborador@example.test"), // já entrou no portal
         gestoraA: await id("gestora@example.test"),
-        gestoraB: await id("segunda-gestora@example.test"),
-        usuarioA2: await pessoa("usuario-a2@example.test", orgA, "usuario"),
-        gestorA2: await pessoa("gestor-a2@example.test", orgA, "gestor"),
-        usuarioB: await pessoa("usuario-b@example.test", orgB, "usuario"),
-        inativoA: await pessoa("inativo-a@example.test", orgA, "usuario", false),
-        usuarioC: await pessoa("usuario-c@example.test", orgC, "usuario"),
-        admin2: await pessoa("admin2@example.test", null, "admin"),
+        usuarioA2: await pessoaDireta("usuario-a2@example.test", orgA, "usuario"), // nunca entrou
+        gestorA2: await pessoaDireta("gestor-a2@example.test", orgA, "gestor"),
+        usuarioB: await pessoaDireta("usuario-b@example.test", orgB, "usuario"),
+        inativoA: await pessoaDireta("inativo-a@example.test", orgA, "usuario", false),
+        admin2: await pessoaDireta("admin2@example.test", null, "admin"),
         inexistente: "11111111-1111-4111-8111-111111111111",
       };
       const email = async (i) => (await um("select email from perfis where id=$1", [i]))?.email;
-      // Modelo da chamada real da ação, capturado do clique do administrador (caso 2 abaixo).
-      await admin.reload();
-      const linha = admin.locator("tr", { hasText: "segunda-gestora@example.test" });
+      // Modelo da chamada real da ação, capturado do clique do gestor (primeiro caso, abaixo).
+      await gestora.reload();
+      const linha = gestora.locator("tr", { hasText: "usuario-a2@example.test" });
       const [captura] = await Promise.all([
-        admin.waitForRequest((r) => r.method() === "POST" && !!r.headers()["next-action"]),
+        gestora.waitForRequest((r) => r.method() === "POST" && !!r.headers()["next-action"]),
         linha.getByRole("button", { name: "Reenviar convite", exact: true }).click(),
       ]);
       await linha.locator(".faixa.ok").waitFor();
+      assert.match(await linha.innerText(), /Convite enviado/);
+      assert.equal(sim.mensagens.at(-1).to[0].email, "usuario-a2@example.test");
       const modelo = captura.postDataBuffer().toString();
-      assert.ok(modelo.includes(alvo.gestoraB), "A chamada capturada carrega o id da pessoa");
+      assert.ok(modelo.includes(alvo.usuarioA2), "A chamada capturada carrega o id da pessoa");
       const cabecalhos = Object.fromEntries(
         Object.entries(captura.headers()).filter(([k]) => !["cookie", "content-length", "host"].includes(k)),
       );
+      // Só o gestor tem o botão: administrador e colaborador não o veem.
+      assert.equal(await admin.getByRole("button", { name: "Reenviar convite", exact: true }).count(), 0);
       const colabCtx = await contexto();
       await login(colabCtx, "colaborador@example.test", "Colaborador123!");
       const anonimoCtx = await contexto();
@@ -686,51 +709,50 @@ for (const sinal of ["SIGINT", "SIGTERM"])
         const n = sim.mensagens.length;
         const r = await atores[ator].request.post(url + "/painel/equipe", {
           headers: cabecalhos,
-          data: Buffer.from(modelo.replaceAll(alvo.gestoraB, alvoId)),
+          data: Buffer.from(modelo.replaceAll(alvo.usuarioA2, alvoId)),
           maxRedirects: 0,
         });
         return { texto: await r.text(), enviados: sim.mensagens.length - n };
       }
       const contagemAntes = await contagens();
       const senhasAntes = (await sim.db.query("select email,password from auth.users order by email")).rows;
-      const ENVIADO = /Convite enviado/;
       const NEGADO = /Você não pode reenviar o convite dessa pessoa/;
       const proibidos = (texto) => assert.doesNotMatch(texto, /DIAGNOSTICO_PRIVADO/);
-      // [ator, alvo, esperado, quantos e-mails saem]
+      // [ator, alvo, esperado, e-mails]: cada linha muda uma condição em relação ao caso permitido
+      // (gestora A → usuário A2: gestor, mesmo escritório, papel usuário, nunca entrou, acesso ativo).
       const casos = [
-        ["admin", "colaboradorA", ENVIADO, 1],
-        ["admin", "admin2", ENVIADO, 1],
-        ["gestoraA", "usuarioA2", ENVIADO, 1],
-        ["gestoraA", "usuarioB", NEGADO, 0], // mesmo papel de alvo, outro escritório
-        ["gestoraA", "gestorA2", NEGADO, 0], // mesmo escritório, outro papel de alvo
+        ["gestoraA", "colaboradorA", /já entrou no portal/, 0], // só o estado do alvo muda
+        ["gestoraA", "usuarioB", NEGADO, 0], // só o escritório do alvo muda
+        ["gestoraA", "gestorA2", NEGADO, 0], // só o papel do alvo muda
         ["gestoraA", "admin2", NEGADO, 0],
         ["gestoraA", "gestoraA", NEGADO, 0], // ninguém reenvia para si mesmo
-        ["colaboradorA", "usuarioA2", NEGADO, 0], // mesmo alvo que o gestor pode; muda só o papel de quem pede
-        ["admin", "inativoA", /Reative o acesso/, 0],
-        ["admin", "usuarioC", /Libere o escritório/, 0], // suspensão confirmada
-        ["admin", "inexistente", NEGADO, 0], // ausência recebe a mesma resposta de "não pode"
+        ["gestoraA", "inativoA", /Reative o acesso/, 0], // só o acesso do alvo muda
+        ["gestoraA", "inexistente", NEGADO, 0], // ausência recebe a mesma resposta de "não pode"
+        ["admin", "usuarioA2", NEGADO, 0], // só o papel de quem pede muda
+        ["colaboradorA", "usuarioA2", NEGADO, 0], // idem
       ];
       for (const [ator, quem, esperado, enviados] of casos) {
         const r = await reenviar(ator, alvo[quem]);
         assert.match(r.texto, esperado, `${ator} → ${quem}`);
         assert.equal(r.enviados, enviados, `${ator} → ${quem}: e-mails`);
-        if (enviados) assert.equal(sim.mensagens.at(-1).to[0].email, await email(alvo[quem]));
         proibidos(r.texto);
       }
-      const anonimo = await reenviar("anonimo", alvo.usuarioA2);
-      assert.equal(anonimo.enviados, 0, "Sem sessão nada sai");
-      // Falhas de consulta não viram "não pode" nem "escritório suspenso", e nada é enviado.
+      assert.equal((await reenviar("anonimo", alvo.usuarioA2)).enviados, 0, "Sem sessão nada sai");
+      // Escritório suspenso: a sessão do gestor é encerrada antes de qualquer reenvio.
+      await sim.db.query("update organizacoes set ativo=false where id=$1", [orgA]);
+      assert.equal((await reenviar("gestoraA", alvo.usuarioA2)).enviados, 0, "Escritório suspenso");
+      await sim.db.query("update organizacoes set ativo=true where id=$1", [orgA]);
+      // Falhas de consulta não viram "não pode" nem "já entrou", e nada é enviado.
       const SEM_CONSULTA = /Não consegui consultar o cadastro agora e nada foi enviado/;
       const SEM_CONTROLE = /Não consegui conferir o limite de envios agora e nada foi enviado/;
       for (const [falha, ator, esperado, naoDeve] of [
-        ["perfis", "admin", SEM_CONSULTA, /não pode|Libere/],
-        ["perfis", "gestoraA", SEM_CONSULTA, /não pode|Libere/],
+        ["perfis", "gestoraA", SEM_CONSULTA, /não pode|já entrou/],
         ["perfis", "colaboradorA", NEGADO, /Não consegui/], // papel sem permissão é recusado antes de consultar
-        ["organizacoes", "admin", SEM_CONSULTA, /Libere|não pode/],
-        ["xml_tentativas", "admin", SEM_CONTROLE, /Libere|não pode|Aguarde/],
-        ["escrita-tentativas", "admin", SEM_CONTROLE, /Libere|não pode|Aguarde/],
+        ["auth-usuario", "gestoraA", SEM_CONSULTA, /não pode|já entrou/],
+        ["xml_tentativas", "gestoraA", SEM_CONTROLE, /não pode|já entrou|Aguarde/],
+        ["escrita-tentativas", "gestoraA", SEM_CONTROLE, /não pode|já entrou|Aguarde/],
       ]) {
-        sim.controles.leituraFalha = ["perfis", "organizacoes", "xml_tentativas"].includes(falha) ? falha : null;
+        sim.controles.leituraFalha = ["perfis", "auth-usuario", "xml_tentativas"].includes(falha) ? falha : null;
         sim.controles.tentativasEscritaFalha = falha === "escrita-tentativas";
         const r = await reenviar(ator, alvo.usuarioA2);
         assert.match(r.texto, esperado, `falha ${falha} / ${ator}`);
@@ -741,10 +763,11 @@ for (const sinal of ["SIGINT", "SIGTERM"])
       sim.controles.leituraFalha = null;
       sim.controles.tentativasEscritaFalha = false;
       // Retomada depois da recuperação do serviço e limite existente preservado no novo caminho.
-      const retomada = await reenviar("admin", alvo.usuarioA2);
-      assert.match(retomada.texto, ENVIADO);
+      const retomada = await reenviar("gestoraA", alvo.usuarioA2);
+      assert.match(retomada.texto, /Convite enviado/);
       assert.equal(retomada.enviados, 1);
-      const excedido = await reenviar("admin", alvo.usuarioA2);
+      assert.equal(sim.mensagens.at(-1).to[0].email, await email(alvo.usuarioA2));
+      const excedido = await reenviar("gestoraA", alvo.usuarioA2);
       assert.match(excedido.texto, /Aguarde 15 minutos/);
       assert.equal(excedido.enviados, 0);
       // Reenvio não cria registros nem muda senha.

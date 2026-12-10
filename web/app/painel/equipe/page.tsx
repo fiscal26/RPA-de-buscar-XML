@@ -47,7 +47,11 @@ export default async function Equipe() {
         <section className="cartao">
           <h2 className="titulo-cartao">{admin ? "Nova pessoa num escritório" : "Novo colaborador"}</h2>
           <FormPessoa organizacoes={admin ? escritorios.filter((e) => e.ativo) : undefined} />
-          <p className="suave">Com o envio configurado, tentamos enviar o link para criar a senha e mostramos o resultado. Se não chegar, use Reenviar convite na lista da equipe ou defina uma senha provisória em Senha. Passe a senha por outro meio.</p>
+          <p className="suave">
+            {admin
+              ? "Com o envio configurado, tentamos enviar o link para criar a senha e mostramos o resultado. Se não chegar, defina uma senha provisória em Senha e passe-a por outro meio, ou peça que a pessoa use Esqueci minha senha na tela de entrada."
+              : "Com o envio configurado, tentamos enviar o link para criar a senha e mostramos o resultado. Se o link vencer ou não chegar, use Reenviar convite na lista da equipe (só vale para quem ainda não entrou) ou defina uma senha provisória em Senha. Quem já criou a senha troca por Esqueci minha senha ou por Senha."}
+          </p>
         </section>
       </div>
 
@@ -107,7 +111,7 @@ export default async function Equipe() {
                                 <summary>Senha</summary>
                                 <FormSenha id={x.id} />
                               </details>
-                              {x.ativo && e?.ativo && <FormConvite id={x.id} />}
+                              {!admin && x.ativo && <FormConvite id={x.id} />}
                               <ExcluirPessoa id={x.id} nome={x.nome || x.email} />
                             </div>
                           )}
