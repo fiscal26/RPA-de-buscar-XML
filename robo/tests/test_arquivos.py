@@ -441,7 +441,9 @@ def test_pdf_do_atf_registro_ilegivel_ou_apagado_nao_quebra_nem_apaga_o_aviso(pa
         registro.write_text(conteudo, encoding="utf-8")
     r = _salvar_nfes(pasta_validada, [1, 2, 3, 4])  # não levanta e o aviso que já existia continua lá
     assert chave(EMPRESA, numero=3) in _aviso(r)
-    assert _paginas(Path(r["pasta"]) / arquivos.PASTA_PDF / "NF-e Saida - parte 1 de 1.pdf") == 4
+    r = _salvar_nfes(pasta_validada, [1, 2, 3, 4, 5])  # e o histórico dele sobrevive à próxima reescrita
+    assert chave(EMPRESA, numero=3) in _aviso(r) and chave(EMPRESA, numero=5) in _aviso(r)  # o registro voltou a valer
+    assert _paginas(Path(r["pasta"]) / arquivos.PASTA_PDF / "NF-e Saida - parte 1 de 1.pdf") == 5
 
 
 def test_pdf_do_atf_pdf_ou_aviso_apagado_volta_na_proxima_execucao(pasta_validada, pdf_de_uma_pagina):
@@ -499,6 +501,8 @@ def test_pdf_do_atf_nota_sem_pdf_vai_para_o_aviso_e_e_tentada_de_novo(pasta_vali
     assert {p.name: p.read_bytes() for p in pdfs.iterdir()} == antes
     aviso = (Path(r["pasta"]) / arquivos.AVISO_DO_SISTEMA).read_text(encoding="utf-8-sig")
     assert "Não foi possível gerar o PDF" in aviso and chave(EMPRESA, numero=2) in aviso
+    (Path(r["pasta"]) / arquivos.AVISO_DO_SISTEMA).unlink()
+    assert chave(EMPRESA, numero=2) in _aviso(_salvar_nfes(pasta_validada, [1, 2, 3]))  # aviso só de falha também volta
     monkeypatch.setattr(pdf_fiscal, "gerar", lambda *a, **k: (lambda w, b: (w.add_blank_page(9, 9), w.write(b), b.getvalue())[2])(PdfWriter(), io.BytesIO()))
     r = _salvar_nfes(pasta_validada, [1, 2, 3])  # volta a funcionar: o conjunto fecha com as 3 e o aviso some
     assert _paginas(Path(r["pasta"]) / arquivos.PASTA_PDF / "NF-e Saida - parte 1 de 1.pdf") == 3

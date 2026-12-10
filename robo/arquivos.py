@@ -527,6 +527,16 @@ def _ler_conjunto(caminho: Path) -> dict | None:
     return m if ok else None
 
 
+def _depois_do_aviso(aviso: Path) -> list[dict]:
+    """Sem o registro do conjunto, o que o aviso já diz é o único histórico das notas tardias: não se perde."""
+    try:
+        texto = aviso.read_text(encoding="utf-8-sig")
+    except OSError:
+        return []
+    return [{"chave": c, "em": em} for em, c in
+            re.findall(r"^Chegou em (.+?) - NF-e .+? - chave (\d{44})$", texto, re.MULTILINE)]
+
+
 def _nomes_das_partes(nome_tipo: str, pdfs: int) -> list[str]:
     total = -(-pdfs // NOTAS_POR_PDF)
     return [f"{nome_tipo} - parte {n} de {total}.pdf" for n in range(1, total + 1)]
@@ -578,7 +588,7 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
         return 0
     falhas = [c for c, _ in sem_pdf]
     if anterior and anterior["chaves"] == chaves and sorted(anterior["sem_pdf"]) == sorted(falhas) \
-            and completo(len(pdfs)) and (aviso.is_file() or not anterior["depois"]):
+            and completo(len(pdfs)) and (aviso.is_file() or not (anterior["depois"] or falhas)):
         return 0  # a nova tentativa deu o mesmo resultado
     nomes = _nomes_das_partes(nome_tipo, len(pdfs))
     pasta = criar_subpasta_validada(pasta.parent, pasta.name)
@@ -593,7 +603,8 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
     _apagar_do_conjunto(pasta, nome_tipo, nomes, {c for c, _ in pdfs})
     agora = datetime.now(_FUSO).strftime("%d/%m/%Y %H:%M")
     existentes = set(chaves)
-    depois = [d for d in (anterior["depois"] if anterior else []) if d["chave"] in existentes]  # cancelada sai
+    historico = anterior["depois"] if anterior else _depois_do_aviso(aviso)
+    depois = [d for d in historico if d["chave"] in existentes]  # cancelada sai
     if anterior and anterior["chaves"]:  # já havia um conjunto: o que não estava nele chegou depois
         conhecidas = set(anterior["chaves"])
         depois += [{"chave": c, "em": agora} for c in chaves if c not in conhecidas]
