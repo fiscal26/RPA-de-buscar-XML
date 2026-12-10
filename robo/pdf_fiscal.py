@@ -38,7 +38,7 @@ def simbolo_png() -> bytes:
 
 
 def modelo_do_xml(xml: bytes) -> str:
-    """55, 65 ou 57 (pela tag <mod>); vazio se não for nota nem CT-e (ex.: evento)."""
+    """Modelo pela tag <mod> (55, 57...); vazio se não for nota nem CT-e (ex.: evento). Só 55 e 57 ganham PDF aqui."""
     inicio = xml[:4000]
     if b"<infEvento" in inicio or b"procEvento" in inicio:
         return ""

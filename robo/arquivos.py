@@ -533,8 +533,8 @@ def _depois_do_aviso(aviso: Path) -> list[dict]:
         texto = aviso.read_text(encoding="utf-8-sig")
     except OSError:
         return []
-    return [{"chave": c, "em": em} for em, c in
-            re.findall(r"^Chegou em (.+?) - NF-e .+? - chave (\d{44})$", texto, re.MULTILINE)]
+    achadas = re.findall(r"^Chegou em (.+?) - NF-e .+? - chave (\d{44})$", texto, re.MULTILINE)
+    return [{"chave": c, "em": em} for c, em in {c: em for em, c in achadas}.items()]  # uma linha por nota
 
 
 def _nomes_das_partes(nome_tipo: str, pdfs: int) -> list[str]:
