@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import io
 import hashlib
+import json
 import lzma
 import re
 import unicodedata
 import zipfile
 import zlib
+from datetime import datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 from armazenamento import (arquivo_validado, criar_subpasta_validada, pasta_da_competencia,
@@ -53,9 +55,13 @@ SERVICOS_DOCUMENTO = ("faturas", "extrato", "omissao", "certidao", "cartao")
 PASTA_BAIXADOS = "Arquivos baixados"
 # Nome da pasta da competência: "MMAAAA" (102026, o caminho que a importação automática da Domínio lê) ou "AAAA-MM"
 FORMATO_COMPETENCIA = "MMAAAA"
-# PDF de cada nota (DANFE, DANFC-e, DACTE) gerado do XML, em <tipo>/PDF/<chave>.pdf ("pastas" > "pdf_das_notas")
+# PDF das notas gerado do XML ("pastas" > "pdf_das_notas"). NF-e: DANFEs reunidos em PDFs de até 50 notas, em
+# <tipo>/PDF/<tipo> - parte 1 de N.pdf; CT-e: um DACTE por nota, em <tipo>/PDF/<chave>.pdf; NFC-e do ATF: sem PDF.
 GERAR_PDF = True
 PASTA_PDF = "PDF"
+NOTAS_POR_PDF = 50
+AVISO_DO_SISTEMA = "aviso do sistema.txt"
+CONJUNTO_PDF = "conjunto.json"  # a lista de notas do último conjunto de PDFs: é ela que diz o que chegou depois
 
 
 def pasta_competencia(competencia: str) -> str:
@@ -466,14 +472,20 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
     pasta = criar_subpasta_validada(pasta_mes, _pasta_do_tipo(pasta_mes, nome_tipo).name)
     if pasta.name != novo_nome:
         pasta = renomear_subpasta_validada(pasta, novo_nome)
-    pdfs = gerar_pdfs(todos, pasta / PASTA_PDF) if GERAR_PDF else 0
+    pdfs = gerar_pdfs(todos, pasta / PASTA_PDF, nome_tipo) if GERAR_PDF else 0
     return {"novos": novos, "repetidos": repetidos, "notas": notas, "valor": valor, "pasta": str(pasta),
             "pasta_zip": str(pasta_mes), "pdfs": pdfs, "ilegiveis": ilegiveis}
 
 
-def gerar_pdfs(xmls: list[tuple[str, bytes]], pasta: Path) -> int:
-    """Um PDF por nota (só as autorizadas e não canceladas), com a chave no nome. O que já existe não é refeito,
-    então rodar de novo só completa o que falta. Devolve quantos PDFs novos."""
+def _numero(chave: str) -> str:
+    return f"série {chave[22:25].lstrip('0') or '0'} nº {chave[25:34].lstrip('0') or '0'}"
+
+
+def gerar_pdfs(xmls: list[tuple[str, bytes]], pasta: Path, nome_tipo: str) -> int:
+    """PDFs das notas autorizadas e não canceladas, a partir do XML. NF-e: os DANFEs vão juntos em PDFs de até
+    NOTAS_POR_PDF notas ("<tipo> - parte 1 de N.pdf"), em ordem de emissão. CT-e: um DACTE por nota, com a chave no
+    nome. NFC-e do ATF não ganha PDF. Quando a lista de NF-e muda, o conjunto é refeito inteiro e o aviso do sistema
+    (na pasta do tipo) lista as notas que chegaram depois do primeiro conjunto. Devolve quantos PDFs foram gravados."""
     import pdf_fiscal
 
     canceladas, notas = set(), {}
@@ -484,19 +496,87 @@ def gerar_pdfs(xmls: list[tuple[str, bytes]], pasta: Path) -> int:
         if info.evento:
             if info.tipo_evento in ("110111", "110112"):
                 canceladas.add(info.chave)
-        elif info.situacao in ("100", "150") and info.modelo in ("55", "65", "57"):
-            notas.setdefault(info.chave, (info.modelo, dados))
+        elif info.situacao in ("100", "150") and info.modelo in ("55", "57"):
+            notas.setdefault(info.chave, (info, dados))
     novos = 0
-    for chave, (modelo, dados) in notas.items():
+    for chave, (info, dados) in notas.items():  # CT-e: como antes
         arquivo = arquivo_validado(pasta, f"{chave}.pdf")
-        if chave in canceladas or arquivo.exists():
+        if info.modelo != "57" or chave in canceladas or arquivo.exists():
             continue
-        pdf = pdf_fiscal.gerar(dados, modelo)
+        pdf = pdf_fiscal.gerar(dados, "57")
         if pdf:
             pasta = criar_subpasta_validada(pasta.parent, pasta.name)
             publicar_arquivo(arquivo, lambda temporario: temporario.write_bytes(pdf))
             novos += 1
-    return novos
+    nfes = sorted(((i, d) for c, (i, d) in notas.items() if i.modelo == "55" and c not in canceladas),
+                  key=lambda x: (x[0].emissao, x[0].chave[22:34], x[0].chave))
+    return novos + _conjunto_de_nfe(nfes, pasta, nome_tipo)
+
+
+def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: str) -> int:
+    import pdf_fiscal
+    from pypdf import PdfReader, PdfWriter
+
+    chaves = [i.chave for i, _ in nfes]
+    manifesto = arquivo_validado(pasta, CONJUNTO_PDF)
+    anterior: dict = {}
+    if manifesto.is_file():
+        try:
+            anterior = json.loads(manifesto.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            anterior = {}
+    if not chaves or (anterior.get("chaves") == chaves and not anterior.get("sem_pdf")):
+        return 0  # nada novo (ou nada a gerar): o conjunto que está na pasta continua valendo
+    pdfs, sem_pdf = [], []
+    for info, dados in nfes:
+        pdf = pdf_fiscal.gerar(dados, "55")
+        try:
+            leitor = PdfReader(io.BytesIO(pdf)) if pdf else None
+            if leitor is not None and not leitor.pages:
+                leitor = None
+        except Exception:  # PDF que a própria biblioteca não consegue reabrir não entra no conjunto
+            leitor = None
+        (pdfs if leitor is not None else sem_pdf).append((info.chave, leitor))
+    if not pdfs:  # biblioteca ausente ou nenhum XML desenhável: não mexe no que já existe
+        return 0
+    partes = [pdfs[i:i + NOTAS_POR_PDF] for i in range(0, len(pdfs), NOTAS_POR_PDF)]
+    nomes = [f"{nome_tipo} - parte {n} de {len(partes)}.pdf" for n in range(1, len(partes) + 1)]
+    pasta = criar_subpasta_validada(pasta.parent, pasta.name)
+    for nome, parte in zip(nomes, partes):
+        def escrever(temporario, parte=parte):
+            junto = PdfWriter()
+            for _, leitor in parte:
+                junto.append(leitor)
+            with open(temporario, "wb") as f:
+                junto.write(f)
+        publicar_arquivo(arquivo_validado(pasta, nome), escrever)
+    # o que sobrou do conjunto anterior (outro número de partes) e os PDFs soltos antigos dessas mesmas notas
+    padrao = re.compile(rf"{re.escape(nome_tipo)} - parte \d+ de \d+\.pdf|(\d{{44}})\.pdf")
+    for velho in sorted(pasta.iterdir()):
+        achou = padrao.fullmatch(velho.name)
+        if achou and velho.name not in nomes and (not achou.group(1) or achou.group(1) in chaves):
+            arquivo_validado(pasta, velho.name).unlink()
+    agora = datetime.now().strftime("%d/%m/%Y %H:%M")
+    conhecidas = set(anterior.get("chaves", []))
+    depois = list(anterior.get("depois", []))
+    if conhecidas:  # já havia um conjunto: o que não estava nele chegou depois
+        depois += [{"chave": c, "em": agora} for c in chaves if c not in conhecidas]
+    publicar_arquivo(manifesto, lambda t: t.write_text(
+        json.dumps({"chaves": chaves, "sem_pdf": [c for c, _ in sem_pdf], "depois": depois}, ensure_ascii=False), encoding="utf-8"))
+    aviso = arquivo_validado(pasta.parent, AVISO_DO_SISTEMA)
+    if depois or sem_pdf:
+        linhas = ["AVISO DO SISTEMA", ""]
+        if depois:
+            linhas += ["Estas notas chegaram depois do primeiro conjunto de PDFs desta pasta. Os PDFs foram refeitos e já as incluem.", ""]
+            linhas += [f"Chegou em {d['em']} - NF-e {_numero(d['chave'])} - chave {d['chave']}" for d in depois]
+            linhas.append("")
+        if sem_pdf:
+            linhas += ["Não foi possível gerar o PDF destas notas; o XML original está no arquivo ZIP desta competência.", ""]
+            linhas += [f"NF-e {_numero(c)} - chave {c}" for c, _ in sem_pdf]
+        publicar_arquivo(aviso, lambda t: t.write_text("\n".join(linhas) + "\n", encoding="utf-8-sig"))
+    else:
+        aviso.unlink(missing_ok=True)
+    return len(partes)
 
 
 def extensao(dados: bytes) -> str:

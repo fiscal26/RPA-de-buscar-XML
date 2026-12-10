@@ -940,8 +940,12 @@ def test_destino_legado_copiado_da_nfse_no_limite(cfg, monkeypatch, pdf, folga, 
     import pdf_fiscal
 
     monkeypatch.setattr(arquivos, "GERAR_PDF", pdf)
-    danfe_ficticio = b"%PDF-1.4 teste"
-    monkeypatch.setattr(pdf_fiscal, "gerar", lambda *args: danfe_ficticio)
+    from pypdf import PdfReader, PdfWriter
+    escritor, danfe_ficticio = PdfWriter(), io.BytesIO()
+    escritor.add_blank_page(100, 100)
+    escritor.write(danfe_ficticio)
+    danfe_ficticio = danfe_ficticio.getvalue()
+    monkeypatch.setattr(pdf_fiscal, "gerar", lambda *args, **kwargs: danfe_ficticio)
     tarefa = linha("A", ORG_A, tipos=["nfe_saida"])
     origem = ContextoArmazenamento("portal", ORG_A, "nfse_nacional", "cnpj", DONO, "", "", "Escritório")
     with TemporaryDirectory(prefix="a63-") as temp:
@@ -981,8 +985,9 @@ def test_destino_legado_copiado_da_nfse_no_limite(cfg, monkeypatch, pdf, folga, 
         pasta_atf = destino / escritorio / "sefaz_pb"
         if espera == "concluido":
             assert [p.read_bytes() for p in pasta_atf.rglob("*.xml")] == [nota]
-        assert [p.read_bytes() for p in pasta_atf.rglob("*.pdf")] == (
-            [danfe_ficticio] if pdf and espera == "concluido" else []
+        # as DANFEs saem num PDF reunido: uma nota, uma página, no arquivo "parte 1 de 1"
+        assert [(p.name, len(PdfReader(str(p)).pages)) for p in pasta_atf.rglob("*.pdf")] == (
+            [("NF-e Saida - parte 1 de 1.pdf", 1)] if pdf and espera == "concluido" else []
         )
 
 

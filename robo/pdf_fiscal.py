@@ -1,5 +1,5 @@
-"""PDF das notas a partir do XML (a SEFAZ entrega só o XML): DANFE (NF-e, modelo 55), DANFC-e (NFC-e, modelo 65)
-e DACTE (CT-e, modelo 57), no leiaute oficial dos manuais (MOC), com a biblioteca BrazilFiscalReport."""
+"""PDF das notas a partir do XML (a SEFAZ entrega só o XML): DANFE (NF-e, modelo 55) e DACTE (CT-e, modelo 57),
+no leiaute oficial dos manuais (MOC), com a biblioteca BrazilFiscalReport."""
 from __future__ import annotations
 
 import io
@@ -60,8 +60,6 @@ def gerar(xml: bytes, modelo: str | None = None, rodape: str = RODAPE_ATF) -> by
     try:
         if modelo == "55":
             from brazilfiscalreport.danfe import Danfe as Classe
-        elif modelo == "65":
-            from brazilfiscalreport.danfce import Danfce as Classe
         elif modelo == "57":
             from brazilfiscalreport.dacte import Dacte as Classe
         else:

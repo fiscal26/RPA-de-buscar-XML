@@ -79,8 +79,13 @@ Cada XML é atribuído pela IE/CNPJ e pelo papel da empresa no documento. ZIPs
 mistos são separados, e o original fica em conferência quando necessário. Uma
 nota pode aparecer em mais de um anexo recebido; os totais usam a chave fiscal
 para contar cada nota uma vez e descontar cancelamentos. PDFs são gerados somente
-para as notas atribuídas à empresa/tipo. Escritas concluídas substituem o arquivo
-por meio de um temporário no mesmo diretório.
+para as notas atribuídas à empresa/tipo: os DANFEs da NF-e ficam reunidos em PDFs de
+até 50 notas ("NF-e Saida - parte 1 de N.pdf", por ordem de emissão), o CT-e tem um
+DACTE por nota e a NFC-e do ATF não ganha PDF. O XML original nunca é alterado. Quando
+chega nota nova, o conjunto de PDFs é refeito inteiro e o arquivo "aviso do sistema.txt",
+na pasta do tipo, lista as notas que chegaram depois do primeiro conjunto e as que não
+puderam gerar PDF. Escritas concluídas substituem o arquivo por meio de um temporário
+no mesmo diretório.
 
 Diagnósticos, passos, anexos sem dono e relatórios ficam no contexto/execução.
 A reserva e as travas exigem a mesma raiz física: cópias sincronizadas em máquinas

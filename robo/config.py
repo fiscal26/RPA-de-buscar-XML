@@ -81,7 +81,8 @@ PADRAO = {
         "por_escritorio": False,
         # Compatibilidade do Monitor. ATF/NFS-e reencontram meses existentes; novos usam MMAAAA.
         "formato_competencia": "MMAAAA",
-        # PDF de cada NF-e, NFC-e e CT-e baixado do ATF (DANFE/DANFC-e/DACTE gerado do XML), em <tipo>/PDF/
+        # PDF das notas baixadas do ATF, gerado do XML, em <tipo>/PDF/: NF-e (DANFE) reunida em PDFs de até 50 notas,
+        # CT-e (DACTE) um por nota; NFC-e do ATF não ganha PDF
         "pdf_das_notas": True,
     },
     "chaves": {
