@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import random
 import re
+import stat
 import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 EXTENSOES = (".xml", ".zip")
 EXTENSOES_DOCUMENTOS = (".pdf", ".zip")
@@ -108,6 +109,20 @@ def eh_pdf(dados: bytes) -> bool:
     return bool(dados) and dados[:1024].lstrip()[:5] == b"%PDF-"
 
 
+class _VersaoDownload(NamedTuple):
+    modificado_ns: int
+    tamanho: int
+    dispositivo: int
+    inode: int
+    alterado_ns: int
+
+    @property
+    def revisao(self) -> tuple[int, int, int, int]:
+        # ctime também muda quando só as permissões mudam. Serve para detectar alterações
+        # durante a leitura, mas não para atribuir um download antigo à consulta atual.
+        return self.modificado_ns, self.tamanho, self.dispositivo, self.inode
+
+
 class CapturadorArquivos:
     """Junta tudo o que chegar como XML ou ZIP enquanto estiver ligado:
 
@@ -128,10 +143,11 @@ class CapturadorArquivos:
         self.recebidos: list[tuple[str, bytes]] = []
         self._downloads = []
         self._respostas = []
-        self._vistos: set[Path] = set()
         self.ultimo_novo = 0.0
         self.log = log or (lambda texto: None)
         self.documentos = documentos
+        # Um arquivo já no Downloads pertence ao estado anterior à consulta, mesmo se for recente.
+        self._vistos = self._versoes_na_pasta()
         self._interceptados: list[tuple[str, bytes]] = []
         self._com_rota = False
 
@@ -254,25 +270,55 @@ class CapturadorArquivos:
         except Exception:
             return None
 
+    @staticmethod
+    def _versao_arquivo(caminho: Path) -> _VersaoDownload | None:
+        try:
+            dados = caminho.stat(follow_symlinks=False)
+        except OSError:
+            return None
+        if not stat.S_ISREG(dados.st_mode):
+            return None
+        return _VersaoDownload(dados.st_mtime_ns, dados.st_size, dados.st_dev, dados.st_ino, dados.st_ctime_ns)
+
+    def _versoes_na_pasta(self) -> dict[Path, _VersaoDownload | None] | None:
+        extensoes = EXTENSOES_DOCUMENTOS if self.documentos else EXTENSOES
+        try:
+            caminhos = list(self.pasta.iterdir())
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            return None
+        return {caminho: self._versao_arquivo(caminho) for caminho in caminhos if caminho.suffix.lower() in extensoes}
+
     def _verificar_pasta(self) -> int:
-        if not self.pasta.is_dir():
+        atuais = self._versoes_na_pasta()
+        if atuais is None:
+            return 0
+        if self._vistos is None:
+            self._vistos = atuais  # a pasta não pôde ser inventariada no início
             return 0
         novos = 0
-        for arq in self.pasta.iterdir():
-            if arq.suffix.lower() not in (EXTENSOES_DOCUMENTOS if self.documentos else EXTENSOES) or arq in self._vistos:
+        for caminho, versao in atuais.items():
+            if versao is None:
                 continue
-            try:
-                mtime = arq.stat().st_mtime
-            except OSError:
+            anterior = self._vistos.get(caminho)
+            if anterior is not None and versao.revisao == anterior.revisao:
                 continue
-            if mtime < self.inicio - 2:
-                self._vistos.add(arq)  # já existia antes de começar
+            if anterior is None and caminho in self._vistos:
+                self._vistos[caminho] = versao  # já estava na pasta, mas não pôde ser consultado
                 continue
-            if time.time() - mtime < 1:
+            modificado = versao.modificado_ns / 1_000_000_000
+            if anterior is None and modificado < self.inicio - 2:
+                self._vistos[caminho] = versao
+                continue
+            if time.time() - modificado < 1:
                 continue  # ainda sendo gravado
-            self._vistos.add(arq)
             try:
-                novos += self._guardar(arq.name, arq.read_bytes())
+                dados = caminho.read_bytes()
             except OSError:
                 continue
+            if len(dados) != versao.tamanho or self._versao_arquivo(caminho) != versao:
+                continue  # mudou durante a leitura; avaliar a nova versão na próxima rodada
+            self._vistos[caminho] = versao
+            novos += self._guardar(caminho.name, dados)
         return novos
