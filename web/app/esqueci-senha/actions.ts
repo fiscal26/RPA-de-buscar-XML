@@ -7,6 +7,8 @@ import { dentroDoLimite, registrarTentativa } from "@/lib/freio";
 
 export type EstadoEsqueci = { ok?: string; erro?: string } | undefined;
 
+const LIMITE = "Você atingiu o limite de pedidos de link por enquanto. Confira a caixa de spam e aguarde 15 minutos. Se o link não chegou, entre em contato com o administrador do portal.";
+
 /** Envia o link de redefinição. A resposta é a mesma exista ou não o e-mail (não revela quem tem acesso). */
 export async function pedirLink(_: EstadoEsqueci, form: FormData): Promise<EstadoEsqueci> {
   const email = String(form.get("email") ?? "").trim().toLowerCase().slice(0, 254);
@@ -14,8 +16,9 @@ export async function pedirLink(_: EstadoEsqueci, form: FormData): Promise<Estad
   const resposta = { ok: `Se ${email} tiver acesso ao portal, chegará em instantes um link para criar a senha nova.` };
   const destino = enderecoRecuperacao();
   if (!destino) return { erro: "A redefinição de senha está indisponível. Fale com o suporte da LotiVisse." };
-  // freio: no máximo 2 links por e-mail a cada 15 minutos (a resposta é a mesma, para não revelar nada)
-  if (!(await dentroDoLimite("senha", email))) return resposta;
+  // freio: no máximo 2 links por e-mail a cada 15 minutos. O limite conta qualquer e-mail digitado, antes de
+  // consultar se há acesso, então esta mensagem é a mesma exista ou não a conta e não revela quem tem acesso.
+  if (!(await dentroDoLimite("senha", email))) return { erro: LIMITE };
   await registrarTentativa("senha", email);
 
   const respostaFinal = emailConfigurado() ? resposta : { ok: `${resposta.ok} Abra o link neste mesmo navegador.` };

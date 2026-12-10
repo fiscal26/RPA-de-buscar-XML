@@ -288,7 +288,7 @@ async function recuperar(c, email) {
   await p.goto(url + "/esqueci-senha");
   await p.getByLabel("E-mail", { exact: true }).fill(email);
   await p.getByRole("button", { name: "Enviar o link", exact: true }).click();
-  await p.locator(".faixa.ok").waitFor();
+  await p.locator(".faixa").waitFor();
   return p;
 }
 const PRAZO_TOTAL_MS = Number(process.env.ACESSO_PRAZO_MS) || 15 * 60_000;
@@ -620,38 +620,6 @@ for (const sinal of ["SIGINT", "SIGTERM"])
     },
   );
   await teste(
-    "Reenvio respeita escopo: gestor não reenvia convite de outro escritório",
-    async () => {
-      await gestora.reload();
-      const alvo = (
-        await sim.db.query(
-          "select id from perfis where email='segunda-gestora@example.test'",
-        )
-      ).rows[0].id;
-      const linha = gestora.locator("tr", {
-        hasText: "colaborador@example.test",
-      });
-      const f = linha
-        .locator("form")
-        .filter({
-          has: gestora.getByRole("button", {
-            name: "Reenviar convite",
-            exact: true,
-          }),
-        });
-      await f
-        .locator("input[name=id]")
-        .evaluate((el, id) => (el.value = id), alvo);
-      const n = sim.mensagens.length;
-      await f
-        .getByRole("button", { name: "Reenviar convite", exact: true })
-        .click();
-      await f.getByRole("alert").waitFor();
-      assert.match(await f.innerText(), /não pode reenviar/);
-      assert.equal(sim.mensagens.length, n);
-    },
-  );
-  await teste(
     "Falha de perfil compensa usuário e escritório, sem convite",
     async () => {
       sim.controles.perfilFalha = true;
@@ -676,6 +644,7 @@ for (const sinal of ["SIGINT", "SIGTERM"])
       const alvo = {
         colaboradorA: await id("colaborador@example.test"), // já entrou no portal
         gestoraA: await id("gestora@example.test"),
+        gestoraB: await id("segunda-gestora@example.test"),
         usuarioA2: await pessoaDireta("usuario-a2@example.test", orgA, "usuario"), // nunca entrou
         gestorA2: await pessoaDireta("gestor-a2@example.test", orgA, "gestor"),
         usuarioB: await pessoaDireta("usuario-b@example.test", orgB, "usuario"),
@@ -723,6 +692,7 @@ for (const sinal of ["SIGINT", "SIGTERM"])
       const casos = [
         ["gestoraA", "colaboradorA", /já entrou no portal/, 0], // só o estado do alvo muda
         ["gestoraA", "usuarioB", NEGADO, 0], // só o escritório do alvo muda
+        ["gestoraA", "gestoraB", NEGADO, 0], // gestor de outro escritório (verificação original do PR)
         ["gestoraA", "gestorA2", NEGADO, 0], // só o papel do alvo muda
         ["gestoraA", "admin2", NEGADO, 0],
         ["gestoraA", "gestoraA", NEGADO, 0], // ninguém reenvia para si mesmo
@@ -813,8 +783,15 @@ for (const sinal of ["SIGINT", "SIGTERM"])
       sim.controles.envioFalha = false;
       await recuperar(anonimo, "colaborador@example.test");
       const limite = sim.mensagens.length;
-      await recuperar(anonimo, "colaborador@example.test");
+      const bloqueada = await recuperar(anonimo, "colaborador@example.test");
       assert.equal(sim.mensagens.length, limite);
+      const aviso = await bloqueada.locator(".faixa.erro").innerText();
+      assert.match(aviso, /limite de pedidos/);
+      assert.match(aviso, /administrador do portal/);
+      // O limite conta qualquer e-mail digitado: com conta ou sem conta a mensagem é a mesma.
+      for (let i = 0; i < 2; i++) await recuperar(anonimo, "fantasma@example.test");
+      const fantasma = await recuperar(anonimo, "fantasma@example.test");
+      assert.equal(await fantasma.locator(".faixa.erro").innerText(), aviso);
       await anonimo.close();
     },
   );
