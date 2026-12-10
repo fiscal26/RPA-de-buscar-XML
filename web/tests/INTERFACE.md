@@ -35,8 +35,8 @@ e-mails saíram e, no fim, que nenhum registro foi criado nem senha alterada.
 Resultados, logs e capturas ficam em `/tmp/xml-acesso-*`, informado ao terminar. A cópia descartável do portal
 e a chave de teste são apagadas ao final, com sucesso ou falha; `node_modules` do repositório nunca é tocado.
 
-**Ambiente suportado:** Linux ou macOS (o encerramento usa grupo de processos POSIX), Node 24, OpenSSL e
-Chromium. Windows não é suportado nem foi testado. Prazos: partida do Next 45 s, encerramento 10 s e depois
+**Ambiente suportado:** Linux ou macOS (o encerramento usa grupo de processos POSIX), Node 22 ou superior, OpenSSL e
+Chromium. Só Linux com Node 22.23.5 foi executado; macOS é esperado, mas não foi testado, e Windows não é suportado. Prazos: partida do Next 45 s, encerramento 10 s e depois
 `SIGKILL`, limpeza 15 s por etapa e prazo total de 15 min (`ACESSO_PRAZO_MS` altera). Em qualquer falha o
 comando termina com código diferente de zero e mostra o motivo; falhas de infraestrutura controladas:
 `ACESSO_FALHA_INFRA=next-encerra` (Next sai na partida) e `ACESSO_FALHA_INFRA=next-mudo` (Next ignora `SIGTERM`).
