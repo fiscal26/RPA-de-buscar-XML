@@ -131,10 +131,12 @@ outro meio e confira o aviso na tela. A senha nunca é enviada no e-mail de conv
 Se o envio ou a geração do link falhar depois do cadastro, o cadastro fica salvo e a tela informa
 **envio não confirmado**, com o próximo passo: **Equipe > Reenviar convite** ou **Senha > Definir senha**.
 O reenvio também atende cadastros antigos; não cria outro usuário nem troca a senha vigente.
-Só admin ou gestor autorizado podem fazê-lo (admin: qualquer pessoa; gestor: colaboradores do próprio
-escritório), com o acesso e o escritório ativos. A tela só diz "Libere o escritório" ou "Reative o acesso"
-quando o cadastro confirma isso. Se a leitura do cadastro falhar, avisa que não conseguiu consultar e não
-envia nada.
+O reenvio é do **gestor**, para colaboradores do próprio escritório cujo link venceu ou não chegou, e só
+enquanto a pessoa ainda **não entrou** no portal. O administrador não reenvia (usa **Senha** ou orienta o
+"Esqueci minha senha"). Quem já criou a senha troca em **Senha** (gestor) ou em "Esqueci minha senha", na tela
+de entrada. A tela só diz "Reative o acesso" ou "já entrou" quando o cadastro confirma isso; se a leitura
+falhar, avisa que não conseguiu consultar e não envia nada. "Já entrou" vem do último acesso registrado pelo
+Supabase Auth; não há campo novo no banco.
 
 O reenvio usa o freio de recuperação existente (2 links por e-mail a cada 15 minutos, **o mesmo limite do
 "Esqueci minha senha"**: um reenvio conta como um pedido dessa pessoa). Ao atingir o limite, a tela orienta

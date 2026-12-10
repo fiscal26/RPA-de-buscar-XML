@@ -27,10 +27,11 @@ Os cenários atravessam criação de escritório/gestor e colaborador, configura
 (origem, chave e remetente), senha provisória, falha e retomada de convite sem duplicar cadastros, falha
 de perfil com compensação e recuperação até nova entrada pelos mecanismos Brevo e Supabase/PKCE.
 A matriz do reenvio de convite repete a chamada real da ação com sessões diferentes e varia **uma condição
-por vez**: papel de quem pede, papel e escritório do alvo, pedir para si mesmo, sem sessão, acesso inativo,
-escritório suspenso, alvo inexistente e administrador (sem escritório); depois, falha de leitura do cadastro,
-do escritório e do controle de limite, com retomada e limite excedido. Cada caso confere a mensagem, quantos
-e-mails saíram e, no fim, que nenhum registro foi criado nem senha alterada.
+por vez** em relação ao caso permitido (gestor, mesmo escritório, colaborador, que nunca entrou, acesso ativo):
+estado do alvo (já entrou), escritório e papel do alvo, a própria pessoa, acesso inativo, alvo inexistente,
+papel de quem pede (administrador e colaborador), sem sessão e escritório suspenso; depois, falha de leitura do
+cadastro, do acesso e do controle de limite, com retomada e limite excedido. Cada caso confere a mensagem,
+quantos e-mails saíram e, no fim, que nenhum registro foi criado nem senha alterada.
 
 Resultados, logs e capturas ficam em `/tmp/xml-acesso-*`, informado ao terminar. A cópia descartável do portal
 e a chave de teste são apagadas ao final, com sucesso ou falha; `node_modules` do repositório nunca é tocado.

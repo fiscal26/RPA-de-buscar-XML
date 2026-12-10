@@ -84,8 +84,14 @@ Não foi repetida uma auditoria transversal. A revisão independente do novo SHA
 # Acompanhamento da Review v5 (10/12/2026)
 
 Registro adicional; o relatório da rodada anterior fica como está. **Candidato funcional deste acompanhamento:
-`9acb2c1`** (commits `1182b45` e `9acb2c1`, em cima de `7efa386`, base `homologacao@841da517`). O commit seguinte
-altera só documentação (ver "Equivalência"). Esta seção não aprova nada: depende da revisão independente.
+`23d77eb`** (commits `1182b45`, `9acb2c1` e `23d77eb`, em cima de `7efa386`, base `homologacao@841da517`). Os commits
+seguintes alteram só documentação (ver "Equivalência"). Esta seção não aprova nada: depende da revisão independente.
+
+## Decisões do PO nesta rodada (10/12)
+
+- O reenvio de convite é **só do gestor**, para colaboradores do próprio escritório cujo link de convite venceu.
+- Quem já criou a senha não recebe reenvio: o gestor troca em **Equipe > Senha** ou a pessoa usa **Esqueci minha senha**.
+- Perguntas ainda abertas ao PO: política quando o controle de limite está indisponível e cota do reenvio (final deste registro).
 
 ## Gate de contexto (CTX)
 
@@ -94,18 +100,19 @@ altera só documentação (ver "Equivalência"). Esta seção não aprova nada: 
 | Review v4 | comentário do PR, 09/12 15:46 | integral | critérios RV4-B04-01/Q01 mantidos | nenhum |
 | Review v5 e spec | comentário/review do PR e `docs/reviews/B04-PR75-REVIEW-V5-CORRECTION-SPEC.md` em `7efa386` | integral | RV5-01 a RV5-05, escopo, entrega | nenhum |
 | Retorno anterior do autor e relatório | comentário do PR 09/12 22:55 e seção acima | integral | arquitetura "pré-condição + retomada" preservada | nenhum |
+| Decisões do PO | chat desta rodada, 10/12 | integral | contrato do reenvio (acima) | substitui a matriz que o código herdava (admin e gestor) |
 | `AGENTS.md` versionado | `7efa386` | integral | não alterado | manda trabalhar em `codex/trabalho` com PR para `main`; a rodada manda a branch do PR com base `homologacao`. Seguiu-se a rodada. Conflito registrado, governança não alterada. |
-| Auditoria LotiVisse XML v3 (`homologacao@841da51`) | zip recebido do PO, SHA-256 `a38a762c…978e` | **parcial**: lidos SEC-FIND-006 e 014, testes SEC-010/021/022, superfície de ataque e registro de vulnerabilidades | SEC-FIND-006: sem origem aprovada nenhum token é enviado; SEC-FIND-014: mensagens novas sem `error.message` do Supabase | nenhum |
-| F00 (resumo, entrevista, requisitos, plano, handoff, ADRs), MASTER-SPEC, STATE, B04-security (Q01–Q08), pareceres 03/06/07-12, conferência independente de 09/12, pacote de reconciliação | **ausentes**: procurados pelo nome nos 24 ramos remotos, sem resultado | nenhuma | contrato de reenvio deduzido do código existente | **Q01 só fecha no recorte.** A matriz de autorização aprovada pelo PO (RV5-03) não pôde ser confrontada; ver pergunta ao PO. Acesso às versões sanitizadas fica pedido ao PO e a João. |
+| Auditoria LotiVisse XML v3 (`homologacao@841da51`) | zip recebido do PO, SHA-256 `a38a762c…978e` | **parcial**: SEC-FIND-006, 010 e 014, testes SEC-010/021/022, superfície de ataque e registro | SEC-FIND-006: sem origem aprovada nenhum token é enviado; SEC-FIND-014: mensagens novas sem `error.message` do Supabase; SEC-FIND-010 registra que "criar ou remover colaboradores é ação de gestor" (cita ENT-025/026 e REQ-ACESSO-001), coerente com a decisão do PO | nenhum |
+| F00 (resumo, entrevista, requisitos, plano, handoff, ADRs), MASTER-SPEC, STATE, B04-security (Q01–Q08), pareceres 03/06/07-12, conferência independente de 09/12, pacote de reconciliação | **ausentes**: procurados pelo nome nos 24 ramos remotos e no zip da auditoria (que só os **cita**) | nenhuma | contrato do reenvio vindo do PO | **Q01 só fecha no recorte.** Acesso às versões sanitizadas fica pedido ao PO e a João. |
 
 ## Estados por critério
 
 | ID | Estado | Resumo |
 |---|---|---|
 | RV5-01 | corrigido no recorte | uma só checagem local da configuração de envio |
-| RV5-02 | corrigido | negado, indisponível e confirmado deixam de se confundir |
-| RV5-03 | demonstrado nas propriedades exercitadas; **parcial** quanto à matriz aprovada (ausente) | casos independentes por papel, escritório e estado |
-| RV5-04 | demonstrado, com decisão proporcional | reenvio não envia sem prova do limite; freio geral não alterado |
+| RV5-02 | corrigido | negado, indisponível e confirmado deixam de se confundir; leitura redundante do escritório removida |
+| RV5-03 | demonstrado nas propriedades exercitadas; **parcial** quanto à matriz aprovada (ausente; vale a decisão do PO) | casos independentes por papel, escritório e estado |
+| RV5-04 | demonstrado, com decisão proporcional (aguarda confirmação do PO) | reenvio não envia sem prova do limite; freio geral não alterado |
 | RV5-05 | corrigido (hipótese reproduzida) | laboratório sempre termina com diagnóstico |
 | CTX | parcial | fontes ausentes listadas acima |
 | REG | demonstrado na versão executada | 162 testes Node, 26 de interface, 15 jornadas E2E, build |
@@ -123,39 +130,41 @@ altera só documentação (ver "Equivalência"). Esta seção não aprova nada: 
 
 ## RV5-02 — reenvio atribuía falha técnica a suspensão
 
-- **Causa:** `reenviarConvite` lia o escritório sem olhar o erro. Para administrador (`org_id` nulo) a consulta virava `id=eq.null`, falhava e a tela dizia "Libere o escritório". Erro ou ausência de linha tinham o mesmo destino. O `alvoPermitido` também escondia erro de leitura do perfil atrás de "não pode".
-- **Implementação:** `consultarAlvo()` devolve `alvo`, `negado` ou `indisponivel`; `alvoPermitido()` virou invólucro com o **mesmo** resultado de antes, então `alternarAcesso`, `trocarSenha` e `excluirPessoa` não mudam. Papel sem permissão é recusado antes de consultar. No reenvio: perfil inativo → "Reative…"; administrador não tem escritório e não passa pela checagem; escritório lido com `ativo=false` → "Libere o escritório"; erro de leitura → "Não consegui consultar… nada foi enviado"; escritório não encontrado → orientação de suporte. Pessoa inexistente e pessoa de outro escritório recebem a mesma resposta ("não pode"), sem revelar cadastro. Logs sem e-mail, só contexto.
-- **Antes (código de `1182b45`, E2E novo):** administrador → outro administrador: "Libere o escritório antes de reenviar o convite." e, no simulador, `invalid input syntax for type uuid: "null"`. **Depois:** convite enviado ao administrador; suspensão só aparece para escritório realmente inativo.
+- **Causa:** `reenviarConvite` lia o escritório sem olhar o erro; erro e ausência de linha tinham o mesmo destino ("Libere o escritório"). Durante a rodada isso foi reproduzido com um administrador como alvo (`org_id` nulo → `id=eq.null` → falha → "Libere o escritório"). O `alvoPermitido` também escondia erro de leitura do perfil atrás de "não pode".
+- **Implementação:** `consultarAlvo(id, soGestor)` devolve `alvo`, `negado` ou `indisponivel`; `alvoPermitido()` virou invólucro com o **mesmo** resultado de antes, então `alternarAcesso`, `trocarSenha` e `excluirPessoa` não mudam. No reenvio: papel sem permissão é recusado antes de consultar; acesso inativo → "Reative…"; pessoa que já entrou → mensagem própria; erro de leitura do cadastro ou do acesso → "Não consegui consultar… nada foi enviado". Pessoa inexistente e pessoa de outro escritório recebem a mesma resposta ("não pode"), sem revelar cadastro. Logs sem e-mail.
+- **Escritório suspenso:** a leitura extra do escritório **foi removida**. O escritório vem do `contexto()` da sessão, que lê o escritório a cada chamada e encerra o acesso se estiver suspenso; como o alvo é sempre do mesmo escritório de quem pede, a segunda leitura era redundante e era justamente a que confundia falha com suspensão. Prova: com o escritório suspenso, a chamada do gestor não envia nada.
+- **"Já entrou":** vem de `auth.users.last_sign_in_at` (`auth.admin.getUserById`), sem estado novo no banco. Quem abriu o link de convite e não terminou de criar a senha também conta como "entrou"; a mensagem orienta **Senha** ou **Esqueci minha senha**.
+- **Antes (código de `4d4035e`, E2E novo):** o código anterior reenviava o convite a quem já tinha entrado (o cenário "quem já entrou não recebe novo convite" falha). Antes (`1182b45`): administrador → administrador: "Libere o escritório antes de reenviar o convite." com `invalid input syntax for type uuid: "null"` no simulador. **Depois:** o administrador não vê nem executa o reenvio, e as falhas de leitura têm mensagem própria.
 
 ## RV5-03 — matriz de autorização com condições isoladas
 
-Teste "Reenvio de convite: autorização, estado e falhas…" (`tests/acesso.browser.cjs`). A chamada real da ação é capturada do clique do administrador e repetida com cada sessão, trocando só o alvo. Pessoas fictícias de apoio são gravadas direto no banco simulado.
+Teste "Reenvio de convite: só gestor, só colaborador do próprio escritório que ainda não entrou…" (`tests/acesso.browser.cjs`). A chamada real da ação é capturada do clique do gestor e repetida com cada sessão, trocando só o alvo. Pessoas fictícias de apoio são gravadas direto no banco simulado. Caso base: gestora A → colaborador do escritório A que nunca entrou.
 
-| Condição variada | Ator → alvo | Esperado = observado |
+| Condição variada em relação ao caso base | Ator → alvo | Esperado = observado |
 |---|---|---|
-| administrador, qualquer escritório | admin → colaborador A; admin → gestora B | enviado |
-| administrador sem escritório | admin → outro admin | enviado |
-| gestor, alvo permitido | gestora A → usuário A2 | enviado |
-| só o escritório do alvo muda | gestora A → usuário B | negado, 0 e-mails |
-| só o papel do alvo muda | gestora A → gestor A2 | negado |
+| nenhuma (caso base, pela tela e repetido após falhas) | gestora A → usuário A2 | enviado |
+| estado do alvo: já entrou | gestora A → colaborador A | "já entrou", 0 e-mails |
+| escritório do alvo | gestora A → usuário B | negado |
+| papel do alvo | gestora A → gestor A2 | negado |
 | alvo administrador | gestora A → admin | negado |
 | para si mesma | gestora A → gestora A | negado |
-| só o papel de quem pede muda | colaborador A → usuário A2 (o mesmo alvo que o gestor pode) | negado |
+| acesso do alvo | gestora A → pessoa inativa | "Reative…" |
+| ausência | gestora A → id inexistente | mesma resposta de "não pode" |
+| papel de quem pede: administrador | admin → usuário A2 (o mesmo alvo do caso base) | negado, e o botão nem aparece |
+| papel de quem pede: colaborador | colaborador A → usuário A2 | negado |
 | sem sessão | anônimo → usuário A2 | 0 e-mails |
-| estado: acesso inativo | admin → inativo | "Reative…" |
-| estado: escritório suspenso | admin → pessoa do escritório suspenso | "Libere o escritório" |
-| ausência | admin → id inexistente | mesma resposta de "não pode" |
+| escritório suspenso | gestora A (escritório A suspenso) → usuário A2 | 0 e-mails |
 
-Ao final: organizações, usuários e perfis idênticos ao início e **nenhuma senha alterada**. A matriz anterior ("gestor adulterando o id para outro escritório") continua e agora é só um dos casos.
+Ao final: organizações, usuários e perfis idênticos ao início e **nenhuma senha alterada**. A matriz anterior ("gestor adulterando o id para outro escritório") continua e agora é só um dos casos. No fluxo completo, quem recebeu o convite reenviado entra, e um segundo reenvio é recusado ("já entrou").
 
-- **Limite:** a matriz esperada vem do código existente (admin: qualquer pessoa; gestor: só `usuario` do próprio escritório; colaborador: ninguém). A matriz aprovada pelo PO não foi recuperada; o contrato de reenvio fica **pendente de confirmação** (pergunta 1). Simulador, não RLS nativa.
+- **Limite:** a matriz aprovada pelo PO não foi recuperada; vale a decisão do PO de 10/12. Simulador, não RLS nativa.
 
 ## RV5-04 — dependência do freio na retomada
 
 - **Caracterização (lida e executada):** o freio devolvia "pode seguir" quando a consulta falhava e ignorava erro de gravação da tentativa; era uma decisão deliberada para login e "Esqueci minha senha" (a tabela pode não existir). Reutilizado sem mudança, o reenvio **enviaria sem limite** com o controle fora do ar, e a tentativa não ficaria registrada.
 - **Decisão:** `lib/freio.ts` ganhou `consultarLimite()` (`livre`, `excedido`, `indisponivel`) e `registrarTentativa()` passou a informar se gravou. `dentroDoLimite()` mantém o resultado de antes, então login e "Esqueci minha senha" não mudam. Só o reenvio exige prova: sem ela, **nada é enviado** e a tela orienta tentar de novo ou usar senha provisória. Limites e tabela inalterados.
 - **Evidência:** leitura do controle falhando, gravação da tentativa falhando, retomada após a recuperação (envia), e limite excedido no novo caminho ("Aguarde 15 minutos"), todos com contagem de e-mails. Antes: comportamento derivado da leitura do código, **não executado**.
-- **Dependências que ficam fora:** o reenvio divide a cota do "Esqueci minha senha" (2 por e-mail e 10 por IP a cada 15 min), porque `xml_tentativas.tipo` só aceita `login` e `senha`; balde próprio exigiria migração (pergunta 3). Não há prova de qualidade do contador por IP atrás do proxy da Vercel; isso é escopo da segurança geral (SEC-FIND-014 e pendências Q02–Q08).
+- **Dependências que ficam fora:** o reenvio divide a cota do "Esqueci minha senha" (2 por e-mail e 10 por IP a cada 15 min). Mudar só o número é alteração de código (`REGRAS` em `lib/freio.ts`), sem SQL. Uma cota própria do reenvio também dispensa SQL se usar outra chave dentro do tipo `senha`; um tipo novo exigiria alterar o `check` de `xml_tentativas.tipo`. Não há prova de qualidade do contador por IP atrás do proxy da Vercel; isso é escopo da segurança geral (SEC-FIND-014 e Q02–Q08).
 
 ## RV5-05 — reprodutibilidade do laboratório
 
@@ -164,7 +173,7 @@ Ao final: organizações, usuários e perfis idênticos ao início e **nenhuma s
 - **Observado depois:** `next-encerra` → código 1 com motivo e log; `next-mudo` (ignora `SIGTERM`) → código 1 após forçar o encerramento; prazo total de 9 s → código 1 com diagnóstico; execução normal → código 0, 15 jornadas. Sem processos do teste remanescentes; `node_modules` do repositório intacto.
 - **Ambiente suportado:** Linux, Node 22.23.5, Chromium e OpenSSL (executado). macOS esperado e não testado; Windows não suportado. Artefatos em `/tmp/xml-acesso-*`: `resultado.json`, logs do Next e capturas, só com dados fictícios.
 
-## Validação do candidato funcional `9acb2c1`
+## Validação do candidato funcional `23d77eb`
 
 Ambiente: Linux, Node 22.23.5, Next 15.5.28, Chromium do sistema; Auth, PostgREST e Brevo **simulados** por HTTP; persistência PGlite com o DDL original de organizações e perfis. Nenhuma conta, credencial ou serviço real.
 
@@ -176,19 +185,18 @@ Ambiente: Linux, Node 22.23.5, Next 15.5.28, Chromium do sistema; Auth, PostgRES
 | `npm run test:acesso` | PASS, 15 jornadas (eram 12) |
 | `npm run test:interface` | PASS, 26 verificações |
 | `git diff --check` | PASS |
-| Contraprovas | `ACESSO_REF=93314c3` falha no cenário de chave vazia; código de `1182b45` falha na matriz (administrador → administrador); laboratório antigo trava (código 124) |
+| Contraprovas | `ACESSO_REF=93314c3` falha no cenário de chave vazia; `ACESSO_REF=4d4035e` falha no cenário "quem já entrou não recebe novo convite"; laboratório antigo trava (código 124) |
 
-Não executado: PostgreSQL, PostgREST ou GoTrue nativos, RLS implantada, SMTP e entrega real, configuração de origem e Redirect URLs por ambiente (gate EXT).
+Não executado: PostgreSQL, PostgREST ou GoTrue nativos, RLS implantada, SMTP e entrega real, **valor real de `last_sign_in_at` no GoTrue** (o simulador o imita), configuração de origem e Redirect URLs por ambiente (gate EXT).
 
 ## Equivalência e escopo
 
-Depois de `9acb2c1` só mudam arquivos `.md` (este relatório e `web/tests/INTERFACE.md`); `git diff --stat 9acb2c1..HEAD` deve listar apenas eles. Sem merge, sem implantação, sem alterar B01/STATE nem outros PRs. Q02–Q08, política de sessão e RLS seguem com aceite próprio. O estado de nenhum achado foi alterado por este registro.
+Depois de `23d77eb` só mudam arquivos `.md` (este relatório, `web/IMPLANTACAO.md` e `web/tests/INTERFACE.md`); `git diff --stat 23d77eb..HEAD` deve listar apenas eles. Sem merge, sem implantação, sem alterar B01/STATE nem outros PRs. Q02–Q08, política de sessão e RLS seguem com aceite próprio. O estado de nenhum achado foi alterado por este registro.
 
 ## Riscos residuais e perguntas ao PO
 
-1. **Contrato do reenvio** (matriz acima, herdada do código): admin em qualquer pessoa, inclusive outro admin; gestor só em colaboradores do próprio escritório; colaborador em ninguém. Confirmar.
-2. **Controle de limite fora do ar:** o reenvio bloqueia, enquanto login e "Esqueci minha senha" seguem liberados. Confirmar a diferença.
-3. **Cota compartilhada:** um reenvio consome um dos 2 pedidos da pessoa, e ela pode ficar sem poder pedir a própria recuperação por 15 min. Aceitar, ou autorizar migração do `check` de `xml_tentativas.tipo` para balde próprio?
-4. **Reenvio a quem já criou senha:** hoje permitido (gera link de recuperação, não altera a senha). Manter?
-5. **Fontes ausentes** (CTX): enviar as versões sanitizadas de F00, MASTER-SPEC, STATE e B04-security. Dono: PO e João.
-6. Falha da compensação de cadastro (usuário ou escritório órfão se o desfazer também falhar) segue **não tratada**, como pré-existente.
+1. **Controle de limite fora do ar:** o reenvio bloqueia, enquanto login e "Esqueci minha senha" seguem liberados. Confirmar a diferença.
+2. **Cota do reenvio:** hoje compartilhada com "Esqueci minha senha" (2 por e-mail a cada 15 min). Manter, subir o número ou criar cota própria (sem alterar o banco)?
+3. **Fontes ausentes** (CTX): enviar as versões sanitizadas de F00, MASTER-SPEC, STATE e B04-security. Dono: PO e João.
+4. Falha da compensação de cadastro (usuário ou escritório órfão se o desfazer também falhar) segue **não tratada**, como pré-existente.
+5. `contexto()` (sessão, compartilhado por todo o painel) trata falha de leitura do escritório como escritório suspenso e encerra a sessão. É pré-existente, fora do recorte, e não foi alterado.
