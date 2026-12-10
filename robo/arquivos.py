@@ -17,7 +17,7 @@ import re
 import unicodedata
 import zipfile
 import zlib
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
 from armazenamento import (arquivo_validado, criar_subpasta_validada, pasta_da_competencia,
@@ -60,6 +60,7 @@ FORMATO_COMPETENCIA = "MMAAAA"
 GERAR_PDF = True
 PASTA_PDF = "PDF"
 NOTAS_POR_PDF = 50
+_FUSO = timezone(timedelta(hours=-3))  # Brasília
 AVISO_DO_SISTEMA = "aviso do sistema.txt"
 CONJUNTO_PDF = "conjunto.json"  # a lista de notas do último conjunto de PDFs: é ela que diz o que chegou depois
 
@@ -513,20 +514,56 @@ def gerar_pdfs(xmls: list[tuple[str, bytes]], pasta: Path, nome_tipo: str) -> in
     return novos + _conjunto_de_nfe(nfes, pasta, nome_tipo)
 
 
+def _ler_conjunto(caminho: Path) -> dict | None:
+    """O registro do último conjunto de PDFs, ou None se faltar ou não for confiável (formato inesperado)."""
+    try:
+        m = json.loads(caminho.read_text(encoding="utf-8"))
+        ok = (isinstance(m, dict) and all(isinstance(m.get(k), list) for k in ("chaves", "sem_pdf", "depois"))
+              and all(isinstance(c, str) for c in m["chaves"] + m["sem_pdf"])
+              and all(isinstance(d, dict) and isinstance(d.get("chave"), str) and isinstance(d.get("em"), str)
+                      for d in m["depois"]))
+    except (OSError, ValueError):
+        return None
+    return m if ok else None
+
+
+def _nomes_das_partes(nome_tipo: str, pdfs: int) -> list[str]:
+    total = -(-pdfs // NOTAS_POR_PDF)
+    return [f"{nome_tipo} - parte {n} de {total}.pdf" for n in range(1, total + 1)]
+
+
+def _apagar_do_conjunto(pasta: Path, nome_tipo: str, manter: list[str], chaves: set[str]):
+    """Apaga o que sobrou de outro conjunto (partes com outro "de N") e os PDFs soltos antigos destas notas."""
+    if not pasta.is_dir():
+        return
+    padrao = re.compile(rf"{re.escape(nome_tipo)} - parte \d+ de \d+\.pdf|(\d{{44}})\.pdf")
+    for velho in sorted(pasta.iterdir()):
+        achou = padrao.fullmatch(velho.name)
+        if achou and velho.name not in manter and (not achou.group(1) or achou.group(1) in chaves):
+            arquivo_validado(pasta, velho.name).unlink()
+
+
 def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: str) -> int:
     import pdf_fiscal
     from pypdf import PdfReader, PdfWriter
 
     chaves = [i.chave for i, _ in nfes]
-    manifesto = arquivo_validado(pasta, CONJUNTO_PDF)
-    anterior: dict = {}
-    if manifesto.is_file():
-        try:
-            anterior = json.loads(manifesto.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            anterior = {}
-    if not chaves or (anterior.get("chaves") == chaves and not anterior.get("sem_pdf")):
-        return 0  # nada novo (ou nada a gerar): o conjunto que está na pasta continua valendo
+    registro = arquivo_validado(pasta, CONJUNTO_PDF)
+    aviso = arquivo_validado(pasta.parent, AVISO_DO_SISTEMA)
+    anterior = _ler_conjunto(registro)  # None: sem histórico confiável (não se apaga o aviso que existir)
+
+    def completo(geradas: int) -> bool:
+        return all((pasta / n).is_file() for n in _nomes_das_partes(nome_tipo, geradas))
+
+    if not chaves:  # todas as notas do conjunto foram canceladas: o PDF reunido não vale mais
+        if anterior and anterior["chaves"]:
+            _apagar_do_conjunto(pasta, nome_tipo, [], set(anterior["chaves"]))
+            registro.unlink(missing_ok=True)
+            aviso.unlink(missing_ok=True)
+        return 0
+    if (anterior and anterior["chaves"] == chaves and not anterior["sem_pdf"] and completo(len(chaves))
+            and (aviso.is_file() or not anterior["depois"])):
+        return 0  # nada novo: o conjunto que está na pasta continua valendo
     pdfs, sem_pdf = [], []
     for info, dados in nfes:
         pdf = pdf_fiscal.gerar(dados, "55")
@@ -539,10 +576,13 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
         (pdfs if leitor is not None else sem_pdf).append((info.chave, leitor))
     if not pdfs:  # biblioteca ausente ou nenhum XML desenhável: não mexe no que já existe
         return 0
-    partes = [pdfs[i:i + NOTAS_POR_PDF] for i in range(0, len(pdfs), NOTAS_POR_PDF)]
-    nomes = [f"{nome_tipo} - parte {n} de {len(partes)}.pdf" for n in range(1, len(partes) + 1)]
+    falhas = [c for c, _ in sem_pdf]
+    if anterior and anterior["chaves"] == chaves and sorted(anterior["sem_pdf"]) == sorted(falhas) \
+            and completo(len(pdfs)) and (aviso.is_file() or not anterior["depois"]):
+        return 0  # a nova tentativa deu o mesmo resultado
+    nomes = _nomes_das_partes(nome_tipo, len(pdfs))
     pasta = criar_subpasta_validada(pasta.parent, pasta.name)
-    for nome, parte in zip(nomes, partes):
+    for nome, parte in zip(nomes, [pdfs[i:i + NOTAS_POR_PDF] for i in range(0, len(pdfs), NOTAS_POR_PDF)]):
         def escrever(temporario, parte=parte):
             junto = PdfWriter()
             for _, leitor in parte:
@@ -550,33 +590,30 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
             with open(temporario, "wb") as f:
                 junto.write(f)
         publicar_arquivo(arquivo_validado(pasta, nome), escrever)
-    # o que sobrou do conjunto anterior (outro número de partes) e os PDFs soltos antigos dessas mesmas notas
-    padrao = re.compile(rf"{re.escape(nome_tipo)} - parte \d+ de \d+\.pdf|(\d{{44}})\.pdf")
-    for velho in sorted(pasta.iterdir()):
-        achou = padrao.fullmatch(velho.name)
-        if achou and velho.name not in nomes and (not achou.group(1) or achou.group(1) in chaves):
-            arquivo_validado(pasta, velho.name).unlink()
-    agora = datetime.now().strftime("%d/%m/%Y %H:%M")
-    conhecidas = set(anterior.get("chaves", []))
-    depois = list(anterior.get("depois", []))
-    if conhecidas:  # já havia um conjunto: o que não estava nele chegou depois
+    _apagar_do_conjunto(pasta, nome_tipo, nomes, {c for c, _ in pdfs})
+    agora = datetime.now(_FUSO).strftime("%d/%m/%Y %H:%M")
+    existentes = set(chaves)
+    depois = [d for d in (anterior["depois"] if anterior else []) if d["chave"] in existentes]  # cancelada sai
+    if anterior and anterior["chaves"]:  # já havia um conjunto: o que não estava nele chegou depois
+        conhecidas = set(anterior["chaves"])
         depois += [{"chave": c, "em": agora} for c in chaves if c not in conhecidas]
-    publicar_arquivo(manifesto, lambda t: t.write_text(
-        json.dumps({"chaves": chaves, "sem_pdf": [c for c, _ in sem_pdf], "depois": depois}, ensure_ascii=False), encoding="utf-8"))
-    aviso = arquivo_validado(pasta.parent, AVISO_DO_SISTEMA)
-    if depois or sem_pdf:
+    # o aviso é gravado antes do registro: se a execução cair entre os dois, a próxima refaz o aviso
+    incluidas = [d for d in depois if d["chave"] not in falhas]
+    if incluidas or falhas:
         linhas = ["AVISO DO SISTEMA", ""]
-        if depois:
+        if incluidas:
             linhas += ["Estas notas chegaram depois do primeiro conjunto de PDFs desta pasta. Os PDFs foram refeitos e já as incluem.", ""]
-            linhas += [f"Chegou em {d['em']} - NF-e {_numero(d['chave'])} - chave {d['chave']}" for d in depois]
+            linhas += [f"Chegou em {d['em']} - NF-e {_numero(d['chave'])} - chave {d['chave']}" for d in incluidas]
             linhas.append("")
-        if sem_pdf:
+        if falhas:
             linhas += ["Não foi possível gerar o PDF destas notas; o XML original está no arquivo ZIP desta competência.", ""]
-            linhas += [f"NF-e {_numero(c)} - chave {c}" for c, _ in sem_pdf]
+            linhas += [f"NF-e {_numero(c)} - chave {c}" for c in falhas]
         publicar_arquivo(aviso, lambda t: t.write_text("\n".join(linhas) + "\n", encoding="utf-8-sig"))
-    else:
+    elif anterior is not None:
         aviso.unlink(missing_ok=True)
-    return len(partes)
+    publicar_arquivo(registro, lambda t: t.write_text(
+        json.dumps({"chaves": chaves, "sem_pdf": falhas, "depois": depois}, ensure_ascii=False), encoding="utf-8"))
+    return len(nomes)
 
 
 def extensao(dados: bytes) -> str:
