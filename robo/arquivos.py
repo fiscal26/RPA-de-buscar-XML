@@ -369,9 +369,11 @@ def _conteudo_fiscal(dados: bytes) -> str:
     return ET.canonicalize(ET.tostring(corpo, encoding="unicode"), strip_text=True, rewrite_prefixes=True)
 
 
-def _apurar_notas(xmls: list[tuple[str, bytes]], legado: Iterable[tuple[InfoXml, bytes]] = ()):
+def _apurar_notas(xmls: list[tuple[str, bytes]], legado: Iterable[tuple[InfoXml, bytes]] = (),
+                  canceladas: set[str] | None = None):
+    """`canceladas`, se dado, recebe as chaves com evento de cancelamento (a nota cancelada não entra em `notas`)."""
     por_chave: dict[str, dict[bytes, InfoXml]] = {}
-    canceladas: set[str] = set()
+    canceladas = canceladas if canceladas is not None else set()
     for _, dados in xmls:
         info = ler_xml(dados)
         if not info:
@@ -648,7 +650,8 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
             continue
         todos.extend(lidos)
     todos = distribuir(todos, [alvo])[0].get((alvo.ie, tipo), [])
-    conciliadas, divergencias = _apurar_notas(todos, _versoes_legadas(pasta_mes, nome_tipo, alvo, tipo))
+    canceladas: set[str] = set()
+    conciliadas, divergencias = _apurar_notas(todos, _versoes_legadas(pasta_mes, nome_tipo, alvo, tipo), canceladas)
     notas, valor = _total_conciliado(conciliadas)
     pasta_atual = _pasta_do_tipo(pasta_mes, nome_tipo)
     conferencia = (_registrar_divergencias(pasta_validada, pasta_mes, nome_tipo, competencia, divergencias)
@@ -661,7 +664,8 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         if pasta.name != novo_nome:
             pasta = renomear_subpasta_validada(pasta, novo_nome)
         if GERAR_PDF and (conferencia is None or conferencia["copias_destacadas"]):
-            pdfs = gerar_pdfs(conciliadas, pasta / PASTA_PDF, nome_tipo, conflito=bool(divergencias), relatorio=relatorio)
+            pdfs = gerar_pdfs(conciliadas, pasta / PASTA_PDF, nome_tipo, conflito=bool(divergencias), relatorio=relatorio,
+                              canceladas=canceladas)
             if conferencia:
                 chaves_pdf = {i.chave for i, _ in conciliadas if i.modelo == "55" and i.situacao in ("100", "150")}
                 if chaves_pdf:
@@ -693,7 +697,7 @@ def _numero(chave: str) -> str:
 
 
 def gerar_pdfs(notas: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: str, *, conflito: bool = False,
-               relatorio: dict | None = None) -> int:
+               relatorio: dict | None = None, canceladas: set[str] = frozenset()) -> int:
     """PDFs das notas do ATF. NF-e: DANFEs reunidos em partes de até 50 notas. CT-e: um DACTE por nota. NFC-e: sem PDF.
     `relatorio` recebe "sem_pdf" (chaves que o escritório não encontra em PDF) e "refeitos" (arquivos danificados refeitos)."""
     relatorio = relatorio if relatorio is not None else {}
@@ -706,7 +710,8 @@ def gerar_pdfs(notas: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: str, 
     if nome_tipo in (TIPOS["nfe_saida"], TIPOS["nfe_entrada"]):
         nfes = sorted(((i, d) for i, d in autorizadas if i.modelo == "55"),
                       key=lambda x: (x[0].emissao, x[0].chave[22:34], x[0].chave))
-        novos += _conjunto_de_nfe(nfes, pasta, nome_tipo, conflito=conflito, relatorio=relatorio)
+        novos += _conjunto_de_nfe(nfes, pasta, nome_tipo, conflito=conflito, relatorio=relatorio,
+                                  outras_chaves={i.chave for i, _ in notas if i.modelo == "55"} | set(canceladas))
     return novos
 
 
@@ -805,6 +810,33 @@ def _ler_registro(pasta_pdf: Path, nome: str = CONJUNTO_PDF) -> dict | None:
         if caminho is not None and (lido := _ler_conjunto(caminho)) is not None:
             return lido
     return None
+
+
+def _resolver_proximo(pasta: Path) -> None:
+    """Fecha o que uma queda deixou entre a troca da pasta e o registro: se a pasta já é a do conjunto novo, o registro
+    proposto passa a valer; senão (a troca não aconteceu) ele é descartado."""
+    estado = _estado(pasta.parent)
+    if estado is None:
+        return
+    arquivo = arquivo_validado(estado, PROXIMO_PDF)
+    if not arquivo.exists():
+        return
+    proximo = _ler_conjunto(arquivo)
+    if proximo is not None and _proximo_vigente(pasta, proximo):
+        _gravar_registro(pasta.parent, CONJUNTO_PDF, proximo)
+    arquivo.unlink(missing_ok=True)
+
+
+def _aviso_confere(aviso: Path, registro: dict) -> bool:
+    """O aviso do sistema da pasta diz o que o registro diz (notas tardias, PDFs refeitos, notas sem PDF)."""
+    sem_pdf = registro["sem_pdf"]
+    incluidas = [d for d in registro["depois"] if d["chave"] not in sem_pdf]
+    if not (incluidas or registro["refeitos"] or sem_pdf):
+        return True  # nada a dizer; um aviso que sobrou não impede o atalho
+    try:
+        return aviso.read_text(encoding="utf-8-sig") == _texto_do_aviso(incluidas, registro["refeitos"], sem_pdf)
+    except (OSError, UnicodeError):
+        return False
 
 
 def _migrar_registro(pasta: Path, nome_tipo: str, registro: dict) -> dict:
@@ -914,9 +946,9 @@ def _trocar_pasta(pasta: Path, rascunho: Path, nome_tipo: str, conhecidas: set[s
         for entrada in sorted(pasta.iterdir()):
             nome = entrada.name
             achou = _PDF_AVULSO.fullmatch(nome)
-            if (_padrao_parte(nome_tipo).fullmatch(nome) or nome.startswith(".v2-") or nome == CONJUNTO_PDF
+            if (_padrao_parte(nome_tipo).fullmatch(nome) or nome.startswith(".v2-")
                     or (achou and achou.group(1) in conhecidas and achou.group(1) not in manter_avulsos)):
-                continue  # do robô e substituído por este conjunto (o registro de versões anteriores vai para _diagnostico)
+                continue  # do robô e substituído por este conjunto
             if entrada.is_dir():  # o que não é do robô passa para a pasta nova
                 shutil.copytree(subpasta_existente_validada(pasta.parent, pasta.name, nome), rascunho / nome)
             else:
@@ -987,7 +1019,7 @@ def _retirar_conjunto(pasta: Path, nome_tipo: str, aviso: Path, conhecidas: set[
 
 
 def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: str, *, conflito: bool = False,
-                     relatorio: dict | None = None) -> int:
+                     relatorio: dict | None = None, outras_chaves: set[str] = frozenset()) -> int:
     import pdf_fiscal
     from pypdf import PdfReader, PdfWriter
 
@@ -997,11 +1029,13 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
     aviso = arquivo_validado(tipo, AVISO_DO_SISTEMA)
     agora = datetime.now(_FUSO).strftime("%d/%m/%Y %H:%M")
     _recuperar_troca(pasta)
+    _resolver_proximo(pasta)
     anterior = _ler_registro(pasta)  # None: sem histórico confiável (não se apaga o aviso que existir)
     if anterior:
         anterior = _migrar_registro(pasta, nome_tipo, anterior)
     antes = _conferir_conjunto(pasta, nome_tipo, anterior) if anterior else None
-    conhecidas = set(chaves) | set(anterior["chaves"] if anterior else ())  # notas cujo PDF avulso antigo é do robô
+    # notas cujo PDF avulso antigo é do robô (as do conjunto, as do registro e as do lote que saíram, como as canceladas)
+    conhecidas = set(chaves) | set(anterior["chaves"] if anterior else ()) | set(outras_chaves)
     desatualizado = bool(antes is not None and antes.cobertas - set(chaves))  # a cópia anterior traz nota que saiu
 
     if not chaves:  # todas as notas do conjunto foram canceladas: o PDF reunido não vale mais
@@ -1018,7 +1052,7 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
                 sem_registro_ilegiveis.append(parte.name)
                 novos_refeitos.append(_refeito(parte.name, "o arquivo não abre", agora))
     if (anterior and antes.integro and anterior["chaves"] == chaves and not anterior["sem_pdf"]
-            and (aviso.is_file() or not (anterior["depois"] or anterior["refeitos"]))):
+            and _aviso_confere(aviso, anterior)):
         _apagar_avulsos(pasta, conhecidas, set())
         relatorio["sem_pdf"] = []
         return 0  # nada novo: o conjunto que está na pasta continua valendo
@@ -1064,7 +1098,7 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
         relatorio["sem_pdf"] = falhas
         return 0  # não substituir o conjunto por outro incompleto durante a conferência de XML
     if (anterior and antes.integro and anterior["chaves"] == chaves and sorted(anterior["sem_pdf"]) == sorted(falhas)
-            and (aviso.is_file() or not (anterior["depois"] or falhas or anterior["refeitos"]))):
+            and _aviso_confere(aviso, anterior)):
         relatorio["sem_pdf"] = falhas
         return 0  # a nova tentativa deu o mesmo resultado
 
