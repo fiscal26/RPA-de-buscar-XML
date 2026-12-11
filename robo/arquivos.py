@@ -99,6 +99,7 @@ class InfoXml:
     emissao: str = ""          # aaaa-mm-dd
     evento: bool = False       # cancelamento, carta de correção etc.
     tipo_evento: str = ""      # 110111 = cancelamento
+    retorno_evento: str | None = None  # cStat da resposta fiscal, quando incluída
     valor: float = 0.0         # vNF (valor total da nota)
     situacao: str = ""         # cStat da autorização (100 = autorizada)
     partes: list = field(default_factory=list)  # CT-e: (CNPJ, IE) de remetente, destinatário, tomador...
@@ -205,10 +206,16 @@ def ler_xml(dados: bytes) -> InfoXml | None:
         prot = nomes.get("infProt")
         info.situacao = _texto(prot, "cStat") if prot is not None else ""
     elif "infEvento" in nomes or raiz_nome in ("procEventoNFe", "procEventoCTe", "evento", "eventoCTe"):
-        inf = nomes.get("infEvento")
+        inf = _filho(nomes.get("evento"), "infEvento") if raiz_nome == "procEventoNFe" else nomes.get("infEvento")
         info.evento = True
         info.chave = _texto(inf, "chNFe") or _texto(inf, "chCTe")
         info.tipo_evento = _texto(inf, "tpEvento")
+        if raiz_nome == "procEventoNFe" and "retEvento" in nomes:
+            retorno = _filho(nomes["retEvento"], "infEvento")
+            if _texto(retorno, "chNFe") == info.chave and _texto(retorno, "tpEvento") == info.tipo_evento:
+                info.retorno_evento = _texto(retorno, "cStat")
+            else:
+                info.retorno_evento = ""
         info.cnpj_emit = _texto(inf, "CNPJ") or _texto(inf, "CPF")
         info.emissao = _texto(inf, "dhEvento")[:10]
         info.modelo = info.chave[20:22] if len(info.chave) == 44 else ""
@@ -371,6 +378,10 @@ def _conteudo_fiscal(dados: bytes) -> str:
     return ET.canonicalize(ET.tostring(corpo, encoding="unicode"), strip_text=True, rewrite_prefixes=True)
 
 
+_EVENTOS_CANCELAMENTO = ("110111", "110112")
+_RETORNOS_CANCELAMENTO = ("135", "155")
+
+
 def _apurar_notas(xmls: list[tuple[str, bytes]], legado: Iterable[tuple[InfoXml, bytes]] = (),
                   canceladas: set[str] | None = None):
     """`canceladas`, se dado, recebe as chaves com evento de cancelamento (a nota cancelada não entra em `notas`)."""
@@ -381,7 +392,8 @@ def _apurar_notas(xmls: list[tuple[str, bytes]], legado: Iterable[tuple[InfoXml,
         if not info:
             continue
         if info.evento:
-            if info.tipo_evento in ("110111", "110112"):  # cancelamento (e por substituição)
+            if (info.tipo_evento in _EVENTOS_CANCELAMENTO
+                    and (info.retorno_evento is None or info.retorno_evento in _RETORNOS_CANCELAMENTO)):
                 canceladas.add(info.chave)
         else:
             por_chave.setdefault(info.chave, {})[dados] = info
@@ -535,7 +547,7 @@ def _legado_atribuido(anexo: Path, alvo: Alvo, tipo: str, competencia: str) -> b
     )
 
 
-def _destacar_versao(pasta: Path, rotulo: str, extensao: str, dados: bytes) -> None:
+def _destacar_versao(pasta: Path, rotulo: str, extensao: str, dados: bytes) -> Path:
     numero = 1
     while True:
         arquivo = arquivo_validado(pasta, f"{rotulo} {numero}{extensao}")
@@ -543,9 +555,9 @@ def _destacar_versao(pasta: Path, rotulo: str, extensao: str, dados: bytes) -> N
             publicar_arquivo(arquivo, lambda temporario: temporario.write_bytes(dados))
             if arquivo.read_bytes() != dados:
                 raise OSError("A cópia para conferência não pôde ser confirmada.")
-            return
+            return arquivo
         if arquivo.read_bytes() == dados:
-            return
+            return arquivo
         numero += 1
 
 
@@ -584,10 +596,13 @@ def _isolar_partes_de_nfe(pasta_pdf: Path, nome_tipo: str, chaves: set[str], con
     return [parte for parte in partes if parte not in levar]
 
 
-def _registrar_divergencias(empresa: Path, pasta_mes: Path, nome_tipo: str,
-                           competencia: str, divergencias: dict[str, dict[bytes, InfoXml]]) -> dict:
+def _registrar_divergencias(
+    empresa: Path, pasta_mes: Path, nome_tipo: str, competencia: str,
+    divergencias: dict[str, dict[bytes, InfoXml]],
+) -> tuple[dict, dict[str, dict[str, str]]]:
     blocos = []
     assinaturas = hashlib.sha256()
+    provas = {}
     copias_destacadas = True
     pdfs_retirados = []
     chaves = set(divergencias)
@@ -614,10 +629,14 @@ def _registrar_divergencias(empresa: Path, pasta_mes: Path, nome_tipo: str,
             assinaturas.update(resumo)
         try:
             pasta = criar_subpasta_validada(empresa, *pastas)
+            copias = {}
             for xml in versoes:
-                _destacar_versao(pasta, "Versão", ".xml", xml)
+                copia = _destacar_versao(pasta, "Versão", ".xml", xml)
+                copias[copia.relative_to(empresa).as_posix()] = hashlib.md5(xml, usedforsecurity=False).hexdigest()
             if len({_conteudo_fiscal(dados) for dados in versoes}) < 2:
                 copias_destacadas = False
+            else:
+                provas[chave] = copias
         except (IdentidadeArmazenamentoInvalida, OSError):
             copias_destacadas = False
         try:
@@ -681,9 +700,9 @@ def _registrar_divergencias(empresa: Path, pasta_mes: Path, nome_tipo: str,
     except (IdentidadeArmazenamentoInvalida, OSError, UnicodeError):
         aviso_gravado = False
 
-    return {"quantidade": len(divergencias), "assinatura": assinaturas.hexdigest(),
-            "aviso_gravado": aviso_gravado, "copias_destacadas": copias_destacadas,
-            "pdfs_danificados_retirados": total_retirados}
+    return ({"quantidade": len(divergencias), "assinatura": assinaturas.hexdigest(),
+             "aviso_gravado": aviso_gravado, "copias_destacadas": copias_destacadas,
+             "pdfs_danificados_retirados": total_retirados}, provas)
 
 
 def _chaves_em_conferencia(pasta_mes: Path, nome_tipo: str) -> set[str]:
@@ -707,7 +726,8 @@ def _provas_cancelamento(pasta_mes: Path, nome_tipo: str, competencia: str,
             continue
         for _, xml in xmls:
             info = ler_xml(xml)
-            if (info and info.evento and info.modelo == "55" and info.tipo_evento in ("110111", "110112")
+            if (info and info.evento and info.modelo == "55" and info.tipo_evento in _EVENTOS_CANCELAMENTO
+                    and info.retorno_evento in _RETORNOS_CANCELAMENTO
                     and info.chave in canceladas and info.chave not in eventos):
                 eventos[info.chave] = (anexo.name, hashlib.md5(dados, usedforsecurity=False).hexdigest())
     return eventos
@@ -821,8 +841,10 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
             plano = drive_pdfs.preparar(pasta_pdf, nome_tipo, (registro or {}).get("partes_sha256", {}),
                                         (registro or {}).get("chaves", []))
             plano_drive = plano or plano_drive
-    conferencia = (_registrar_divergencias(pasta_validada, pasta_mes, nome_tipo, competencia, divergencias)
-                   if divergencias else None)
+    conferencia, provas_divergencia = (
+        _registrar_divergencias(pasta_validada, pasta_mes, nome_tipo, competencia, divergencias)
+        if divergencias else (None, {})
+    )
     if conferencia:
         conferencia["a_conferir"] = sorted(divergencias)
         conferencia["importaveis"] = {
@@ -852,10 +874,14 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
                         conferencia["pdf_incompleto"] = incompleto
                     if plano_drive and not incompleto:
                         if registro.get("xml_sha256") == _assinaturas_xml_nfe(conciliadas):
-                            drive_pdfs.confirmar(plano_drive, pasta_pdf, nome_tipo, registro["partes_sha256"])
+                            origens = _provas_cancelamento(pasta_mes, nome_tipo, competencia, canceladas) if canceladas else {}
+                            drive_pdfs.confirmar(plano_drive, pasta_pdf, nome_tipo, registro["partes_sha256"],
+                                                 chaves_canceladas=canceladas, provas_cancelamento=origens)
                 elif plano_drive and canceladas and not divergencias and not ilegiveis:
                     provas = _provas_cancelamento(pasta_mes, nome_tipo, competencia, canceladas)
                     drive_pdfs.confirmar_cancelamento(plano_drive, nome_tipo, provas)
+                elif plano_drive and conferencia and conferencia["aviso_gravado"] and not conciliadas and not ilegiveis:
+                    drive_pdfs.confirmar_divergencia(plano_drive, nome_tipo, provas_divergencia)
     except (IdentidadeArmazenamentoInvalida, OSError):
         if not conferencia:
             raise

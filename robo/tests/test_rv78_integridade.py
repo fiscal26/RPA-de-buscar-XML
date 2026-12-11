@@ -116,10 +116,17 @@ def nfe_xml(n: int, valor: float = 10.0) -> bytes:
     return nfe(EMPRESA, OUTRA, n, data=_data(n), ie_emit=IE_EMPRESA, valor=valor)
 
 
-def _rodar(pasta, numeros, cancelar=(), valores=None, tipo="nfe_saida"):
+def _rodar(pasta, numeros, cancelar=(), valores=None, tipo="nfe_saida", cstat_cancelamento=None):
     alvo = arquivos.Alvo(IE_EMPRESA, EMPRESA, [tipo])
     brutos = [(f"{n}.xml", nfe_xml(n, (valores or {}).get(n, 10.0))) for n in numeros]
-    brutos += [(f"c{n}.xml", evento(EMPRESA, _chave(n))) for n in cancelar]
+    for n in cancelar:
+        chave_nota = _chave(n)
+        dados = evento(EMPRESA, chave_nota)
+        if cstat_cancelamento:
+            retorno = (f"<retEvento><infEvento><cStat>{cstat_cancelamento}</cStat><chNFe>{chave_nota}</chNFe>"
+                       "<tpEvento>110111</tpEvento></infEvento></retEvento></procEventoNFe>")
+            dados = dados.replace(b"</procEventoNFe>", retorno.encode())
+        brutos.append((f"c{n}.xml", dados))
     return arquivos.salvar_originais(brutos, pasta, alvo, tipo, COMP)
 
 
@@ -830,7 +837,7 @@ def test_rv78_07_reconciliacao_retira_apenas_o_danfe_superado(raiz, render, tmp_
     canceladas = [51] if numeracao else [3] if mudanca == "cancelamento" else []
     depois = numeros if canceladas else [1, 2, 3, 4]
     with abrir_empresa(raiz, CTX) as pasta:
-        _rodar(pasta, depois, cancelar=canceladas, valores=valores)
+        _rodar(pasta, depois, cancelar=canceladas, valores=valores, cstat_cancelamento="135")
         nome_depois = _pasta_tipo(pasta).name
         substituto = next(_pdfs(pasta).glob("*.pdf")).relative_to(raiz)
     assert (nome_depois == nome_antes) == numeracao
@@ -884,7 +891,7 @@ def test_reconciliacao_danfe_do_atf(raiz, render, tmp_path, monkeypatch, mudanca
     for _ in range(2):
         with abrir_empresa(raiz, CTX) as empresa:
             novos = anteriores if mudanca == "todos cancelados" else anteriores + [anteriores[-1] + 1]
-            _rodar(empresa, novos, cancelar=[_ordem(anteriores)[-1]])
+            _rodar(empresa, novos, cancelar=[_ordem(anteriores)[-1]], cstat_cancelamento="135")
 
     exclusoes = tmp_path / "exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
@@ -933,6 +940,10 @@ def test_reconciliacao_danfe_do_atf(raiz, render, tmp_path, monkeypatch, mudanca
         publicador.processar(atualizar)
         assert mensagens[-1]["mensagem"] == entrega_drive.AGUARDANDO_DANFE
         assert "status" not in mensagens[-1] and antigo.exists()
+    else:
+        pasta_remota = destino / mes.relative_to(raiz)
+        for anexo in mes.glob("*.xml"):
+            shutil.copyfile(anexo, pasta_remota / anexo.name)
     if falhar:
         assert drive_pdfs.reconciliar(raiz, str(destino)) == 1
         if mudanca == "falha antes de copiar":

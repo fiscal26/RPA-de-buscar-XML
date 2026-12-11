@@ -53,6 +53,12 @@ def _ler(plano: Path, tipo: str) -> dict:
             raise ValueError("Nome do anexo de cancelamento inválido.")
         if not re.fullmatch(r"[0-9a-f]{32}", assinatura):
             raise ValueError("Assinatura do anexo de cancelamento inválida.")
+    pasta_mes = re.escape(plano.parent.parent.name)
+    for caminho, assinatura in dados.setdefault("divergencias", {}).items():
+        if not re.fullmatch(rf"Conferir XML/{pasta_mes}/[0-9]{{44}}/Versão [1-9][0-9]*\.xml", caminho):
+            raise ValueError("Caminho da versão de XML em conferência inválido.")
+        if not re.fullmatch(r"[0-9a-f]{32}", assinatura):
+            raise ValueError("Assinatura da versão de XML em conferência inválida.")
     return dados
 
 
@@ -87,15 +93,20 @@ def preparar(pasta_pdf: Path, tipo: str, hashes: dict[str, str], chaves: list[st
     pendencia["ativos"] = {}
     pendencia["chaves_anteriores"] = sorted(set(pendencia["chaves_anteriores"]) | set(chaves))
     pendencia["cancelamentos"] = {}
+    pendencia["divergencias"] = {}
     gravar_json_atomico(caminho, pendencia)
     return caminho
 
 
-def confirmar(plano: Path, pasta_pdf: Path, tipo: str, hashes: dict[str, str]) -> None:
+def confirmar(plano: Path, pasta_pdf: Path, tipo: str, hashes: dict[str, str], *,
+              chaves_canceladas: set[str], provas_cancelamento: dict[str, tuple[str, str]]) -> None:
     """Autoriza a retirada somente após publicar o conjunto local completo."""
     dados = _ler(plano, tipo)
     ativos = _assinaturas(pasta_pdf, hashes)
     if not ativos or len(ativos) != len(hashes):
+        return
+    canceladas = set(dados["chaves_anteriores"]) & chaves_canceladas
+    if not canceladas <= provas_cancelamento.keys():
         return
     for caminho, assinatura in ativos.items():
         _caminho_pdf(caminho, tipo)
@@ -108,7 +119,8 @@ def confirmar(plano: Path, pasta_pdf: Path, tipo: str, hashes: dict[str, str]) -
             dados["antigos"].pop(caminho, None)
     if dados["antigos"]:
         dados["ativos"] = ativos
-        dados["chaves_anteriores"] = []
+        dados["chaves_anteriores"] = sorted(canceladas)
+        dados["cancelamentos"] = dict(provas_cancelamento[chave] for chave in sorted(canceladas))
         gravar_json_atomico(plano, dados)
     else:
         plano.unlink()
@@ -122,6 +134,15 @@ def confirmar_cancelamento(plano: Path, tipo: str, origens: dict[str, tuple[str,
         gravar_json_atomico(plano, dados)
 
 
+def confirmar_divergencia(plano: Path, tipo: str, versoes: dict[str, dict[str, str]]) -> None:
+    """Registra as versões em disputa quando todas as chaves do DANFE anterior estão bloqueadas."""
+    dados = _ler(plano, tipo)
+    chaves = set(dados["chaves_anteriores"])
+    if chaves and chaves <= versoes.keys():
+        dados["divergencias"] = {caminho: hash_ for chave in sorted(chaves) for caminho, hash_ in versoes[chave].items()}
+        gravar_json_atomico(plano, dados)
+
+
 def _plano_do_mes(pasta_mes: Path, tipo: str) -> dict | None:
     try:
         estado = subpasta_existente_validada(pasta_mes, PASTA_ESTADO)
@@ -131,9 +152,9 @@ def _plano_do_mes(pasta_mes: Path, tipo: str) -> dict | None:
     return _ler(plano, tipo)
 
 
-def cancelamento_pendente(pasta_mes: Path, tipo: str) -> bool:
+def reconciliacao_pendente(pasta_mes: Path, tipo: str) -> bool:
     dados = _plano_do_mes(pasta_mes, tipo)
-    return bool(dados and dados["cancelamentos"])
+    return bool(dados and dados["antigos"])
 
 
 def substituicao_pendente(pasta_mes: Path, tipo: str, relativo: str) -> bool:
@@ -143,7 +164,7 @@ def substituicao_pendente(pasta_mes: Path, tipo: str, relativo: str) -> bool:
 
 def _rclone(*args: str) -> str:
     return subprocess.run(["/usr/bin/rclone", *args], check=True, capture_output=True,
-                          text=True, timeout=30).stdout
+                          encoding="utf-8", timeout=30).stdout
 
 
 def _listar_pdfs(pasta: str) -> dict[str, list[str]]:
@@ -253,14 +274,29 @@ def _publicar_substituicoes(plano: Path, dados: dict, substituicoes: list,
     return True
 
 
+def _confirmados_no_drive(raiz: str, arquivos: dict[str, str]) -> bool:
+    listas = {}
+    for caminho, esperado in arquivos.items():
+        pasta, _, nome = caminho.rpartition("/")
+        if pasta not in listas:
+            listas[pasta] = _listar_pdfs(f"{raiz}/{pasta}" if pasta else raiz)
+        if listas[pasta].get(nome, []) != [esperado]:
+            return False
+    return True
+
+
 def _retirar(plano: Path, tipo: str, destino_mes: str, reserva: str) -> None:
     dados = _ler(plano, tipo)
-    if not dados["ativos"] and not dados["cancelamentos"]:
+    if not (dados["ativos"] or dados["cancelamentos"] or dados["divergencias"]):
         return
-    if dados["cancelamentos"]:
-        remotos = _listar_pdfs(destino_mes)
-        if any(remotos.get(nome, []) != [assinatura] for nome, assinatura in dados["cancelamentos"].items()):
-            return
+    destino_empresa = destino_mes.rsplit("/", 1)[0]
+
+    def provas_confirmadas() -> bool:
+        return (_confirmados_no_drive(destino_mes, dados["cancelamentos"])
+                and _confirmados_no_drive(destino_empresa, dados["divergencias"]))
+
+    if not provas_confirmadas():
+        return
     listas = {}
 
     def assinaturas(caminho: str) -> list[str]:
@@ -301,7 +337,8 @@ def _retirar(plano: Path, tipo: str, destino_mes: str, reserva: str) -> None:
             hashes = assinaturas(caminho)
             if hashes and (len(hashes) != 1 or hashes[0] not in conhecidos):
                 log.warning("PDF superado com identidade não confirmada: %s", origem)
-                if dados["cancelamentos"] and len(hashes) == 1:
+                if ((dados["cancelamentos"] or dados["divergencias"]) and len(hashes) == 1
+                        and re.fullmatch(r"[0-9a-f]{32}", hashes[0])):
                     del dados["antigos"][caminho]
                     if caminho in dados["em_reserva"]:
                         dados["em_reserva"].remove(caminho)
@@ -322,6 +359,10 @@ def _retirar(plano: Path, tipo: str, destino_mes: str, reserva: str) -> None:
                 _restaurar(origem, reservado, nome_reserva)
                 log.warning("Arquivo do escritório encontrado durante a retirada: %s", origem)
                 continue
+            if not (_confirmados_no_drive(destino_mes, dados["ativos"]) and provas_confirmadas()):
+                if caminho not in dados["ativos"]:
+                    _restaurar(origem, reservado, nome_reserva)
+                raise OSError("A confirmação no Drive mudou durante a retirada do DANFE. A pendência foi preservada.")
             _rclone("deletefile", "--drive-skip-shortcuts", "--drive-use-trash=true", reservado)
             log.info("DANFE superado retirado do destino: %s", origem)
         del dados["antigos"][caminho]

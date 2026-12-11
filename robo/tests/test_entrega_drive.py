@@ -108,6 +108,27 @@ def test_colisao_ou_nomes_duplicados_bloqueiam_a_publicacao(tmp_path, monkeypatc
     assert not list(entrega.fila.glob('*.json'))
 
 
+def test_envia_os_bytes_conferidos_mesmo_se_a_origem_mudar(tmp_path, monkeypatch):
+    entrega = entrega_drive.EntregaDrive(tmp_path, 'gdrive:teste')
+    lote = _lote(entrega)
+    relativo, esperado = next(iter(lote['nfe_entrada'].items()))
+    origem = entrega.raiz / relativo
+    conteudo_conferido = origem.read_bytes()
+    recebido = {}
+
+    def copiar(_, *args):
+        origem.write_bytes(b'nova geracao')
+        copia = Path(args[-2])
+        assert copia.read_bytes() == conteudo_conferido
+        recebido[origem.name] = [entrega_drive.assinatura(copia)]
+
+    monkeypatch.setattr(entrega_drive, 'listar_arquivos_remotos', lambda _: recebido)
+    monkeypatch.setattr(entrega_drive, 'rclone', copiar)
+    entrega._publicar(relativo, esperado, None)
+    assert recebido == {origem.name: [esperado]}
+    assert not list(entrega.diagnostico.glob('.v2-envio-*'))
+
+
 def test_coleta_atf_publica_originais_e_retomada_confirma_as_chaves(tmp_path_factory, monkeypatch):
     iniciar_executor = Executor.__init__
 

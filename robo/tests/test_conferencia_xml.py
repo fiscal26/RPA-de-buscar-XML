@@ -4,7 +4,7 @@ from io import BytesIO
 from pathlib import Path
 from shutil import copytree
 from xml.etree import ElementTree as ET
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 import pytest
 from pypdf import PdfReader, PdfWriter
@@ -26,7 +26,7 @@ def _lote(*xmls):
     buf = BytesIO()
     with ZipFile(buf, "w") as pacote:
         for n, xml in enumerate(xmls, 1):
-            pacote.writestr(f"{n}.xml", xml)
+            pacote.writestr(ZipInfo(f"{n}.xml"), xml)
     return [("Notas do ATF.zip", buf.getvalue())]
 
 

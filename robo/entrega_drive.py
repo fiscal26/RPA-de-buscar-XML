@@ -9,11 +9,13 @@ import os
 import subprocess
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
+from shutil import copyfile
+from tempfile import TemporaryDirectory
 from uuid import UUID
 
 from armazenamento import (ArmazenamentoOcupado, arquivo_validado, criar_subpasta_validada,
                            gravar_json_atomico, subpasta_existente_validada, trava_exclusiva)
-from drive_pdfs import cancelamento_pendente, substituicao_pendente
+from drive_pdfs import reconciliacao_pendente, substituicao_pendente
 from drive_pdfs import _listar_pdfs as listar_arquivos_remotos, _rclone as rclone
 
 log = logging.getLogger('robo')
@@ -109,7 +111,7 @@ class EntregaDrive:
                         anexo = PurePosixPath(relativo)
                         if anexo.suffix in ('.zip', '.xml', '.gz'):
                             mes = subpasta_existente_validada(self.raiz, *anexo.parts[:-1])
-                            if cancelamento_pendente(mes, TIPOS_NFE[tipo]):
+                            if reconciliacao_pendente(mes, TIPOS_NFE[tipo]):
                                 raise ReconciliacaoPendente(relativo)
                             break  # um lote por tipo contém uma única competência
         except (ConflitoDrive, ReconciliacaoPendente, OSError, ValueError, subprocess.SubprocessError) as erro:
@@ -141,8 +143,12 @@ class EntregaDrive:
                 raise ReconciliacaoPendente(relativo)
         if atuais:
             raise ConflitoDrive(relativo)
-        if assinatura(origem) != esperado:
-            raise ValueError(f'Os bytes locais mudaram desde a coleta: {relativo}')
-        rclone('copyto', '--immutable', '--checksum', '--drive-skip-shortcuts', str(origem), f'{remota}/{origem.name}')
+        # Uma nova coleta pode substituir o arquivo ativo enquanto o rclone abre a origem.
+        with TemporaryDirectory(dir=self.diagnostico, prefix='.v2-envio-') as temporaria:
+            copia = Path(temporaria) / origem.name
+            copyfile(origem, copia)
+            if assinatura(copia) != esperado:
+                raise ValueError(f'Os bytes locais mudaram desde a coleta: {relativo}')
+            rclone('copyto', '--immutable', '--checksum', '--drive-skip-shortcuts', str(copia), f'{remota}/{origem.name}')
         if listar_arquivos_remotos(remota).get(origem.name, []) != [esperado]:
             raise ValueError(f'O arquivo não foi confirmado no Drive: {relativo}')
