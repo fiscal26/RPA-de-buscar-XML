@@ -1,7 +1,8 @@
 // Monitor Fiscal · NF-e (55) emitidas: as notas de saída que a empresa emite.
 // O robô descobre as notas pela numeração de cada série (consulta de protocolo da SVRS NF-e com o A1 do emitente),
 // confere a situação e baixa o XML autorizado pela chave na API do Meu Danfe (robo/meudanfe.py).
-import { dvChave } from "./nfce";
+import type { EstadoVagos } from "./vagos";
+import { dvChave, erroReferenciaVelha, mesesAceitos as mesesAceitosReferencia, MESES_REFERENCIA as MESES_REF } from "./nfce";
 
 export type EmpresaEmitidas = {
   id: string; org_id: string; cnpj: string; nome: string; codigo: string; uf: string; ie?: string; ativo: boolean;
@@ -11,7 +12,7 @@ export type EmpresaEmitidas = {
 
 export type SerieEmitidas = {
   monitor_id: string; serie: string; chave_referencia: string; ativa: boolean; maior_numero: number | null;
-  menor_consultado: number | null; vagos: number[]; atualizado_em: string | null;
+  menor_consultado: number | null; vagos: number[]; vagos_estado?: EstadoVagos | null; atualizado_em: string | null;
 };
 
 export type NotaEmitida = {
@@ -47,8 +48,8 @@ export const SITUACAO_NOTA_EMITIDA: Record<string, { nome: string; classe: strin
 /** UF pelo código da chave (só as que a SVRS autoriza e cujo caminho já foi preparado). */
 export const UF_NFE_EMITIDAS: Record<string, string> = { "24": "RN" };
 
-/** Quantos meses para trás a nota de referência pode ser: o mês atual ou os 2 anteriores. */
-export const MESES_REFERENCIA = 2;
+/** Quantos meses para trás a nota de referência pode ser (mesma regra da NFC-e). */
+export const MESES_REFERENCIA = MESES_REF;
 
 export function resumirEmitidas(notas: NotaEmitida[]): ResumoEmitidas {
   const r = { notas: 0, valor: 0, canceladas: 0, semXml: 0 };
@@ -70,17 +71,11 @@ export const pastaEmitidas = (emissao: string | null) => {
 export type ReferenciaNfe = { chave: string; serie: string; numero: number; cuf: string; aamm: string };
 
 /** Meses (AAMM) aceitos para a nota de referência, a partir do mês de Brasília de `hoje`. */
-export function mesesAceitos(hoje = new Date()): string[] {
-  const [a, m] = hoje.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }).slice(0, 7).split("-").map(Number);
-  return Array.from({ length: MESES_REFERENCIA + 1 }, (_, i) => {
-    const d = new Date(Date.UTC(a, m - 1 - i, 1));
-    return `${String(d.getUTCFullYear()).slice(2)}${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-  });
-}
+export const mesesAceitos = mesesAceitosReferencia;
 
 /**
  * Confere a chave de uma NF-e emitida pela empresa: 44 dígitos, dígito verificador, modelo 55, mesmo CNPJ (quando
- * informado), UF atendida e emitida no mês atual ou nos 2 anteriores (a série precisa estar em uso).
+ * informado), UF atendida e emitida nos últimos 30 dias (mês atual ou anterior; a série precisa estar em uso).
  */
 export function conferirChaveNfe(texto: string, cnpj?: string, hoje = new Date()): { ok?: ReferenciaNfe; erro?: string } {
   const chave = (texto || "").replace(/\D/g, "");
@@ -95,7 +90,7 @@ export function conferirChaveNfe(texto: string, cnpj?: string, hoje = new Date()
   if (!UF_NFE_EMITIDAS[cuf]) return { erro: `A captura de NF-e emitidas ainda não atende a UF de código ${cuf}. Hoje ela funciona para o RN.` };
   const aamm = chave.slice(2, 6);
   if (!mesesAceitos(hoje).includes(aamm)) {
-    return { erro: `A nota é de ${aamm.slice(2)}/20${aamm.slice(0, 2)}. Use uma NF-e emitida no mês atual ou nos 2 anteriores.` };
+    return { erro: erroReferenciaVelha(aamm) };
   }
   return { ok: { chave, serie: chave.slice(22, 25), numero: Number(chave.slice(25, 34)), cuf, aamm } };
 }

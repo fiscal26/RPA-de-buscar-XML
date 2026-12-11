@@ -484,6 +484,26 @@ async function acessivel(page, seletor = 'main') {
       await sessao.close();
     }
   });
+  await teste('Seleção do ATF baixa chaves e hashes após confirmação da entrega', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${url}/painel/agendamentos/execucao-outubro`);
+    const aguardando = page.getByRole('row', { name: /Padaria Central/ });
+    await aguardando.getByLabel(/NF-e Saída:.*Ver detalhe/).click();
+    assert.equal(await aguardando.getByRole('button', { name: 'Baixar seleção de XMLs' }).count(), 0);
+    const concluida = page.getByRole('row', { name: /Ateliê Ponto Fino/ });
+    await concluida.getByLabel(/NF-e Saída:.*Ver detalhe/).click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'), concluida.getByRole('button', { name: 'Baixar seleção de XMLs' }).click(),
+    ]);
+    assert.equal(download.suggestedFilename(), 'selecao-xml-2026-10-nfe_saida.json');
+    assert.deepEqual(JSON.parse(fs.readFileSync(await download.path(), 'utf8')), {
+      empresa: '160012345', tipo: 'nfe_saida', competencia: '2026-10', selecionados: {
+        ['1'.repeat(44)]: { arquivo: 'NF-e Saida 2026-10.zip', sha256: 'a'.repeat(64) },
+        ['2'.repeat(44)]: { arquivo: 'NF-e Saida 2026-10.xml', sha256: 'b'.repeat(64) },
+      },
+    });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
   await teste('Celular: cartões das tabelas usam a largura toda e nada sai pela borda', async () => {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.goto(`${url}/painel/empresas`);
@@ -592,6 +612,58 @@ async function acessivel(page, seletor = 'main') {
     await page.getByText('Tudo em dia. Nenhum aviso agora.', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Fechar notificações', exact: true }).click();
     await page.unroute('**/api/notificacoes');
+  });
+  await teste('Sino mantém XML divergente de competência antiga e abre a conferência da execução', async () => {
+    const ctx = await navegador.newContext({ extraHTTPHeaders: { 'x-interface-conferencia-xml': '1' } });
+    try {
+      const p = await ctx.newPage();
+      await p.goto(`${url}/painel`);
+      await p.getByRole('button', { name: /^Notificações/ }).click();
+      const aviso = p.getByRole('link', { name: /XMLs divergentes em Ateliê Ponto Fino/ });
+      await aviso.waitFor();
+      assert.equal(await aviso.count(), 1);
+      assert.match(await aviso.innerText(), /09\/2026.*Aviso do Sistema\.txt/s);
+      assert.match(await aviso.innerText(), /PDF das notas sem divergência ainda está incompleto.*PDFs danificados/s);
+      const pdf = p.getByRole('link', { name: /PDF das notas de Ateliê Ponto Fino precisa de atenção/ });
+      assert.equal(await pdf.count(), 1);
+      assert.match(await pdf.innerText(), /Entrada.*Os XML estão completos/s);
+      assert.equal(await aviso.getAttribute('href'), '/painel/agendamentos/xml-conferencia');
+      await aviso.click();
+      await p.waitForURL(`${url}/painel/agendamentos/xml-conferencia`);
+      await p.getByRole('rowheader', { name: /Ateliê Ponto Fino/ }).waitFor();
+      await p.locator('summary[aria-label*="Erro. Ver detalhe de Ateliê Ponto Fino"]').click();
+      assert.match(await p.locator('.tarefa-texto').innerText(), /XMLs divergentes.*Subtotal parcial de R\$ 89,21/s);
+
+      const respostaParcial = await ctx.request.get(`${url}/api/notificacoes`, {
+        headers: { 'x-interface-conferencia-xml': 'falha' },
+      });
+      assert.ok(respostaParcial.ok());
+      const { avisos } = await respostaParcial.json();
+      assert.ok(avisos.some((a) => a.titulo === 'Conferência de XMLs com consulta parcial'));
+      assert.equal(avisos.filter((a) => a.titulo === 'XMLs divergentes em Ateliê Ponto Fino').length, 1);
+    } finally {
+      await ctx.close();
+    }
+  });
+  await teste('Sino avisa PDF pendente e PDF refeito, e esquece a competência já resolvida', async () => {
+    const ctx = await navegador.newContext({ extraHTTPHeaders: { 'x-interface-pdf-aviso': '1' } });
+    try {
+      const resposta = await ctx.request.get(`${url}/api/notificacoes`);
+      assert.ok(resposta.ok());
+      const { avisos } = await resposta.json();
+      const pdf = avisos.filter((a) => /^PDF das notas de /.test(a.titulo));
+      assert.equal(pdf.length, 2);  // nov/2026: NF-e (pendente) e CT-e (refeito); out/2026 já saiu limpo
+      const pendente = pdf.find((a) => /NF-e/.test(a.texto));
+      assert.match(pendente.texto, /11\/2026.*PDF de uma nota ainda não foi gerado.*XML estão completos/s);
+      assert.equal(pendente.gravidade, 'erro');
+      const refeito = pdf.find((a) => /CT-e/.test(a.texto));
+      assert.match(refeito.texto, /Um PDF estava danificado e foi refeito/);
+      assert.equal(refeito.gravidade, 'alerta');
+      assert.ok(pdf.every((a) => a.link === '/painel/agendamentos/xml-pdf-depois'));
+      assert.ok(!avisos.some((a) => /10\/2026/.test(a.texto)));
+    } finally {
+      await ctx.close();
+    }
   });
   await teste('Fallback sem Popover nem Anchor Positioning mantém seleção e fechamento', async () => {
     const antigo = await navegador.newContext({ viewport: { width: 390, height: 844 } });

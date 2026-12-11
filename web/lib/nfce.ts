@@ -2,6 +2,8 @@
 // O robô descobre as notas pela numeração de cada série (consulta de protocolo da SVRS com o A1 do emitente),
 // confere a situação, baixa o DANFE da consulta pública da SEFAZ e monta o XML de importação para o sistema contábil.
 
+import type { EstadoVagos } from "./vagos";
+
 export type EmpresaNfce = {
   id: string; org_id: string; cnpj: string; nome: string; codigo: string; uf: string; ativo: boolean; danfe?: boolean;
   reconsultar?: boolean; status: string; mensagem: string; ultima_consulta: string | null; proxima_consulta: string;
@@ -10,7 +12,7 @@ export type EmpresaNfce = {
 
 export type SerieNfce = {
   monitor_id: string; serie: string; chave_referencia?: string; maior_numero: number | null; menor_consultado: number | null;
-  vagos: number[]; atualizado_em: string | null;
+  vagos: number[]; vagos_estado?: EstadoVagos | null; atualizado_em: string | null;
 };
 
 export type NotaNfce = {
@@ -108,14 +110,31 @@ export function dvChave(c43: string): string {
 
 export type ChaveReferencia = { chave: string; serie: string; numero: number; cuf: string };
 
-/** Confere uma chave de NFC-e da empresa: 44 dígitos, dígito verificador, modelo 65 e o mesmo CNPJ. */
-export function conferirChave(texto: string, cnpj: string): { ok?: ChaveReferencia; erro?: string } {
+/** Quantos meses para trás a nota de referência pode ser: o mês atual ou o anterior (nota emitida nos últimos 30 dias). */
+export const MESES_REFERENCIA = 1;
+
+/** Meses (AAMM) aceitos para a nota de referência, a partir do mês de Brasília de `hoje`. */
+export function mesesAceitos(hoje = new Date()): string[] {
+  const [a, m] = hoje.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }).slice(0, 7).split("-").map(Number);
+  return Array.from({ length: MESES_REFERENCIA + 1 }, (_, i) => {
+    const d = new Date(Date.UTC(a, m - 1 - i, 1));
+    return `${String(d.getUTCFullYear()).slice(2)}${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+  });
+}
+
+/** Mensagem única para nota de referência velha: a série precisa estar em uso, então a nota é de até 30 dias atrás. */
+export const erroReferenciaVelha = (aamm: string) =>
+  `A nota é de ${aamm.slice(2)}/20${aamm.slice(0, 2)}. Use uma nota emitida nos últimos 30 dias, para a série estar em uso.`;
+
+/** Confere uma chave de NFC-e da empresa: 44 dígitos, dígito verificador, modelo 65, o mesmo CNPJ e emissão recente. */
+export function conferirChave(texto: string, cnpj: string, hoje = new Date()): { ok?: ChaveReferencia; erro?: string } {
   const chave = (texto || "").replace(/\D/g, "");
   const curta = chave.slice(0, 8) + "…";
   if (chave.length !== 44) return { erro: `A chave ${curta} tem ${chave.length} dígitos; precisa de 44.` };
   if (dvChave(chave.slice(0, 43)) !== chave[43]) return { erro: `A chave ${curta} tem o dígito verificador errado. Confira a digitação.` };
   if (chave.slice(20, 22) !== "65") return { erro: `A chave ${curta} é do modelo ${chave.slice(20, 22)}, não de NFC-e (65).` };
   if (chave.slice(6, 20) !== cnpj) return { erro: `A chave ${curta} é de outro CNPJ (${chave.slice(6, 20)}), não da empresa.` };
+  if (!mesesAceitos(hoje).includes(chave.slice(2, 6))) return { erro: erroReferenciaVelha(chave.slice(2, 6)) };
   return { ok: { chave, serie: chave.slice(22, 25), numero: Number(chave.slice(25, 34)), cuf: chave.slice(0, 2) } };
 }
 

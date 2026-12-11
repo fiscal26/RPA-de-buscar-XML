@@ -3,6 +3,7 @@
 # A cada 10 minutos, o que é novo em /home/lotivisse/xml/arquivos é copiado para uma pasta do Drive, com uma
 # subpasta por escritório (cada escritório recebe acesso só à dele, compartilhando no Drive).
 # Só copia os arquivos dos últimos 35 dias: o que o escritório apagar ou arquivar no Drive depois disso não volta.
+# Após a cópia, retira somente DANFEs superados identificados pelo robô, quando o conjunto novo foi conferido no destino.
 # Apagar no Drive não apaga na VPS, e vice-versa. O acesso ao Drive é o mais restrito possível
 # (o robô só enxerga a pasta que ele mesmo criou, nada mais da conta).
 # Rodar de novo troca a pasta de destino ou a conta.
@@ -20,6 +21,7 @@ falha() { printf '\033[1;31mERRO: %s\033[0m\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || falha "rode como root: sudo bash $0"
 [ -d "$ARQUIVOS" ] || falha "não achei $ARQUIVOS. Instale antes o robô de XML (servidor/instalar.sh)."
+[ -f "$DIR/app/robo/drive_pdfs.py" ] || falha "Atualize o código do robô antes de instalar a unidade do Drive."
 
 passo "Programa de envio (rclone)"
 command -v rclone >/dev/null || { apt-get update -y >/dev/null; DEBIAN_FRONTEND=noninteractive apt-get install -y rclone >/dev/null; }
@@ -58,7 +60,10 @@ passo "Pasta do Drive"
 ATUAL=$(grep -m1 '^PASTA_DRIVE=' /etc/lotivisse/xml-drive.env 2>/dev/null | cut -d= -f2- || true)
 printf 'Nome da pasta no Google Drive [%s]: ' "${ATUAL:-RPA XML LotiVisse}"; read -r PASTA </dev/tty
 PASTA=${PASTA:-${ATUAL:-RPA XML LotiVisse}}
-printf 'PASTA_DRIVE=%s\n' "$PASTA" > /etc/lotivisse/xml-drive.env
+printf 'A raiz do Drive é administrada pelo robô e a pasta técnica _diagnostico fica sem acesso de escrita dos escritórios? [s/N]: '
+read -r RESERVA_PRIVADA </dev/tty
+[ "${RESERVA_PRIVADA,,}" = s ] && RESERVA_PRIVADA=s || RESERVA_PRIVADA=n
+printf 'PASTA_DRIVE=%s\nDRIVE_RESERVA_PRIVADA=%s\n' "$PASTA" "$RESERVA_PRIVADA" > /etc/lotivisse/xml-drive.env
 
 passo "Envio automático a cada 10 minutos"
 cat > /etc/systemd/system/lotivisse-xml-drive.service <<'EOF'
@@ -71,9 +76,15 @@ Type=oneshot
 User=lotivisse
 EnvironmentFile=/etc/lotivisse/xml-drive.env
 # --min-age: arquivo ainda sendo gravado pelo robô fica para a próxima rodada; --max-age: só os últimos 35 dias
-# (o que o escritório apagar ou arquivar no Drive depois disso não volta); o diagnóstico não vai para o Drive
-ExecStart=/usr/bin/rclone copy /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" --min-age 2m --max-age 35d --exclude "_diagnostico/**" \
+# (o que o escritório apagar ou arquivar no Drive depois disso não volta); o diagnóstico (inclusive os registros e
+# rascunhos do robô em <tipo>/_diagnostico) e os temporários ".v2-*" de gravação não vão para o Drive
+# --no-traverse: consulta cada caminho no destino para que a janela de idade não esconda arquivos do escritório
+ExecStartPre=/usr/bin/mkdir -p /home/lotivisse/xml/arquivos/_diagnostico
+ExecStartPre=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --exclusoes-copia /home/lotivisse/xml/arquivos /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt
+ExecStart=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/rclone copy /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" --immutable --checksum --no-traverse --min-age 2m --max-age 35d --exclude "_diagnostico/**" --exclude ".v2-*" \
+  --exclude-from /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt \
   --log-file /home/lotivisse/xml/drive.log --log-level NOTICE
+ExecStopPost=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}"
 EOF
 cat > /etc/systemd/system/lotivisse-xml-drive.timer <<'EOF'
 [Unit]

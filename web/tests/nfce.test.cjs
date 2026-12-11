@@ -9,7 +9,8 @@ const { conferirChave, dvChave, lerXmlReferencia, resumir, pastaNfce } = require
 const { zipar, crc32 } = require('../lib/zip.ts');
 
 const cnpj = '11222333000181';
-const chave = (num, serie = '001', doc = cnpj, mod = '65') => { const b = `242611${doc}${mod}${serie}${String(num).padStart(9, '0')}112345678`; return b + dvChave(b); };
+const hoje = new Date('2026-12-06T12:00:00-03:00');
+const chave = (num, serie = '001', doc = cnpj, mod = '65', aamm = '2611') => { const b = `24${aamm}${doc}${mod}${serie}${String(num).padStart(9, '0')}112345678`; return b + dvChave(b); };
 
 test('dígito verificador da chave confere com o exemplo do manual', () => {
   const k = '52060433009911002506550120000007800267301615';
@@ -17,13 +18,14 @@ test('dígito verificador da chave confere com o exemplo do manual', () => {
 });
 
 test('conferência da chave de referência: tamanho, dígito, modelo e CNPJ', () => {
-  assert.deepEqual(conferirChave(chave(2581), cnpj).ok, { chave: chave(2581), serie: '001', numero: 2581, cuf: '24' });
+  assert.deepEqual(conferirChave(chave(2581), cnpj, hoje).ok, { chave: chave(2581), serie: '001', numero: 2581, cuf: '24' });
   assert.match(conferirChave(chave(2581).slice(0, 43), cnpj).erro, /43 dígitos/);
   const errada = chave(2581).slice(0, 43) + String((Number(chave(2581)[43]) + 1) % 10);
   assert.match(conferirChave(errada, cnpj).erro, /dígito verificador/);
   assert.match(conferirChave(chave(1, '001', cnpj, '55'), cnpj).erro, /modelo 55/);
   assert.match(conferirChave(chave(1, '001', '99999999000191'), cnpj).erro, /outro CNPJ/);
-  assert.ok(conferirChave(chave(1).replace(/(\d{4})/g, '$1 '), cnpj).ok, 'aceita a chave com espaços');
+  assert.ok(conferirChave(chave(1).replace(/(\d{4})/g, '$1 '), cnpj, hoje).ok, 'aceita a chave com espaços');
+  assert.match(conferirChave(chave(1, '001', cnpj, '65', '2601'), cnpj, hoje).erro, /01\/2026.*emitida nos últimos 30 dias/);
 });
 
 test('XML de referência: emitente, modelo 65 e protocolo', () => {

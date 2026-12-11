@@ -138,7 +138,8 @@ def test_zip_guardado_como_veio_e_total_no_nome_da_pasta(pasta_validada):
     assert r["pasta"] == str(pasta) and (r["notas"], r["valor"]) == (2, 1234.56)  # a nota 3 foi cancelada
     arquivo = pasta.parent / "NF-e Saida 2026-09.zip"  # o ZIP fica solto na pasta da competência
     assert r["pasta_zip"] == str(pasta.parent) and arquivo.read_bytes() == zip1  # o ZIP intacto
-    assert not [a for a in pasta.iterdir() if a.is_file()]  # dentro da pasta do tipo, só os PDFs
+    # dentro da pasta do tipo, só os PDFs (e o aviso do sistema: estas notas mínimas não geram DANFE)
+    assert not [a for a in pasta.iterdir() if a.is_file() and a.name != arquivos.AVISO_DO_SISTEMA]
 
     # rodar de novo não duplica; um ZIP novo soma no total e a pasta é renomeada
     assert arquivos.salvar_originais([("x.zip", zip1)], pasta_validada, arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_saida"]), "nfe_saida", "2026-09")["repetidos"] == 1
@@ -149,7 +150,7 @@ def test_zip_guardado_como_veio_e_total_no_nome_da_pasta(pasta_validada):
 
 
 def test_zip_antigo_dentro_da_pasta_do_tipo_vai_para_a_competencia(pasta_validada):
-    zip1 = _zip({"a.xml": nfe(EMPRESA, OUTRA, 1, ie_emit=IE_EMPRESA, valor=10)})
+    zip1 = _zip({"a.xml": nfe(EMPRESA, OUTRA, 1, data="2026-11-15", ie_emit=IE_EMPRESA, valor=10)})
     mes = pasta_validada / "112026"
     antiga = mes / "NF-e Saida - R$ 10,00"
     antiga.mkdir(parents=True)
@@ -158,7 +159,7 @@ def test_zip_antigo_dentro_da_pasta_do_tipo_vai_para_a_competencia(pasta_validad
     r = arquivos.salvar_originais([("x.zip", zip1)], pasta_validada, ALVO_SAIDA, "nfe_saida", "2026-11")
     assert r["repetidos"] == 1 and r["novos"] == 0 and (r["notas"], r["valor"]) == (1, 10.0)
     assert len([a for a in mes.iterdir() if a.is_file()]) == 1  # a cópia repetida não fica
-    assert not [a for a in antiga.iterdir() if a.is_file()]
+    assert not [a for a in antiga.iterdir() if a.is_file() and a.name != arquivos.AVISO_DO_SISTEMA]
 
 
 def test_script_de_migracao_simula_e_depois_move(tmp_path, capsys):
@@ -308,22 +309,206 @@ def test_pasta_por_escritorio_e_historico_mei_dentro_dela(tmp_path):
     assert list(mei.historicos_portal(tmp_path)) == []  # dados sem identidade não são reenviados
 
 
-def test_pdf_de_cada_nota_do_atf(pasta_validada):
-    """NF-e, NFC-e e CT-e baixados do ATF ganham o PDF (DANFE, DANFC-e, DACTE) em <tipo>/PDF/<chave>.pdf;
-    nota cancelada fica sem PDF; rodar de novo não refaz."""
+def _paginas(arquivo: Path) -> int:
+    from pypdf import PdfReader
+    return len(PdfReader(str(arquivo)).pages)
+
+
+def test_pdf_do_atf_nfe_reunida_cte_individual_e_nfce_sem_pdf(pasta_validada):
+    """NF-e do ATF: os DANFEs vão num PDF só ("NF-e Saida - parte 1 de 1.pdf"); nota cancelada fica de fora;
+    CT-e segue com um DACTE por chave; NFC-e não ganha PDF; rodar de novo não refaz nada."""
     import xml_completo as xc
     cancelada = xc.chave("55", 2)
-    pacote = _zip({"1.xml": xc.nfe("55", 1), "2.xml": xc.nfe("55", 2),
+    pacote = _zip({"1.xml": xc.nfe("55", 1), "2.xml": xc.nfe("55", 2), "5.xml": xc.nfe("55", 5),
                    "c.xml": evento(EMPRESA, cancelada), "3.xml": xc.nfe("65", 3), "4.xml": xc.cte(4)})
     alvo = arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_saida", "nfce", "cte_rem"])
     por, _, conferir = arquivos.distribuir_por_empresa([("Dados.zip", pacote)], [alvo])
     assert conferir == [("Dados.zip", pacote)]
-    for tipo, chave_pdf in (("nfe_saida", xc.chave("55", 1)), ("nfce", xc.chave("65", 3)), ("cte_rem", xc.chave("57", 4))):
-        r = arquivos.salvar_originais(por[(IE_EMPRESA, tipo)], pasta_validada, alvo, tipo, "2026-11")
-        pdfs = Path(r["pasta"]) / arquivos.PASTA_PDF
-        assert r["pdfs"] == 1 and {p.name for p in pdfs.iterdir()} == {f"{chave_pdf}.pdf"}
-        assert all(p.read_bytes().startswith(b"%PDF") for p in pdfs.iterdir())
-        assert arquivos.salvar_originais(por[(IE_EMPRESA, tipo)], pasta_validada, alvo, tipo, "2026-11")["pdfs"] == 0
+
+    r = arquivos.salvar_originais(por[(IE_EMPRESA, "nfe_saida")], pasta_validada, alvo, "nfe_saida", "2026-11")
+    pdfs = Path(r["pasta"]) / arquivos.PASTA_PDF
+    unico = pdfs / "NF-e Saida - parte 1 de 1.pdf"
+    assert r["pdfs"] == 1 and unico.read_bytes().startswith(b"%PDF") and _paginas(unico) == 2  # notas 1 e 5
+    assert {p.name for p in pdfs.iterdir()} == {unico.name}  # o registro fica fora da entrega (RV78-08)
+    assert (pdfs.parent / arquivos.PASTA_ESTADO / arquivos.CONJUNTO_PDF).is_file()
+    antes = unico.read_bytes()
+    assert arquivos.salvar_originais(por[(IE_EMPRESA, "nfe_saida")], pasta_validada, alvo, "nfe_saida", "2026-11")["pdfs"] == 0
+    assert unico.read_bytes() == antes
+    assert not (Path(r["pasta"]) / arquivos.AVISO_DO_SISTEMA).exists()  # nada chegou depois
+
+    r = arquivos.salvar_originais(por[(IE_EMPRESA, "cte_rem")], pasta_validada, alvo, "cte_rem", "2026-11")
+    pdfs = Path(r["pasta"]) / arquivos.PASTA_PDF
+    assert r["pdfs"] == 1 and {p.name for p in pdfs.iterdir()} == {f"{xc.chave('57', 4)}.pdf"}
+    assert arquivos.salvar_originais(por[(IE_EMPRESA, "cte_rem")], pasta_validada, alvo, "cte_rem", "2026-11")["pdfs"] == 0
+
+    r = arquivos.salvar_originais(por[(IE_EMPRESA, "nfce")], pasta_validada, alvo, "nfce", "2026-11")
+    assert r["notas"] == 1 and r["pdfs"] == 0 and not (Path(r["pasta"]) / arquivos.PASTA_PDF).exists()
+
+
+@pytest.fixture
+def pdf_de_uma_pagina(monkeypatch):
+    """DANFE de teste de uma página (o desenho do DANFE tem teste próprio): isola a regra de agrupamento."""
+    import pdf_fiscal
+    from pypdf import PdfWriter
+    def gerar(xml, modelo=None, rodape=""):
+        saida = io.BytesIO()
+        escritor = PdfWriter()
+        escritor.add_blank_page(100, 100)
+        escritor.write(saida)
+        return saida.getvalue()
+    monkeypatch.setattr(pdf_fiscal, "gerar", gerar)
+
+
+def _salvar_nfes(pasta_validada, numeros, extra=()):
+    alvo = arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_saida"])
+    brutos = [(f"{n}.xml", nfe(EMPRESA, OUTRA, n, ie_emit=IE_EMPRESA)) for n in numeros]
+    return arquivos.salvar_originais(brutos + list(extra), pasta_validada, alvo, "nfe_saida", "2026-11")
+
+
+def test_pdf_do_atf_a_cada_50_notas_um_novo_arquivo(pasta_validada, pdf_de_uma_pagina):
+    r = _salvar_nfes(pasta_validada, range(1, 102))  # 101 notas: 50 + 50 + 1
+    pdfs = Path(r["pasta"]) / arquivos.PASTA_PDF
+    nomes = [f"NF-e Saida - parte {i} de 3.pdf" for i in (1, 2, 3)]
+    assert r["notas"] == 101 and r["pdfs"] == 3
+    assert sorted(p.name for p in pdfs.iterdir() if p.suffix == ".pdf") == nomes
+    assert [_paginas(pdfs / n) for n in nomes] == [50, 50, 1]
+
+
+def test_pdf_do_atf_nota_que_chega_depois_refaz_o_conjunto_e_vai_para_o_aviso(pasta_validada, pdf_de_uma_pagina, monkeypatch):
+    monkeypatch.setattr(arquivos, "NOTAS_POR_PDF", 3)
+    r = _salvar_nfes(pasta_validada, [1, 2, 3])
+    pdfs = Path(r["pasta"]) / arquivos.PASTA_PDF
+    solto = pdfs / f"{chave(EMPRESA, numero=1)}.pdf"  # PDF avulso de antes desta regra: o conjunto o substitui
+    solto.write_bytes(b"%PDF-antigo")
+    assert sorted(p.name for p in pdfs.glob("*.pdf")) == sorted([solto.name, "NF-e Saida - parte 1 de 1.pdf"])
+    r = _salvar_nfes(pasta_validada, [1, 2, 3, 4, 5])  # as notas 4 e 5 chegam depois
+    pdfs = Path(r["pasta"]) / arquivos.PASTA_PDF
+    assert r["pdfs"] == 2 and sorted(p.name for p in pdfs.glob("*.pdf")) == ["NF-e Saida - parte 1 de 2.pdf", "NF-e Saida - parte 2 de 2.pdf"]
+    assert [_paginas(pdfs / f"NF-e Saida - parte {i} de 2.pdf") for i in (1, 2)] == [3, 2]
+    aviso = (Path(r["pasta"]) / arquivos.AVISO_DO_SISTEMA).read_text(encoding="utf-8-sig")
+    assert "chegaram depois" in aviso
+    assert chave(EMPRESA, numero=4) in aviso and chave(EMPRESA, numero=5) in aviso
+    assert all(chave(EMPRESA, numero=n) not in aviso for n in (1, 2, 3))
+    # repetir não refaz nem mexe no aviso
+    antes = {p.name: p.read_bytes() for p in Path(r["pasta"]).rglob("*") if p.is_file()}
+    assert _salvar_nfes(pasta_validada, [1, 2, 3, 4, 5])["pdfs"] == 0
+    assert {p.name: p.read_bytes() for p in Path(r["pasta"]).rglob("*") if p.is_file()} == antes
+    # o ZIP/XML original continua como veio
+    assert len(list(Path(r["pasta_zip"]).glob("NF-e Saida 2026-11*.xml"))) == 5
+
+
+def test_pdf_do_atf_cancelamento_encolhe_o_conjunto_sem_deixar_arquivo_velho(pasta_validada, pdf_de_uma_pagina, monkeypatch):
+    monkeypatch.setattr(arquivos, "NOTAS_POR_PDF", 2)
+    r = _salvar_nfes(pasta_validada, [1, 2, 3])
+    pdfs = Path(r["pasta"]) / arquivos.PASTA_PDF
+    assert sorted(p.name for p in pdfs.glob("*.pdf")) == ["NF-e Saida - parte 1 de 2.pdf", "NF-e Saida - parte 2 de 2.pdf"]
+    r = _salvar_nfes(pasta_validada, [1, 2, 3], extra=[("c.xml", evento(EMPRESA, chave(EMPRESA, numero=3)))])
+    pdfs = Path(r["pasta"]) / arquivos.PASTA_PDF
+    assert sorted(p.name for p in pdfs.glob("*.pdf")) == ["NF-e Saida - parte 1 de 1.pdf"]
+    assert _paginas(pdfs / "NF-e Saida - parte 1 de 1.pdf") == 2
+
+
+def _aviso(r) -> str:
+    return (Path(r["pasta"]) / arquivos.AVISO_DO_SISTEMA).read_text(encoding="utf-8-sig")
+
+
+def test_pdf_do_atf_queda_na_gravacao_do_aviso_nao_o_perde_na_reexecucao(pasta_validada, pdf_de_uma_pagina, monkeypatch):
+    _salvar_nfes(pasta_validada, [1, 2, 3])
+    original = arquivos.publicar_arquivo
+
+    def cai_no_registro(caminho, escrever):
+        if caminho.name == arquivos.AVISO_DO_SISTEMA:
+            raise OSError("queda simulada")
+        return original(caminho, escrever)
+
+    monkeypatch.setattr(arquivos, "publicar_arquivo", cai_no_registro)
+    with pytest.raises(OSError):
+        _salvar_nfes(pasta_validada, [1, 2, 3, 4, 5])
+    monkeypatch.setattr(arquivos, "publicar_arquivo", original)
+    r = _salvar_nfes(pasta_validada, [1, 2, 3, 4, 5])  # reexecução depois da queda
+    assert chave(EMPRESA, numero=4) in _aviso(r) and chave(EMPRESA, numero=5) in _aviso(r)
+    assert _paginas(Path(r["pasta"]) / arquivos.PASTA_PDF / "NF-e Saida - parte 1 de 1.pdf") == 5
+
+
+@pytest.mark.parametrize("conteudo", ["[]", "null", "lixo{", "", '{"chaves": 1}', '{"chaves": [], "sem_pdf": [], "depois": [{"chave": "x"}]}', None])
+def test_pdf_do_atf_registro_ilegivel_ou_apagado_nao_quebra_nem_apaga_o_aviso(pasta_validada, pdf_de_uma_pagina, conteudo):
+    r = _salvar_nfes(pasta_validada, [1, 2])
+    _salvar_nfes(pasta_validada, [1, 2, 3])
+    aviso = _aviso(r := _salvar_nfes(pasta_validada, [1, 2, 3]))
+    assert chave(EMPRESA, numero=3) in aviso
+    registro = Path(r["pasta"]) / arquivos.PASTA_ESTADO / arquivos.CONJUNTO_PDF
+    if conteudo is None:
+        registro.unlink()
+    else:
+        registro.write_text(conteudo, encoding="utf-8")
+    r = _salvar_nfes(pasta_validada, [1, 2, 3, 4])  # não levanta e o aviso que já existia continua lá
+    assert chave(EMPRESA, numero=3) in _aviso(r)
+    r = _salvar_nfes(pasta_validada, [1, 2, 3, 4, 5])  # e o histórico dele sobrevive à próxima reescrita
+    assert chave(EMPRESA, numero=3) in _aviso(r) and chave(EMPRESA, numero=5) in _aviso(r)  # o registro voltou a valer
+    assert _paginas(Path(r["pasta"]) / arquivos.PASTA_PDF / "NF-e Saida - parte 1 de 1.pdf") == 5
+
+
+def test_pdf_do_atf_pdf_ou_aviso_apagado_volta_na_proxima_execucao(pasta_validada, pdf_de_uma_pagina):
+    _salvar_nfes(pasta_validada, [1, 2])
+    r = _salvar_nfes(pasta_validada, [1, 2, 3])
+    pdf = Path(r["pasta"]) / arquivos.PASTA_PDF / "NF-e Saida - parte 1 de 1.pdf"
+    pdf.unlink()
+    assert _salvar_nfes(pasta_validada, [1, 2, 3])["pdfs"] == 1 and _paginas(pdf) == 3
+    (Path(r["pasta"]) / arquivos.AVISO_DO_SISTEMA).unlink()
+    assert chave(EMPRESA, numero=3) in _aviso(_salvar_nfes(pasta_validada, [1, 2, 3]))
+
+
+def test_pdf_do_atf_nota_tardia_cancelada_sai_do_aviso_e_todas_canceladas_limpa_o_conjunto(pasta_validada, pdf_de_uma_pagina):
+    _salvar_nfes(pasta_validada, [1, 2])
+    r = _salvar_nfes(pasta_validada, [1, 2, 3])
+    assert chave(EMPRESA, numero=3) in _aviso(r)
+    cancela = lambda n: ("c%d.xml" % n, evento(EMPRESA, chave(EMPRESA, numero=n)))
+    r = _salvar_nfes(pasta_validada, [1, 2, 3], extra=[cancela(3)])
+    assert not (Path(r["pasta"]) / arquivos.AVISO_DO_SISTEMA).exists()  # o aviso não cita mais a nota cancelada
+    assert _paginas(Path(r["pasta"]) / arquivos.PASTA_PDF / "NF-e Saida - parte 1 de 1.pdf") == 2
+    r = _salvar_nfes(pasta_validada, [1, 2, 3], extra=[cancela(1), cancela(2), cancela(3)])
+    assert r["notas"] == 0 and not list((Path(r["pasta"]) / arquivos.PASTA_PDF).glob("*"))  # nenhum PDF de nota cancelada
+
+
+def test_pdf_do_atf_sem_biblioteca_nao_apaga_o_conjunto_existente(pasta_validada, pdf_de_uma_pagina, monkeypatch):
+    import pdf_fiscal
+    r = _salvar_nfes(pasta_validada, [1, 2])
+    pdfs = Path(r["pasta"]) / arquivos.PASTA_PDF
+    unico = pdfs / "NF-e Saida - parte 1 de 1.pdf"
+    antes = unico.read_bytes()
+    monkeypatch.setattr(pdf_fiscal, "gerar", lambda *a, **k: None)
+    r = _salvar_nfes(pasta_validada, [1, 2, 3])  # o total muda e a pasta é renomeada com o conteúdo dentro
+    assert r["pdfs"] == 0 and r["notas"] == 3
+    pdfs = Path(r["pasta"]) / arquivos.PASTA_PDF
+    assert (pdfs / unico.name).read_bytes() == antes and [p.name for p in pdfs.glob("*.pdf")] == [unico.name]
+
+
+def test_pdf_do_atf_nota_sem_pdf_vai_para_o_aviso_e_e_tentada_de_novo(pasta_validada, monkeypatch):
+    import pdf_fiscal
+    from pypdf import PdfWriter
+    def gerar(xml, modelo=None, rodape=""):
+        if chave(EMPRESA, numero=2).encode() in xml:
+            return None  # o desenho desta nota falha
+        saida = io.BytesIO()
+        escritor = PdfWriter()
+        escritor.add_blank_page(100, 100)
+        escritor.write(saida)
+        return saida.getvalue()
+    monkeypatch.setattr(pdf_fiscal, "gerar", gerar)
+    r = _salvar_nfes(pasta_validada, [1, 2, 3])
+    pdfs = Path(r["pasta"]) / arquivos.PASTA_PDF
+    assert _paginas(pdfs / "NF-e Saida - parte 1 de 1.pdf") == 2 and r["notas"] == 3  # o total ainda conta as 3
+    antes = {p.name: p.read_bytes() for p in pdfs.iterdir()}
+    assert _salvar_nfes(pasta_validada, [1, 2, 3])["pdfs"] == 0  # a falha repetida não refaz o conjunto
+    assert {p.name: p.read_bytes() for p in pdfs.iterdir()} == antes
+    aviso = (Path(r["pasta"]) / arquivos.AVISO_DO_SISTEMA).read_text(encoding="utf-8-sig")
+    assert "Não foi possível gerar o PDF" in aviso and chave(EMPRESA, numero=2) in aviso
+    (Path(r["pasta"]) / arquivos.AVISO_DO_SISTEMA).unlink()
+    assert chave(EMPRESA, numero=2) in _aviso(_salvar_nfes(pasta_validada, [1, 2, 3]))  # aviso só de falha também volta
+    monkeypatch.setattr(pdf_fiscal, "gerar", lambda *a, **k: (lambda w, b: (w.add_blank_page(9, 9), w.write(b), b.getvalue())[2])(PdfWriter(), io.BytesIO()))
+    r = _salvar_nfes(pasta_validada, [1, 2, 3])  # volta a funcionar: o conjunto fecha com as 3 e o aviso some
+    assert _paginas(Path(r["pasta"]) / arquivos.PASTA_PDF / "NF-e Saida - parte 1 de 1.pdf") == 3
+    assert not (Path(r["pasta"]) / arquivos.AVISO_DO_SISTEMA).exists()
 
 
 def test_sem_pdf_quando_desligado(pasta_validada, monkeypatch):

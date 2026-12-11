@@ -171,7 +171,7 @@ def test_rodada_completa_com_documentos(tmp_path, monkeypatch):
         pasta = raiz / "112026" / nfce.PASTA_EMITIDAS
     assert (pasta / f"{chave(2581)}_sefaz.pdf").exists() and (pasta / f"{chave(2581)}_bobina.pdf").exists()
     assert (pasta / f"{chave(2581)}-nfce.xml").exists()
-    assert p["series"] == [{"serie": "001", "maior_numero": 2583, "menor_consultado": 2578, "vagos": []}]
+    assert p["series"] == [{"serie": "001", "maior_numero": 2583, "menor_consultado": 2578, "vagos": [], "vagos_estado": {}}]
     assert "3 NFC-e nova(s)" in p["mensagem"] and "2 DANFE(s) baixado(s)" in p["mensagem"]
 
 

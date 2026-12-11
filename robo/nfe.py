@@ -89,6 +89,7 @@ class Retorno:
     ult_nsu: int = 0
     max_nsu: int = 0
     documentos: list[Documento] = field(default_factory=list)
+    ilegiveis: int = 0  # docZip que não abriu (base64/gzip inválido): contado, nunca em silêncio
 
 
 @dataclass
@@ -144,8 +145,9 @@ def ler_retorno(conteudo: bytes) -> Retorno:
         if _local(doc.tag) != "docZip":
             continue
         try:
-            xml = gzip.decompress(base64.b64decode(doc.text or ""))
-        except (ValueError, OSError):
+            xml = gzip.decompress(base64.b64decode("".join((doc.text or "").split()), validate=True))
+        except (ValueError, OSError, EOFError):
+            r.ilegiveis += 1
             continue
         r.documentos.append(Documento(int(doc.get("NSU") or 0), doc.get("schema") or "", xml))
     return r
@@ -377,6 +379,117 @@ def cadeia_icp_brasil(pasta: Path, dias: int = 30, baixar=None) -> Path | None:
         return arquivo if arquivo.exists() else None
 
 
+MAX_NIVEIS_AIA = 4
+
+
+def ler_certificados(dados: bytes) -> list:
+    """Certificados de um arquivo PEM (um ou vários), DER ou PKCS#7 (.p7c, como o AIA da ICP-Brasil costuma entregar)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import pkcs7
+
+    if b"-----BEGIN CERTIFICATE-----" in dados:
+        return x509.load_pem_x509_certificates(dados)
+    try:
+        return [x509.load_der_x509_certificate(dados)]
+    except ValueError:
+        return pkcs7.load_der_pkcs7_certificates(dados)
+
+
+def _endereco_do_emissor(cert) -> str:
+    """URL http(s) da AC que emitiu `cert`, do campo AIA (caIssuers). Vazio se não houver."""
+    from cryptography import x509
+    from cryptography.x509.oid import AuthorityInformationAccessOID, ExtensionOID
+
+    try:
+        ext = cert.extensions.get_extension_for_oid(ExtensionOID.AUTHORITY_INFORMATION_ACCESS).value
+    except x509.ExtensionNotFound:
+        return ""
+    for d in ext:
+        if d.access_method == AuthorityInformationAccessOID.CA_ISSUERS and d.access_location.value.startswith(("http://", "https://")):
+            return d.access_location.value
+    return ""
+
+
+def subir_cadeia(cert, baixar) -> tuple[list, list[str]]:
+    """Segue o AIA a partir do certificado do site e devolve as ACs intermediárias, sem a raiz (que só vale se já for
+    confiável). `baixar(url) -> bytes`. As intermediárias não bastam sozinhas: a cadeia ainda precisa fechar numa raiz."""
+    achados, avisos, atual = [], [], cert
+    for _ in range(MAX_NIVEIS_AIA):
+        if atual.issuer == atual.subject:
+            break
+        url = _endereco_do_emissor(atual)
+        if not url:
+            break
+        try:
+            certs = ler_certificados(baixar(url))
+        except (OSError, ValueError) as e:
+            avisos.append(f"não consegui baixar {url}: {e}")
+            break
+        emissor = next((c for c in certs if c.subject == atual.issuer), None)
+        if emissor is None:
+            avisos.append(f"{url} não trouxe a AC que emitiu {atual.subject.rfc4514_string()}")
+            break
+        if emissor.issuer == emissor.subject:
+            break
+        achados.append(emissor)
+        atual = emissor
+    return achados, avisos
+
+
+def _conferir_no_servidor(host: str, arquivo: Path, porta: int = 443) -> bool:
+    """Handshake com a verificação LIGADA (e sem aceitar AC intermediária como âncora): a cadeia precisa fechar numa raiz."""
+    import socket
+    import ssl
+
+    ctx = ssl.create_default_context()
+    ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
+    ctx.load_verify_locations(cafile=str(arquivo))
+    try:
+        with socket.create_connection((host, porta), timeout=30) as bruto, ctx.wrap_socket(bruto, server_hostname=host):
+            return True
+    except (ssl.SSLError, OSError):
+        return False
+
+
+def cadeia_do_site(host: str, pasta: Path, icp: Path | None, dias: int = 30, baixar=None, ler_cert=None, conferir=None) -> Path | None:
+    """O Ambiente Nacional da NF-e (como o Portal Nacional da Receita) não manda a AC intermediária e o Python não a busca
+    pelo AIA, como o navegador faz: dá "unable to get local issuer certificate" (Erro 9). Lê o certificado público do site,
+    segue o AIA, e só guarda as intermediárias (nunca raiz baixada) depois de conferir, com a verificação ligada, que a
+    cadeia fecha numa raiz já confiável. Guarda em <pasta>/aia-<host>.pem por `dias`. None se não conseguir."""
+    from cryptography.hazmat.primitives.serialization import Encoding
+
+    arquivo = Path(pasta) / f"aia-{host}.pem"
+    if arquivo.exists() and time.time() - arquivo.stat().st_mtime < dias * 86400:
+        return arquivo
+    try:
+        if ler_cert is None:
+            import ssl
+            ler_cert = lambda h: ssl.get_server_certificate((h, 443), timeout=30).encode()  # noqa: E731 (só lê o certificado público)
+        if baixar is None:
+            import requests
+            baixar = lambda url: requests.get(url, timeout=30).content  # noqa: E731
+        folha = ler_certificados(ler_cert(host))[0]
+        extras, avisos = subir_cadeia(folha, baixar)
+        for aviso in avisos:
+            log.warning("Cadeia de %s: %s", host, aviso)
+        if not extras:
+            return None
+        arquivo.parent.mkdir(parents=True, exist_ok=True)
+        candidato = arquivo.with_suffix(".tmp")
+        base = Path(icp).read_bytes() if icp and Path(icp).exists() else b""
+        candidato.write_bytes(base + b"".join(c.public_bytes(Encoding.PEM) for c in extras))
+        if not (conferir or _conferir_no_servidor)(host, candidato):
+            candidato.unlink(missing_ok=True)
+            log.warning("Cadeia de %s: a cadeia achada pelo AIA não fechou numa raiz confiável; não foi usada.", host)
+            return None
+        arquivo.write_bytes(b"".join(c.public_bytes(Encoding.PEM) for c in extras))  # só as intermediárias
+        candidato.unlink(missing_ok=True)
+        return arquivo
+    except Exception as e:
+        log.warning("Cadeia de %s não completada pelo AIA (%s).", host, e)
+        return arquivo if arquivo.exists() else None
+
+
 # ====================================================================== arquivos
 def danfe(xml: bytes) -> bytes | None:
     """DANFE em PDF a partir do XML (a SEFAZ não entrega o PDF). None se a biblioteca não estiver instalada."""
@@ -444,7 +557,16 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, nome: str, codigo: str
     aviso_nsu = ""
     pendentes = pendentes or []
     for _ in range(max_consultas):
-        r = cliente.distribuicao(res.ult_nsu)
+        try:
+            r = cliente.distribuicao(res.ult_nsu)
+        except ErroSefaz as e:
+            if res.ult_nsu == ult_nsu and not res.notas:
+                raise  # nada avançou nesta rodada: o erro vale para a rodada inteira
+            # uma página falhou depois de outras já gravadas: o avanço delas não se perde (senão a rodada seguinte
+            # repete a mesma consulta e pode cair no consumo indevido, 656)
+            res.aviso += f"{'. ' if res.aviso else ''}leitura parou no NSU {res.ult_nsu}: {e}"
+            res.espera_minutos = ESPERA_SEFAZ_MINUTOS
+            break
         if r.cstat == "656":
             _avisar_bloqueio(res, r)
             if not res.ult_nsu and r.ult_nsu > 0:
@@ -457,11 +579,31 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, nome: str, codigo: str
             res.resumos = _contar_resumos(res, pendentes)
             return res
         if r.cstat not in ("137", "138"):
-            raise ErroSefaz(f"{r.cstat} {r.motivo}".strip() or "resposta sem situação")
+            erro = f"{r.cstat} {r.motivo}".strip() or "resposta sem situação"
+            if res.ult_nsu == ult_nsu and not res.notas:
+                raise ErroSefaz(erro)
+            res.aviso += f"{'. ' if res.aviso else ''}leitura parou no NSU {res.ult_nsu}: {erro}"
+            res.espera_minutos = ESPERA_SEFAZ_MINUTOS
+            break
         res.max_nsu = max(res.max_nsu, r.max_nsu)
+        if r.ilegiveis:
+            log.warning("   %s documento(s) do Ambiente Nacional vieram ilegíveis e foram pulados", r.ilegiveis)
+            res.aviso += f"{'. ' if res.aviso else ''}{r.ilegiveis} documento(s) ilegível(is) do Ambiente Nacional pulado(s)"
+        # o NSU só avança até o último documento que foi gravado: a nota que não gravou volta na próxima rodada
+        ultimo_ok = res.ult_nsu
+        falhou = None
+        for doc in sorted(r.documentos, key=lambda d: d.nsu):
+            if not _guardar_documento(doc, res, resumos, destino, nome, cnpj, codigo, pdf):
+                falhou = doc
+                break
+            ultimo_ok = max(ultimo_ok, doc.nsu)
+        if falhou is not None:
+            res.ult_nsu = ultimo_ok
+            res.aviso += (f"{'. ' if res.aviso else ''}o documento do NSU {falhou.nsu} não pôde ser gravado; "
+                          "a próxima consulta recomeça nele")
+            res.espera_minutos = res.espera_minutos or ESPERA_SEFAZ_MINUTOS
+            break
         res.ult_nsu = max(res.ult_nsu, r.ult_nsu)
-        for doc in r.documentos:
-            _guardar_documento(doc, res, resumos, destino, nome, cnpj, codigo, pdf)
         if r.cstat == "137" and not res.ult_nsu and not res.notas:
             aviso_nsu = ("O Ambiente Nacional ainda não retornou documentos para este CNPJ (137). "
                          "No primeiro acesso, a distribuição começa a gerar NSU a partir da consulta")
@@ -548,7 +690,9 @@ def _contar_resumos(res: ResultadoMonitor, pendentes: list[dict]) -> int:
     return len(sem_xml | {p["chave"] for p in pendentes if p["chave"] not in res.notas})
 
 
-def _guardar_documento(doc: Documento, res: ResultadoMonitor, resumos: dict, destino, nome, cnpj, codigo, pdf):
+def _guardar_documento(doc: Documento, res: ResultadoMonitor, resumos: dict, destino, nome, cnpj, codigo, pdf) -> bool:
+    """Devolve False só quando a GRAVAÇÃO falhou (disco, pasta): aí o NSU não avança e a nota é pedida de novo.
+    Documento que não se lê (XML estranho) é pulado com aviso no log: pedir de novo não o consertaria."""
     esquema = doc.esquema.lower()
     try:
         if esquema.startswith("resnfe"):
@@ -567,7 +711,11 @@ def _guardar_documento(doc: Documento, res: ResultadoMonitor, resumos: dict, des
                     nota.manifestada = anterior.manifestada
                     if anterior.situacao == "cancelada":
                         nota.situacao = "cancelada"
-                salvar_nota(destino, nome, cnpj, codigo, nota, doc.xml, pdf)
+                try:
+                    salvar_nota(destino, nome, cnpj, codigo, nota, doc.xml, pdf)
+                except OSError as e:
+                    log.warning("   documento NSU %s não gravado: %s", doc.nsu, e)
+                    return False
                 res.notas[nota.chave] = nota
                 resumos.pop(nota.chave, None)
                 res.novas_completas += 1
@@ -578,7 +726,12 @@ def _guardar_documento(doc: Documento, res: ResultadoMonitor, resumos: dict, des
                 res.canceladas += 1
                 resumos.pop(chave, None)
             if len(chave) == 44 and esquema.startswith("proceventonfe"):
-                salvar_evento(destino, nome, cnpj, codigo, chave, tipo, doc.xml,
-                              res.notas[chave].emissao if chave in res.notas else "")
+                try:
+                    salvar_evento(destino, nome, cnpj, codigo, chave, tipo, doc.xml,
+                                  res.notas[chave].emissao if chave in res.notas else "")
+                except OSError as e:
+                    log.warning("   evento NSU %s não gravado: %s", doc.nsu, e)
+                    return False
     except Exception as e:  # um documento estranho não para o resto
         log.warning("   documento NSU %s (%s) ignorado: %s", doc.nsu, doc.esquema, e)
+    return True

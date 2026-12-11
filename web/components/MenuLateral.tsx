@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import Icone from "./Icones";
 
-type Filho = { href: string; nome: string; detalhe?: string };
+type Filho = { href: string; nome: string; detalhe?: string; beta?: boolean };
 type Item = { href: string; nome: string; icone: string; filhos?: Filho[] };
 type Grupo = { titulo: string; itens: Item[] };
 
@@ -137,7 +137,7 @@ function Modulos({ item, caminho }: { item: Item; caminho: string }) {
           <li key={f.href}>
             <Link href={f.href} aria-current={atual === f.href ? "page" : undefined}>
               <span className="lateral-ponto" aria-hidden="true" />
-              <span className="lateral-filho-texto"><span>{f.nome}</span>{f.detalhe && <small>{f.detalhe}</small>}</span>
+              <span className="lateral-filho-texto"><span>{f.nome}{f.beta && <span className="selo-beta" title="Em teste: confira os totais">Beta</span>}</span>{f.detalhe && <small>{f.detalhe}</small>}</span>
             </Link>
           </li>
         ))}

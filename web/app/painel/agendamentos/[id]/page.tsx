@@ -1,5 +1,5 @@
 import ReprocessarErros from "./ReprocessarErros";
-import GradeTarefas from "./GradeTarefas";
+import GradeTarefas, { type SelecaoXml } from "./GradeTarefas";
 import ProgressoTarefas from "@/components/ui/ProgressoTarefas";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -11,11 +11,11 @@ import { cancelarAgendamento } from "../../actions";
 
 type Tarefa = {
   id: string; empresa_id: string | null; ie: string; nome: string; codigo: string; tipos: string[]; status: string; mensagem: string;
-  detalhes: Record<string, { situacao?: string; mensagem?: string }>; concluido_em: string | null;
+  detalhes: Record<string, { situacao?: string; mensagem?: string; importacao_xml?: SelecaoXml }>; concluido_em: string | null;
 };
 
 // ordem dos contadores no topo
-const RESUMO = ["concluido", "sem_movimento", "erro", "aguardando", "andamento", "fila", "cancelado"];
+const RESUMO = ["concluido", "sem_movimento", "erro", "superado", "aguardando_drive", "aguardando", "andamento", "fila", "cancelado"];
 
 export default async function DetalheAgendamento({ params, searchParams }: {
   params: Promise<{ id: string }>; searchParams: Promise<{ filtro?: string }>;
@@ -41,7 +41,16 @@ export default async function DetalheAgendamento({ params, searchParams }: {
   const colunas = ORDEM_TAREFAS.filter((tipo) => empresas.some((e) => expandirTipos(e.tipos).includes(tipo)));
   const linhas = empresas.map((e) => {
     const tipos = expandirTipos(e.tipos);
-    return { e, celulas: colunas.map((tipo) => (tipos.includes(tipo) ? situacaoTarefa(e, tipo) : null)) };
+    const celulas = colunas.map((tipo) => {
+      if (!tipos.includes(tipo)) return null;
+      const situacao = situacaoTarefa(e, tipo);
+      const selecao = e.detalhes?.[tipo]?.importacao_xml;
+      if (situacao.chave === "concluido" && selecao?.selecionados && Object.keys(selecao.selecionados).length) {
+        return { ...situacao, importacaoXml: selecao };
+      }
+      return situacao;
+    });
+    return { e, celulas };
   });
   // filtro pelos contadores: as empresas com essa situação sobem (as com mais tarefas nela primeiro)
   const naSituacao = (l: (typeof linhas)[number]) => l.celulas.filter((c) => c?.chave === filtro).length;
