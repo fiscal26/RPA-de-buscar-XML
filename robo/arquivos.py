@@ -431,30 +431,37 @@ def _pasta_do_tipo(pasta_mes: Path, nome_tipo: str) -> Path:
 _EXT_ORIGINAIS = (".zip", ".xml", ".gz")
 
 
+def _padrao_original(nome_tipo: str, competencia: str) -> re.Pattern[str]:
+    return re.compile(re.escape(f"{nome_tipo} {competencia}") + r"( \(\d+\))?\.(zip|xml|gz)", re.IGNORECASE)
+
+
 def _originais_do_tipo(pasta_mes: Path, nome_tipo: str, competencia: str) -> list[Path]:
     """Os arquivos baixados do ATF (ZIP/XML/GZ) deste tipo, guardados soltos na pasta da competência:
     "NF-e Saida 2026-11.zip", "NF-e Saida 2026-11 (2).zip"..."""
-    padrao = re.compile(re.escape(f"{nome_tipo} {competencia}") + r"( \(\d+\))?\.(zip|xml|gz)", re.IGNORECASE)
+    padrao = _padrao_original(nome_tipo, competencia)
     return [a for a in _arquivos_salvos(pasta_mes) if padrao.fullmatch(a.name)]
 
 
-def _versoes_legadas(pasta_mes: Path, nome_tipo: str, alvo: Alvo, tipo: str):
-    # Consultar outras pastas do mesmo tipo/mês apenas para comparar versões.
-    # O legado adicional não promove documentos novos para o subtotal ou o PDF ativo.
+def _versoes_legadas(pasta_mes: Path, nome_tipo: str, alvo: Alvo, tipo: str, competencia: str):
+    # Legado só confronta chaves do acervo corrente. Arquivos deslocados por
+    # versões antigas do migrador podem estar na raiz do mês sem o nome padrão.
+    padroes = [_padrao_original(nome, competencia) for nome in TIPOS.values()]
+    candidatos = [anexo for anexo in _arquivos_salvos(pasta_mes) if anexo.suffix.lower() in _EXT_ORIGINAIS
+                  and not any(p.fullmatch(anexo.name) for p in padroes)]
     for entrada in _pastas_do_tipo(pasta_mes, nome_tipo):
         pasta = subpasta_existente_validada(pasta_mes, entrada.name)
-        for anexo in _arquivos_salvos(pasta):
-            if anexo.suffix.lower() not in _EXT_ORIGINAIS:
-                continue
-            lidos, _ = inspecionar_anexo(anexo.read_bytes(), anexo.name)
-            for _, dados in lidos:
-                info = ler_xml(dados)
-                if info and not info.evento and (alvo.ie, tipo) in _destinos(info, [alvo]):
-                    yield info, dados
+        candidatos.extend(a for a in _arquivos_salvos(pasta) if a.suffix.lower() in _EXT_ORIGINAIS)
+    for anexo in candidatos:
+        lidos, _ = inspecionar_anexo(anexo.read_bytes(), anexo.name)
+        for _, dados in lidos:
+            info = ler_xml(dados)
+            if (info and not info.evento and info.emissao[:7] == competencia
+                    and (alvo.ie, tipo) in _destinos(info, [alvo])):
+                yield info, dados
 
 
 def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False,
-                   antes_de_mexer=None) -> list[tuple[Path, Path | None]]:
+                   antes_de_mexer=None, *, padrao_original: re.Pattern[str] | None = None) -> list[tuple[Path, Path | None]]:
     """Versões anteriores guardavam o ZIP dentro da pasta do tipo ("NF-e Saida - R$ .../"). Leva esses
     arquivos para a pasta da competência, com o mesmo nome (se já existir um igual lá, fica um só).
     Devolve [(de onde, para onde)]; "para onde" None = cópia repetida, apagada. simular=True só lista.
@@ -467,10 +474,13 @@ def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False,
     def sha(arq: Path) -> str:
         return hashlib.sha1(arq.read_bytes()).hexdigest()
 
-    vistos = {sha(a): a for a in _arquivos_salvos(pasta_mes) if a.suffix.lower() in _EXT_ORIGINAIS}
+    def elegivel(a: Path) -> bool:
+        return bool(padrao_original.fullmatch(a.name)) if padrao_original else a.suffix.lower() in _EXT_ORIGINAIS
+
+    vistos = {sha(a): a for a in _arquivos_salvos(pasta_mes) if elegivel(a)}
     planejados: set[Path] = set()
     for a in _arquivos_salvos(pasta_tipo):
-        if a.suffix.lower() not in _EXT_ORIGINAIS:
+        if not elegivel(a):
             continue
         assinatura = sha(a)
         igual_a = vistos.get(assinatura)
@@ -478,9 +488,10 @@ def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False,
             alvo = None
         else:
             alvo, n = arquivo_validado(pasta_mes, a.name), 1
+            base = re.sub(r" \(\d+\)$", "", a.stem) if padrao_original else a.stem
             while alvo.exists() or alvo in planejados:
                 n += 1
-                alvo = arquivo_validado(pasta_mes, f"{a.stem} ({n}){a.suffix}")
+                alvo = arquivo_validado(pasta_mes, f"{base} ({n}){a.suffix}")
             vistos[assinatura] = alvo
         movidos.append((a, alvo))
         if alvo is not None:
@@ -551,6 +562,14 @@ def _registrar_divergencias(empresa: Path, pasta_mes: Path, nome_tipo: str,
     assinaturas = hashlib.sha256()
     copias_destacadas = True
     pdfs_retirados = []
+    chaves = set(divergencias)
+    try:
+        # Primeiro registra o bloqueio no estado interno da competência. Uma
+        # falha no aviso ou nas cópias nunca libera uma versão na próxima apuração.
+        if not chaves.issubset(_chaves_em_conferencia(pasta_mes, nome_tipo)):
+            _gravar_registro(pasta_mes, f"conferencia-xml - {nome_tipo}.json", {"chaves": sorted(chaves)})
+    except (IdentidadeArmazenamentoInvalida, OSError):
+        log.exception("Falha ao gravar o registro da conferência de XML em %s", pasta_mes)
     pastas_do_tipo = list(_pastas_do_tipo(pasta_mes, nome_tipo))
     for pasta_tipo in pastas_do_tipo:  # uma troca de pasta interrompida é desfeita antes de procurar o que isolar
         try:
@@ -639,14 +658,27 @@ def _registrar_divergencias(empresa: Path, pasta_mes: Path, nome_tipo: str,
             "pdfs_danificados_retirados": total_retirados}
 
 
+def _chaves_em_conferencia(pasta_mes: Path, nome_tipo: str) -> set[str]:
+    try:
+        estado = subpasta_existente_validada(pasta_mes, PASTA_ESTADO)
+        arquivo = arquivo_validado(estado, f"conferencia-xml - {nome_tipo}.json")
+        registro = json.loads(arquivo.read_text(encoding="utf-8"))
+        chaves = registro.get("chaves") if isinstance(registro, dict) else None
+    except (FileNotFoundError, UnicodeError, json.JSONDecodeError):
+        return set()
+    return {c for c in chaves if isinstance(c, str) and re.fullmatch(r"[0-9]{44}", c)} if isinstance(chaves, list) else set()
+
+
 def _versoes_ja_destacadas(empresa: Path, pasta_mes: Path, nome_tipo: str, competencia: str):
     """Mantém chaves confirmadas em conferência mesmo após falha na gravação das cópias."""
     try:
         aviso = arquivo_validado(empresa, AVISO_CONFERENCIA_XML).read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError):
-        return {}
+        aviso = ""
     linha = re.escape(f"Competência {competencia} · {nome_tipo} · chave ")
-    pendencias = {chave: {} for chave in re.findall(rf"^{linha}([0-9]{{44}})$", aviso, re.MULTILINE)}
+    chaves = _chaves_em_conferencia(pasta_mes, nome_tipo)
+    chaves.update(re.findall(rf"^{linha}([0-9]{{44}})$", aviso, re.MULTILINE))
+    pendencias = {chave: {} for chave in sorted(chaves)}
     for chave, versoes in pendencias.items():
         try:
             pasta = subpasta_existente_validada(empresa, PASTA_CONFERIR_XML, pasta_mes.name, chave)
@@ -677,7 +709,8 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         return None
     pasta_mes = pasta_da_competencia(pasta_validada, competencia)
     if brutos:
-        _mover_antigos(_pasta_do_tipo(pasta_mes, nome_tipo), pasta_mes)
+        _mover_antigos(_pasta_do_tipo(pasta_mes, nome_tipo), pasta_mes,
+                       padrao_original=_padrao_original(nome_tipo, competencia))
     existentes = {hashlib.sha1(a.read_bytes()).hexdigest() for a in _originais_do_tipo(pasta_mes, nome_tipo, competencia)}
     novos = repetidos = 0
     for _, dados in brutos:
@@ -710,7 +743,7 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         suspeitos.extend(lidos)
     suspeitos = distribuir(suspeitos, [alvo])[0].get((alvo.ie, tipo), []) if suspeitos else []
     canceladas: set[str] = set()
-    legado = _versoes_legadas(pasta_mes, nome_tipo, alvo, tipo)
+    legado = _versoes_legadas(pasta_mes, nome_tipo, alvo, tipo, competencia)
     # As respostas conflitantes confirmam chaves em conferência. Suas outras notas
     # só entram na apuração se também constarem do acervo atribuído da empresa.
     _, conflitos_de_resposta = _apurar_notas(suspeitos)

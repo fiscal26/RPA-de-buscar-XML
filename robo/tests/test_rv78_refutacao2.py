@@ -316,7 +316,7 @@ def test_R15_conflito_com_falha_e_conjunto_anterior_desatualizado_substitui_sem_
 # ---------------------------------------------------------------------------------------------- isolamento
 def test_R16_parte_danificada_e_divergencia_nao_entrega_lote_ilegivel_e_converge(pasta, render):
     """GUARDA (RV78C-03): parte danificada + divergência na chave 1: nada ilegível em Conferir XML, a entrega final é
-    legível e igual a {2,3}, e a rodada relata o refeito."""
+    legível e igual a {2,3}, e a rodada relata a retirada do lote incompatível."""
     alvo = arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_saida"])
     arquivos.salvar_originais([(f"{n}.xml", nfe_xml(n)) for n in (1, 2, 3)], pasta, alvo, "nfe_saida", COMP)
     (_pdfs(pasta) / f"{NOME} - parte 1 de 1.pdf").write_bytes(b"")
@@ -325,7 +325,8 @@ def test_R16_parte_danificada_e_divergencia_nao_entrega_lote_ilegivel_e_converge
     assert not ruins
     obs, ruins2 = _observado(pasta)
     assert not ruins2 and obs == _esperado([2, 3])
-    assert r["pdf_refeitos"]
+    assert r["conferencia_xml"]["pdfs_danificados_retirados"] == 1
+    assert not r["pdf_refeitos"]  # o conjunto novo não contém a chave em conferência
 
 
 def test_R17_duas_partes_uma_danificada_e_divergencia_numa_chave_da_parte_boa(pasta, render):

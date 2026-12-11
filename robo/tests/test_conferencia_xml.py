@@ -29,13 +29,15 @@ def _lote(*xmls):
     return [("Notas do ATF.zip", buf.getvalue())]
 
 
-def _rodada(raiz: Path, anexos: list[tuple[str, bytes]], tipo="nfe_saida", org=ORG):
+def _rodada(raiz: Path, anexos: list[tuple[str, bytes]], tipo="nfe_saida", org=ORG, *, versoes=()):
     contexto = ContextoArmazenamento("portal", org, "sefaz_pb", "ie", IE_EMPRESA, "Empresa fictícia", "7")
     t = Trabalho(IE_EMPRESA, "Empresa fictícia", "teste", "fictícia", [tipo], date(2026, 11, 1),
                  date(2026, 11, 30), CNPJ, contexto=contexto)
     executor = Executor({"pastas": {"destino": str(raiz)}, "atf": {"leituras_mensagens": 1}})
     k = (t.ie, tipo)
     recolha = Recolha(respostas={k: anexos})
+    if versoes:
+        recolha = Recolha(incertas={k}, conferencia=list(versoes), versoes_a_conferir={k: list(versoes)})
     destinos = executor._salvar_recolha([t], [arquivos.Alvo(t.ie, CNPJ, t.tipos)], recolha, salvar_empresas=False)
     r = executor._resultado(t, {k: Envio(*k)}, destinos, recolha, set())
     return r, raiz / r.pasta
@@ -133,6 +135,41 @@ def test_xml_legado_sem_chave_corrente_nao_entra_na_apuracao(tmp_path_factory):
     assert legado.exists() and not (empresa / "Aviso do Sistema.txt").exists()
 
 
+@pytest.mark.parametrize("local", ["tipo", "raiz", "numerado"])
+def test_legado_da_chave_corrente_continua_localizavel(tmp_path_factory, local):
+    raiz = tmp_path_factory.mktemp("xml")
+    a, b = nfe(numero=1, valor=100, itens=1), nfe(numero=1, valor=150, itens=1)
+    limpa = nfe(numero=2, valor=89, itens=1)
+    _, empresa = _rodada(raiz, _lote(limpa))
+    mes = empresa / "112026"
+    (pdf,) = mes.rglob("*.pdf")
+    tipo = pdf.parent.parent
+    controle = tipo / "informação do escritório.txt"
+    controle.write_bytes(b"arquivo do cliente")
+    nome = "NF-e Saida 2026-11 (2).xml" if local == "numerado" else "antigo.xml"
+    legado = (mes if local == "raiz" else tipo) / nome
+    legado.write_bytes(a)
+    sem_par = tipo / "sem-par.xml"
+    xml_sem_par = nfe(numero=3, valor=666, itens=1)
+    sem_par.write_bytes(xml_sem_par)
+    if local == "numerado":
+        (mes / nome).write_bytes(b)
+    resultado, _ = _rodada(raiz, _lote(b))
+    assert resultado.status == "erro" and resultado.detalhes["nfe_saida"]["valor"] == 89
+    conferencia = empresa / "Conferir XML" / "112026" / chave("55", 1)
+    assert {p.read_bytes() for p in conferencia.glob("*.xml")} == {a, b}
+    destino = mes / "NF-e Saida"
+    assert (destino / controle.name).read_bytes() == b"arquivo do cliente"
+    assert (destino / sem_par.name).read_bytes() == xml_sem_par
+    original = (mes / "NF-e Saida 2026-11 (3).xml" if local == "numerado"
+                else (mes if local == "raiz" else destino) / nome)
+    assert original.read_bytes() == a
+    (pdf_ativo,) = (destino / "PDF").glob("*.pdf")
+    (pagina,) = PdfReader(pdf_ativo).pages
+    digitos = "".join(c for c in pagina.extract_text() if c.isdigit())
+    assert chave("55", 2) in digitos and chave("55", 1) not in digitos
+
+
 def test_falha_ao_gravar_txt_mantem_pendencia_e_os_xmls(tmp_path_factory, monkeypatch):
     publicar = arquivos.publicar_arquivo
 
@@ -172,6 +209,33 @@ def test_conflito_permanece_sem_novos_anexos_mesmo_com_copia_indisponivel(tmp_pa
     assert {p.read_bytes() for p in (empresa / "Conferir XML").rglob("*.xml")} == {a, b}
     limpo, _ = _rodada(raiz, [], tipo="nfe_entrada")
     assert limpo.status == "sem_notas" and "conferencia_xml" not in limpo.detalhes
+
+
+def test_respostas_incompativeis_permanecem_bloqueadas_sem_txt_e_sem_copia(tmp_path_factory, monkeypatch):
+    raiz = tmp_path_factory.mktemp("xml")
+    a, b = nfe(numero=1, valor=100, itens=1), nfe(numero=1, valor=150, itens=1)
+    publicar = arquivos.publicar_arquivo
+
+    def falhar_avisos(caminho, escrever):
+        if caminho.name in {"Versão 2.xml", arquivos.AVISO_CONFERENCIA_XML}:
+            raise PermissionError("Falha de publicação simulada")
+        return publicar(caminho, escrever)
+
+    with monkeypatch.context() as falha:
+        falha.setattr(arquivos, "publicar_arquivo", falhar_avisos)
+        inicial, empresa = _rodada(raiz, [], versoes=[("a.xml", a), ("b.xml", b)])
+    marcador = inicial.detalhes["conferencia_xml"]["servicos"]["nfe_saida"]
+    assert inicial.status == "erro" and not marcador["copias_destacadas"] and not marcador["aviso_gravado"]
+    assert not (empresa / arquivos.AVISO_CONFERENCIA_XML).exists()
+    for anexos in ([], _lote(a), _lote(b)):
+        resultado, _ = _rodada(raiz, anexos)
+        assert resultado.status == "erro" and resultado.qtd_xml == 0
+        assert resultado.detalhes["nfe_saida"]["sem_notas"] is False
+        assert not list((empresa / "112026").rglob("*.pdf"))
+    assert (empresa / arquivos.AVISO_CONFERENCIA_XML).is_file()
+    assert {p.read_bytes() for p in (empresa / "Conferir XML").rglob("*.xml")} == {a, b}
+    outra_empresa, _ = _rodada(raiz, [], org="8b245ed0-a8a0-4242-bcf0-24c8eb2895c6")
+    assert outra_empresa.status == "sem_notas"
 
 
 @pytest.mark.parametrize("legivel", [False, True])
