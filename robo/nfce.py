@@ -41,6 +41,7 @@ UFS_ATENDIDAS = {"24": "RN"}  # descoberta pela SVRS e documentos pela consulta 
 PASTA_EMITIDAS = "NFC-e Emitidas"
 AUTORIZADA = {"100", "150"}
 CANCELADA = {"101", "151", "155"}
+SEM_NOTA = {"217", "613", "562"}  # a SVRS respondeu que não há nota com este número/chave (resposta conclusiva)
 _FUSO = timezone(timedelta(hours=-3))
 
 
@@ -58,6 +59,32 @@ class Pausa(ErroNfce):
     def __init__(self, motivo: str, esperar: bool = True):
         super().__init__(motivo)
         self.esperar = esperar
+
+
+class Inconclusiva(Pausa):
+    """A SVRS não respondeu a pergunta (serviço paralisado, resposta vazia ou inesperada). Nada é marcado e o cursor não
+    avança: a rodada para e a mesma consulta é refeita na próxima, em vez de dar o número por vago ou a nota por vista."""
+
+    def __init__(self, motivo: str):
+        super().__init__(motivo, esperar=True)
+
+
+def exigir_conclusiva(r, o_que: str, extra: frozenset | set = frozenset()) -> None:
+    if not r.chave and r.cstat not in SEM_NOTA | AUTORIZADA | CANCELADA | set(extra):
+        raise Inconclusiva(f"a SVRS não respondeu {o_que} (cStat {r.cstat or 'vazio'}: {r.motivo[:80]}); "
+                           "nada foi dado como inexistente e a consulta recomeça deste ponto")
+
+
+def janela_rodizio(fila: list, limite: int, passo: int | None = None) -> list:
+    """Os `limite` itens da fila desta rodada. A janela anda a cada rodada (a cada 15 min), então um item que falha não
+    prende os demais: todos são tentados, em ciclos. `passo` fixa a rodada (testes); o padrão vem do relógio."""
+    if limite <= 0 or not fila:
+        return []
+    if len(fila) <= limite:
+        return list(fila)
+    rodada = int(time.time() // 900) if passo is None else passo
+    inicio = (rodada * limite) % len(fila)
+    return [fila[(inicio + i) % len(fila)] for i in range(limite)]
 
 
 # ====================================================================== chave
@@ -191,7 +218,8 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             if numero in antigos:
                 s.reaproveitadas.add(numero)  # o emissor usou um número que estava vago
             return True
-        if r.cstat not in ("217", ""):
+        exigir_conclusiva(r, f"se o número {numero} da série {s.serie} existe")
+        if r.cstat != "217":
             log.info("   NFC-e série %s nº %d: resposta %s %s", s.serie, numero, r.cstat, r.motivo[:80])
         vagos.add(numero)
         return False
@@ -381,8 +409,10 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
             nota.protocolo, nota.autorizacao = r.protocolo, r.recebimento
             nota.emissao = emissao_pela_chave(chave, r.recebimento)
             nota.situacao_consultada = True
-        elif pendente:
-            res.notas.setdefault(chave, NotaNfce(chave)).situacao_consultada = True
+        else:
+            exigir_conclusiva(r, f"a situação da chave {chave}")
+            if pendente:
+                res.notas.setdefault(chave, NotaNfce(chave)).situacao_consultada = True
 
     try:
         # Finaliza primeiro as descobertas que ficaram pendentes antes de consumir a cota com novas buscas.
@@ -429,7 +459,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
                                      if d["chave"] not in res.notas))
             feitas, problemas = 0, []
             limite = int(opcoes.get("documentos_por_rodada", 30))
-            for chave in list(fila)[:limite]:
+            for chave in janela_rodizio(list(fila), limite, opcoes.get("rodizio")):
                 nota = res.notas.setdefault(chave, NotaNfce(chave, situacao="autorizada"))
                 try:
                     contexto = ContextoArmazenamento("portal", empresa["org_id"], "nfce_monitor", "cnpj",

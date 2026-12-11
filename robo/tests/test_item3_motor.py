@@ -1,0 +1,100 @@
+"""Item 3 (progresso fiscal): resposta inconclusiva da SVRS não avança o cursor nem vira "número vago", e a fila de
+documentos faz rodízio. SVRS de mentira, CNPJ fictício."""
+import re
+
+import pytest
+
+import nfce
+from test_nfce import ORG, Resposta, SvrsFalsa, _cliente, _novembro, _ret, chave
+
+
+class SvrsForaDoAr(SvrsFalsa):
+    """Responde `cstat` (serviço paralisado etc.) a partir da consulta `a_partir_de` e depois volta ao normal."""
+
+    def __init__(self, notas, a_partir_de, cstat="108", volta_em=None):
+        super().__init__(notas)
+        self.a_partir_de, self.cstat, self.volta_em = a_partir_de, cstat, volta_em
+
+    def post(self, url, data, headers, timeout):
+        enviada = re.search(r"<chNFe>(\d{44})</chNFe>", data.decode()).group(1)
+        n = len(self.pedidos) + 1
+        if n >= self.a_partir_de and not (self.volta_em and n >= self.volta_em):
+            self.pedidos.append(enviada)
+            return Resposta(_ret(self.cstat, "Servico Paralisado Momentaneamente", enviada))
+        return super().post(url, data, headers, timeout)
+
+
+def _serie(numero_referencia=2583):
+    return nfce.EstadoSerie("001", chave(numero_referencia, "2611"))
+
+
+@pytest.mark.parametrize("cstat", ["108", "109", "999", ""])
+def test_resposta_inconclusiva_nao_vira_numero_vago_nem_avanca_o_cursor(cstat):
+    svrs = SvrsForaDoAr(_novembro(), a_partir_de=4, cstat=cstat)
+    s = _serie()
+    with pytest.raises(nfce.Inconclusiva):
+        nfce.descobrir(_cliente(svrs), s, historico=40)
+    consultados = [int(c[25:34]) for c in svrs.pedidos]
+    inconclusivo = consultados[-1]
+    assert inconclusivo not in s.vagos, "número sem resposta foi dado como vago"
+    assert s.menor_consultado is not None and s.menor_consultado > inconclusivo, "o cursor passou pelo número sem resposta"
+
+
+def test_depois_da_queda_a_mesma_busca_recomeca_do_ponto_e_acha_tudo():
+    notas = _novembro()
+    s = _serie()
+    with pytest.raises(nfce.Inconclusiva):
+        nfce.descobrir(_cliente(SvrsForaDoAr(notas, a_partir_de=6)), s, historico=40)
+    nfce.descobrir(_cliente(SvrsFalsa(notas)), s, historico=40)
+    achados = set(s.conhecidos)
+    assert all(n in achados for n in notas if n >= 2560 and n >= 2583 - 40), "nota perdida depois da queda"
+
+
+def test_monitorar_com_a_svrs_fora_do_ar_marca_erro_e_nao_conta_nota_vista(tmp_path):
+    svrs = SvrsForaDoAr(_novembro(), a_partir_de=1)
+    empresa = {"org_id": ORG, "cnpj": "11222333000181", "series": [{"serie": "001", "chave_referencia": chave(2583, "2611")}],
+               "danfe": False}
+    r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 10})
+    assert r.status == "erro" and r.espera_minutos == 61
+    assert not any(n.situacao_consultada for n in r.notas.values())
+    assert all(not s.vagos for s in r.series)
+
+
+def test_situacao_inconclusiva_de_nota_pedida_nao_fica_como_consultada(tmp_path):
+    notas = _novembro()
+    alvo = notas[2575]["chave"]
+    svrs = SvrsForaDoAr(notas, a_partir_de=1)
+    empresa = {"org_id": ORG, "cnpj": "11222333000181", "series": [], "danfe": False,
+               "situacao": [{"chave": alvo, "pendente": True}]}
+    r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {})
+    assert r.status == "erro"
+    assert not r.notas.get(alvo) or not r.notas[alvo].situacao_consultada
+
+
+def test_rodizio_da_fila_percorre_todos_sem_repetir_antes_de_completar_o_ciclo():
+    fila = [f"c{n}" for n in range(70)]
+    vistos = []
+    for rodada in range(3):
+        janela = nfce.janela_rodizio(fila, 30, rodada)
+        assert len(janela) == 30
+        vistos += janela
+    assert set(vistos) == set(fila), "algum item da fila nunca foi tentado"
+    assert nfce.janela_rodizio(fila[:10], 30, 5) == fila[:10]
+    assert nfce.janela_rodizio([], 30, 1) == [] and nfce.janela_rodizio(fila, 0, 1) == []
+
+
+def test_rodizio_nota_que_falha_nao_prende_as_outras(tmp_path, monkeypatch):
+    """As 30 primeiras da fila sempre falham: nas rodadas seguintes as demais são tentadas."""
+    notas = {n: {"chave": chave(n, "2611")} for n in range(1, 61)}
+    tentadas: list[str] = []
+
+    def baixar(nota, *a, **k):
+        tentadas.append(nota.chave)
+        return "falha" if int(nota.chave[25:34]) <= 30 else ""
+    monkeypatch.setattr(nfce, "baixar_documentos", baixar)
+    import nfce_xml_importacao  # noqa: F401
+    for rodada in range(2):
+        empresa = {"org_id": ORG, "cnpj": "11222333000181", "series": [], "danfe": True,
+                   "documentos": [{"chave": n["chave"]} for n in notas.values()]}
+        nfce.monitorar(_cliente(SvrsFalsa(notas)), empresa, tmp_path, {"rodizio": rodada}, captcha=object())
+    assert {int(c[25:34]) for c in tentadas} == set(range(1, 61))

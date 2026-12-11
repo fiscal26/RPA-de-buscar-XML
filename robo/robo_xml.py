@@ -1501,19 +1501,6 @@ class Robo:
         log.info("   Monitor NF-e emitidas %s -> %s: %s%s", m["nome"], r["status"], r.get("mensagem", ""),
                  f" ({novas} gravada(s) agora)" if novas else "")
 
-    def processar_nfse(self, lote: list[dict]):
-        """Uma a uma (modo de teste); no robô ligado, a fila da NFS-e roda em paralelo (_fila_paralela)."""
-        for t in lote:
-            if self.parar:
-                break
-            self._uma_nfse(t)
-
-    def processar_monitor(self, lote: list[dict]):
-        for m in lote:
-            if self.parar:
-                break
-            self._um_monitor(m)
-
     def _repescar(self, ler: bool = True):
         """Fila vazia: lê Minhas Mensagens mais uma vez para as tarefas que esperavam XML. Se ainda faltar,
         finaliza com o que chegou e o robô para de vez."""

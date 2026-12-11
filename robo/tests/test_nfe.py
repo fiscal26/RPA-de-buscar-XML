@@ -238,13 +238,13 @@ def test_robo_grava_o_resultado_do_monitor_no_portal(monkeypatch):
     robo.cfg, robo.privada, robo.parar, robo.portal = {}, None, False, PortalFalso()
     robo._sinal = lambda: None
     monkeypatch.setattr(robo_xml, "executar_monitor", lambda cfg, m, privada: {"status": "ok", "mensagem": "1 nota", "notas": [{"chave": "1"}]})
-    robo.processar_monitor([{"id": "m1", "nome": "Padaria"}])
+    robo._um_monitor({"id": "m1", "nome": "Padaria"})
     assert robo.portal.concluidos == [("m1", {"status": "ok", "mensagem": "1 nota", "notas": [{"chave": "1"}]})]
 
     def quebra(cfg, m, privada):
         raise RuntimeError("x")
     monkeypatch.setattr(robo_xml, "executar_monitor", quebra)
-    robo.processar_monitor([{"id": "m2", "nome": "Mercado", "ultimo_nsu": 9}])
+    robo._um_monitor({"id": "m2", "nome": "Mercado", "ultimo_nsu": 9})
     mid, r = robo.portal.concluidos[-1]
     assert mid == "m2" and r["status"] == "erro" and r["ultimo_nsu"] == 9 and r["espera_minutos"] == 61
 
