@@ -484,6 +484,26 @@ async function acessivel(page, seletor = 'main') {
       await sessao.close();
     }
   });
+  await teste('Seleção do ATF baixa chaves e hashes após confirmação da entrega', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${url}/painel/agendamentos/execucao-outubro`);
+    const aguardando = page.getByRole('row', { name: /Padaria Central/ });
+    await aguardando.getByLabel(/NF-e Saída:.*Ver detalhe/).click();
+    assert.equal(await aguardando.getByRole('button', { name: 'Baixar seleção de XMLs' }).count(), 0);
+    const concluida = page.getByRole('row', { name: /Ateliê Ponto Fino/ });
+    await concluida.getByLabel(/NF-e Saída:.*Ver detalhe/).click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'), concluida.getByRole('button', { name: 'Baixar seleção de XMLs' }).click(),
+    ]);
+    assert.equal(download.suggestedFilename(), 'selecao-xml-2026-10-nfe_saida.json');
+    assert.deepEqual(JSON.parse(fs.readFileSync(await download.path(), 'utf8')), {
+      empresa: '160012345', tipo: 'nfe_saida', competencia: '2026-10', selecionados: {
+        ['1'.repeat(44)]: { arquivo: 'NF-e Saida 2026-10.zip', sha256: 'a'.repeat(64) },
+        ['2'.repeat(44)]: { arquivo: 'NF-e Saida 2026-10.xml', sha256: 'b'.repeat(64) },
+      },
+    });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
   await teste('Celular: cartões das tabelas usam a largura toda e nada sai pela borda', async () => {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.goto(`${url}/painel/empresas`);

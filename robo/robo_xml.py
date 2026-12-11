@@ -759,7 +759,8 @@ class Executor:
                 exige_conferencia = True
             if self.confirmar_entrega_drive and baixados and r and detalhes[tipo]["situacao"] == "concluido":
                 try:
-                    entrega[tipo] = self._arquivos_entrega(t, tipo, baixados, r)
+                    entrega[tipo], selecao = self._arquivos_entrega(t, tipo, baixados, r)
+                    detalhes[tipo]["importacao_xml"] = selecao
                 except (IdentidadeArmazenamentoInvalida, OSError, ValueError) as erro:
                     log.warning("Não foi possível identificar a entrega de %s: %s", nome, erro)
                     aviso = "A coleta terminou, mas não foi possível conferir os arquivos locais para a entrega no Drive."
@@ -888,21 +889,45 @@ class Executor:
                                              f"{t.inicio:%Y-%m}", versoes_a_conferir=versoes_a_conferir,
                                              periodo=(t.inicio, t.fim))
 
-    def _arquivos_entrega(self, t: Trabalho, tipo: str, baixados, resultado: dict) -> dict[str, str]:
+    def _arquivos_entrega(self, t: Trabalho, tipo: str, baixados, resultado: dict) -> tuple[dict, dict]:
         raiz = Path(self.cfg["pastas"]["destino"]).resolve()
         esperados = {hashlib.md5(dados, usedforsecurity=False).hexdigest() for _, dados in baixados}
         arquivos_entrega = {}
+        selecionados = {}
+        importaveis = resultado["importaveis"]
+        alvo = arquivos.Alvo(t.ie, t.cnpj, [tipo])
+        inicio, fim = t.inicio.isoformat(), t.fim.isoformat()
         with self._pasta_empresa(t) as empresa:
             competencia = f"{t.inicio:%Y-%m}"
             mes = pasta_da_competencia(empresa, competencia)
             nome = arquivos.TIPOS[tipo]
             for original in arquivos._originais_do_tipo(mes, nome, competencia):
-                assinatura = entrega_drive.assinatura(original)
-                if assinatura in esperados:
-                    arquivos_entrega[original.relative_to(raiz).as_posix()] = assinatura
-                    esperados.remove(assinatura)
+                dados = original.read_bytes()
+                assinatura = hashlib.md5(dados, usedforsecurity=False).hexdigest()
+                xmls, incompleto = arquivos.inspecionar_anexo(dados, original.name)
+                if incompleto:
+                    continue
+                selecionaveis = {}
+                for _, xml in xmls:
+                    info = arquivos.ler_xml(xml)
+                    if info is None or info.evento:
+                        continue
+                    if (not arquivos._destinos(info, [alvo]) or
+                            info.emissao and not inicio <= info.emissao <= fim):
+                        break
+                    if info.chave in importaveis and info.chave not in selecionados:
+                        sha256 = hashlib.sha256(xml).hexdigest()
+                        if importaveis[info.chave] == sha256:
+                            selecionaveis[info.chave] = {"arquivo": original.name, "sha256": sha256}
+                else:
+                    if selecionaveis or assinatura in esperados:
+                        arquivos_entrega[original.relative_to(raiz).as_posix()] = assinatura
+                        selecionados.update(selecionaveis)
+                        esperados.discard(assinatura)
             if esperados:
                 raise ValueError("Originais coletados ausentes na competência.")
+            if selecionados.keys() != importaveis.keys():
+                raise ValueError("XMLs selecionados para importação ausentes da entrega.")
             pasta_pdf = Path(resultado["pasta"]) / arquivos.PASTA_PDF
             pasta_pdf.relative_to(mes)
             if tipo in ("nfe_entrada", "nfe_saida") and arquivos.GERAR_PDF and resultado["notas"]:
@@ -915,7 +940,7 @@ class Executor:
             for nome_pdf in resultado["pdfs_cte_entrega"]:
                 pdf = arquivo_validado(pasta_pdf, nome_pdf)
                 arquivos_entrega[pdf.relative_to(raiz).as_posix()] = entrega_drive.assinatura(pdf)
-        return arquivos_entrega
+        return arquivos_entrega, {"competencia": competencia, "selecionados": selecionados}
 
 
 FINAIS = ("concluido", "sem_movimento", "erro")
@@ -1353,6 +1378,23 @@ class Robo:
                 continue
             if not self.portal.atualizar_tarefa_reservada(tarefa, {}):
                 continue
+            publicador = getattr(self, "entrega_drive", None)
+            if publicador:
+                try:
+                    retomada = publicador.retomar(tarefa, contexto)
+                except ArmazenamentoOcupado:
+                    self.portal.devolver_tarefa_reservada(tarefa)
+                    self.tarefas_atuais = [t for t in self.tarefas_atuais if t["id"] != tarefa["id"]]
+                    continue
+                except (OSError, ValueError) as erro:
+                    log.warning("Não foi possível verificar a entrega anterior de %s: %s", tarefa["id"], erro)
+                    mensagem = "A entrega anterior precisa de conferência antes de ser retomada."
+                    detalhes = {tipo: {"situacao": "erro", "mensagem": mensagem} for tipo in arquivos.expandir_tipos(tipos)}
+                    self._finalizar(tarefa, Resultado("erro", mensagem, detalhes=detalhes))
+                    continue
+                if retomada:
+                    self.tarefas_atuais = [t for t in self.tarefas_atuais if t["id"] != tarefa["id"]]
+                    continue
             grupos.setdefault((contexto.contexto_id, login, cifra, inicio, fim), []).append((tarefa, contexto, tipos))
 
         for (_, login, cifra, inicio, fim), grupo in grupos.items():

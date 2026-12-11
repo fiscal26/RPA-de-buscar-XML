@@ -33,7 +33,9 @@ def _ler(plano: Path, tipo: str) -> dict:
     try:
         dados = json.loads(plano.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        dados = {"antigos": {}, "ativos": {}, "em_reserva": []}
+        dados = {"antigos": {}, "ativos": {}, "em_reserva": [], "escopo_comprovado": True}
+    if not isinstance(dados.setdefault("escopo_comprovado", False), bool):
+        raise ValueError("Escopo de retirada inválido.")
     for caminho, assinaturas in dados["antigos"].items():
         _caminho_pdf(caminho, tipo)
         if not isinstance(assinaturas, list) or not all(re.fullmatch(r"[0-9a-f]{32}", s) for s in assinaturas):
@@ -87,11 +89,14 @@ def preparar(pasta_pdf: Path, tipo: str, hashes: dict[str, str], chaves: list[st
     estado = criar_subpasta_validada(mes, PASTA_ESTADO)
     caminho = arquivo_validado(estado, caminho.name)
     pendencia = _ler(caminho, tipo)
-    for rel, assinatura in _assinaturas(pasta_pdf, hashes).items():
+    partes = _assinaturas(pasta_pdf, hashes)
+    for rel, assinatura in partes.items():
         _caminho_pdf(rel, tipo)
         assinaturas = pendencia["antigos"].setdefault(rel, [])
         if assinatura not in assinaturas:
             assinaturas.append(assinatura)
+    if hashes and (not chaves or len(partes) != len(hashes)):
+        pendencia["escopo_comprovado"] = False
     pendencia["ativos"] = {}
     pendencia["chaves_anteriores"] = sorted(set(pendencia["chaves_anteriores"]) | set(chaves))
     pendencia["cancelamentos"] = {}
@@ -101,16 +106,12 @@ def preparar(pasta_pdf: Path, tipo: str, hashes: dict[str, str], chaves: list[st
     return caminho
 
 
-def confirmar(plano: Path, pasta_pdf: Path, tipo: str, hashes: dict[str, str], *,
-              chaves_canceladas: set[str], provas_cancelamento: dict[str, tuple[str, str]]) -> None:
-    """Autoriza a retirada somente após publicar o conjunto local completo."""
+def confirmar(plano: Path, tipo: str, ativos: dict[str, str], *, chaves_ativas: set[str],
+              cancelamentos: dict[str, tuple[str, str]], divergencias: dict[str, dict[str, str]]) -> None:
+    """Só autoriza a retirada quando cada chave do conjunto anterior tem uma disposição comprovada."""
     dados = _ler(plano, tipo)
-    ativos = _assinaturas(pasta_pdf, hashes)
-    if not ativos or len(ativos) != len(hashes):
-        return
-    canceladas = set(dados["chaves_anteriores"]) & chaves_canceladas
-    if not canceladas <= provas_cancelamento.keys():
-        return
+    faltantes = set(dados["chaves_anteriores"]) - chaves_ativas
+    em_conferencia = faltantes - cancelamentos.keys()
     for caminho, assinatura in ativos.items():
         _caminho_pdf(caminho, tipo)
         if caminho in dados["em_reserva"] or caminho not in dados["antigos"]:
@@ -121,31 +122,18 @@ def confirmar(plano: Path, pasta_pdf: Path, tipo: str, hashes: dict[str, str], *
         else:
             dados["antigos"].pop(caminho, None)
     if dados["antigos"]:
+        dados["chaves_anteriores"] = sorted(set(dados["chaves_anteriores"]) | chaves_ativas)
+        if not em_conferencia <= divergencias.keys():
+            gravar_json_atomico(plano, dados)
+            return
         dados["ativos"] = ativos
-        dados["chaves_anteriores"] = sorted(canceladas)
-        dados["cancelamentos"] = dict(provas_cancelamento[chave] for chave in sorted(canceladas))
-        dados["cancelamentos_confirmados"] = bool(canceladas)
+        dados["cancelamentos"] = dict(cancelamentos[chave] for chave in sorted(faltantes - em_conferencia))
+        dados["cancelamentos_confirmados"] = bool(dados["cancelamentos"])
+        dados["divergencias"] = {caminho: hash_ for chave in sorted(em_conferencia)
+                                for caminho, hash_ in divergencias[chave].items()}
         gravar_json_atomico(plano, dados)
-    else:
+    elif dados["escopo_comprovado"]:
         plano.unlink()
-
-
-def confirmar_cancelamento(plano: Path, tipo: str, origens: dict[str, tuple[str, str]]) -> None:
-    dados = _ler(plano, tipo)
-    chaves = set(dados["chaves_anteriores"])
-    if chaves and chaves <= origens.keys():
-        dados["cancelamentos"] = dict(origens[chave] for chave in sorted(chaves))
-        dados["cancelamentos_confirmados"] = True
-        gravar_json_atomico(plano, dados)
-
-
-def confirmar_divergencia(plano: Path, tipo: str, versoes: dict[str, dict[str, str]]) -> None:
-    """Registra as versões em disputa quando todas as chaves do DANFE anterior estão bloqueadas."""
-    dados = _ler(plano, tipo)
-    chaves = set(dados["chaves_anteriores"])
-    if chaves and chaves <= versoes.keys():
-        dados["divergencias"] = {caminho: hash_ for chave in sorted(chaves) for caminho, hash_ in versoes[chave].items()}
-        gravar_json_atomico(plano, dados)
 
 
 def _plano_do_mes(pasta_mes: Path, tipo: str) -> dict | None:
@@ -159,7 +147,7 @@ def _plano_do_mes(pasta_mes: Path, tipo: str) -> dict | None:
 
 def reconciliacao_pendente(pasta_mes: Path, tipo: str) -> bool:
     dados = _plano_do_mes(pasta_mes, tipo)
-    return bool(dados and dados["antigos"])
+    return bool(dados and (dados["antigos"] or not dados["escopo_comprovado"]))
 
 
 def substituicao_pendente(pasta_mes: Path, tipo: str, relativo: str) -> bool:
@@ -191,8 +179,9 @@ def _mover(origem: str, destino: str) -> None:
     _rclone("moveto", "--immutable", "--drive-skip-shortcuts", origem, destino)
 
 
-def _endereco_reserva(origem: str, reserva: str) -> tuple[str, str]:
-    nome = hashlib.sha256(origem.encode()).hexdigest() + ".pdf"
+def _endereco_reserva(origem: str, reserva: str, assinatura: str = "") -> tuple[str, str]:
+    identidade = f"{origem}\n{assinatura}" if assinatura else origem
+    nome = hashlib.sha256(identidade.encode()).hexdigest() + ".pdf"
     return nome, f"{reserva}/{nome}"
 
 
@@ -217,50 +206,73 @@ def _reservar(plano: Path, dados: dict, caminho: str, origem: str, reservado: st
     _mover(origem, reservado)
 
 
+def _reservas_do_caminho(origem: str, reserva: str, conhecidos: list[str]):
+    guardados = _listar_pdfs(reserva)
+    # O endereço sem assinatura recupera movimentos iniciados com o formato anterior.
+    for assinatura in [*reversed(conhecidos), ""]:
+        nome, caminho = _endereco_reserva(origem, reserva, assinatura)
+        if hashes := guardados.get(nome):
+            yield nome, caminho, hashes, assinatura
+
+
 def _reservar_para_troca(plano: Path, dados: dict, caminho: str, esperado: str,
                          destino_mes: str, reserva: str) -> bool:
     origem = f"{destino_mes}/{caminho}"
     pasta, nome = origem.rsplit("/", 1)
-    nome_reserva, reservado = _endereco_reserva(origem, reserva)
     conhecidos = dados["antigos"][caminho]
+    for nome_reserva, reservado, guardados, assinatura in _reservas_do_caminho(origem, reserva, conhecidos):
+        if len(guardados) != 1:
+            return False
+        if guardados[0] not in conhecidos or assinatura and guardados != [assinatura]:
+            _restaurar(origem, reservado, nome_reserva)
+            return False
     atuais = _listar_pdfs(pasta).get(nome, [])
-    guardados = _listar_pdfs(reserva).get(nome_reserva, [])
-    if atuais == [esperado]:
+    if not atuais or atuais == [esperado]:
         return True
-    if not atuais and not guardados:
-        return True  # o conjunto anterior ainda não chegou ao destino
-    if not guardados and len(atuais) == 1 and atuais[0] in conhecidos:
-        _reservar(plano, dados, caminho, origem, reservado)
-        guardados = _listar_pdfs(reserva).get(nome_reserva, [])
-        if not guardados:
-            raise OSError("Não foi possível confirmar o DANFE anterior na reserva.")
-        atuais = _listar_pdfs(pasta).get(nome, [])
-    if len(guardados) != 1:
+    if len(atuais) != 1 or atuais[0] not in conhecidos:
         return False
-    if guardados[0] not in conhecidos:
-        _restaurar(origem, reservado, nome_reserva)
+    nome_reserva, reservado = _endereco_reserva(origem, reserva, atuais[0])
+    if _listar_pdfs(reserva).get(nome_reserva):
+        return False  # já existe outra cópia reservada; preserve os dois objetos
+    _reservar(plano, dados, caminho, origem, reservado)
+    guardados = _listar_pdfs(reserva).get(nome_reserva, [])
+    if not guardados:
+        raise OSError("Não foi possível confirmar o DANFE anterior na reserva.")
+    if guardados != atuais:
+        if len(guardados) == 1:
+            _restaurar(origem, reservado, nome_reserva)
         return False
-    return not atuais or atuais == [esperado]
+    return not _listar_pdfs(pasta).get(nome)
 
 
 def _restaurar_sem_substituto(dados: dict, substituicoes: list, destino_mes: str, reserva: str) -> None:
     pendentes = []
-    for caminho, _, esperado in substituicoes:
+    for caminho, _, _ in substituicoes:
         origem = f"{destino_mes}/{caminho}"
         pasta, nome = origem.rsplit("/", 1)
-        atuais = _listar_pdfs(pasta).get(nome, [])
-        if esperado in atuais:
-            return  # O conjunto novo já começou a aparecer. A versão anterior fica na reserva.
-        if not atuais and caminho in dados["em_reserva"]:
-            pendentes.append(origem)
-    for origem in pendentes:
-        nome, reservado = _endereco_reserva(origem, reserva)
-        if len(_listar_pdfs(reserva).get(nome, [])) == 1:
-            _restaurar(origem, reservado, nome)
+        if _listar_pdfs(pasta).get(nome):
+            return  # Preserva as reservas quando já existe parte visível de uma geração.
+        conhecidos = dados["antigos"][caminho]
+        guardados = list(_reservas_do_caminho(origem, reserva, conhecidos))
+        if len(conhecidos) != 1 or len(guardados) != 1:
+            return  # Não há evidência de um único conjunto anterior restaurável por inteiro.
+        nome_reserva, reservado, hashes, _ = guardados[0]
+        if hashes != conhecidos:
+            return
+        pendentes.append((origem, reservado, nome_reserva))
+    for origem, reservado, nome_reserva in pendentes:
+        _restaurar(origem, reservado, nome_reserva)
 
 
 def _publicar_substituicoes(plano: Path, dados: dict, substituicoes: list,
                             destino_mes: str, reserva: str) -> bool:
+    # Resolva conflitos já visíveis antes de abrir a primeira lacuna no conjunto entregue.
+    for caminho, _, esperado in substituicoes:
+        origem = f"{destino_mes}/{caminho}"
+        pasta, nome = origem.rsplit("/", 1)
+        atuais = _listar_pdfs(pasta).get(nome, [])
+        if atuais and atuais != [esperado] and (len(atuais) != 1 or atuais[0] not in dados["antigos"][caminho]):
+            return False
     try:
         for caminho, _, esperado in substituicoes:
             if not _reservar_para_troca(plano, dados, caminho, esperado, destino_mes, reserva):
@@ -290,9 +302,28 @@ def _confirmados_no_drive(raiz: str, arquivos: dict[str, str]) -> bool:
     return True
 
 
+def _guardar_anterior(plano: Path, dados: dict, caminho: str, origem: str, reserva: str,
+                      atuais: list[str]) -> bool:
+    if not atuais:
+        return True
+    if len(atuais) != 1 or atuais[0] not in dados["antigos"][caminho]:
+        log.warning("PDF superado com identidade não confirmada: %s", origem)
+        return False
+    nome_reserva, reservado = _endereco_reserva(origem, reserva, atuais[0])
+    if _listar_pdfs(reserva).get(nome_reserva):
+        return False
+    _reservar(plano, dados, caminho, origem, reservado)
+    if not _listar_pdfs(reserva).get(nome_reserva):
+        raise OSError("Não foi possível confirmar o PDF movido para a reserva.")
+    return True
+
+
 def _retirar(plano: Path, tipo: str, destino_mes: str, reserva: str) -> None:
     dados = _ler(plano, tipo)
     if not (dados["ativos"] or dados["cancelamentos"] or dados["divergencias"]):
+        return
+    if not dados["escopo_comprovado"] or not dados["chaves_anteriores"]:
+        log.warning("A retirada de DANFE precisa de comprovação do conjunto anterior: %s", plano)
         return
     if dados["cancelamentos"] and not dados["cancelamentos_confirmados"]:
         log.warning("A retirada por cancelamento precisa de nova apuração fiscal: %s", plano)
@@ -330,49 +361,33 @@ def _retirar(plano: Path, tipo: str, destino_mes: str, reserva: str) -> None:
     listas.clear()
 
     for caminho, conhecidos in list(dados["antigos"].items()):
-        # O caminho pode voltar a ser ativo. Uma possível reserva fica rastreada
-        # no plano até que seus bytes possam ser conferidos ou restaurados.
-        voltou = caminho in dados["ativos"] or (plano.parent.parent / caminho).exists()
-        if voltou and caminho not in dados["em_reserva"]:
-            if caminho in dados["ativos"]:
-                del dados["antigos"][caminho]
-                gravar_json_atomico(plano, dados)
-            continue
         origem = f"{destino_mes}/{caminho}"
-        nome_reserva, reservado = _endereco_reserva(origem, reserva)
-        hashes_reserva = _listar_pdfs(reserva).get(nome_reserva, [])
-        if not hashes_reserva and not voltou:
-            hashes = assinaturas(caminho)
-            if hashes and (len(hashes) != 1 or hashes[0] not in conhecidos):
-                log.warning("PDF superado com identidade não confirmada: %s", origem)
-                if ((dados["cancelamentos"] or dados["divergencias"]) and len(hashes) == 1
-                        and re.fullmatch(r"[0-9a-f]{32}", hashes[0])):
-                    del dados["antigos"][caminho]
-                    if caminho in dados["em_reserva"]:
-                        dados["em_reserva"].remove(caminho)
-                    gravar_json_atomico(plano, dados)
+        if caminho not in dados["ativos"]:
+            if (plano.parent.parent / caminho).exists():
                 continue
-            if hashes:
-                _reservar(plano, dados, caminho, origem, reservado)
-                hashes_reserva = _listar_pdfs(reserva).get(nome_reserva, [])
-                if not hashes_reserva:
-                    raise OSError("Não foi possível confirmar o PDF movido para a reserva.")
-        if hashes_reserva:
+            if not _guardar_anterior(plano, dados, caminho, origem, reserva, assinaturas(caminho)):
+                continue
+        retirar = True
+        for nome_reserva, reservado, hashes_reserva, assinatura in _reservas_do_caminho(origem, reserva, conhecidos):
             if len(hashes_reserva) != 1:
                 log.error("Mais de um objeto na reserva de retirada: %s", reservado)
-                continue
-            if hashes_reserva[0] not in conhecidos:
+                retirar = False
+                break
+            if hashes_reserva[0] not in conhecidos or assinatura and hashes_reserva != [assinatura]:
                 # O arquivo pode ter sido trocado na pasta compartilhada entre a
                 # listagem e o movimento. Nunca enviar esses bytes à lixeira.
                 _restaurar(origem, reservado, nome_reserva)
                 log.warning("Arquivo do escritório encontrado durante a retirada: %s", origem)
-                continue
+                retirar = False
+                break
             if not (_confirmados_no_drive(destino_mes, dados["ativos"]) and provas_confirmadas()):
-                if caminho not in dados["ativos"]:
+                if caminho not in dados["ativos"] and len(conhecidos) == 1:
                     _restaurar(origem, reservado, nome_reserva)
                 raise OSError("A confirmação no Drive mudou durante a retirada do DANFE. A pendência foi preservada.")
             _rclone("deletefile", "--drive-skip-shortcuts", "--drive-use-trash=true", reservado)
             log.info("DANFE superado retirado do destino: %s", origem)
+        if not retirar:
+            continue
         del dados["antigos"][caminho]
         if caminho in dados["em_reserva"]:
             dados["em_reserva"].remove(caminho)

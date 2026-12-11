@@ -103,9 +103,48 @@ def test_colisao_ou_nomes_duplicados_bloqueiam_a_publicacao(tmp_path, monkeypatc
         assert estados[-1]['mensagem'] == entrega_drive.CONFLITO
         assert 'status' not in estados[-1]
 
-    # Cancelamento ou perda de reserva impede a publicação e remove a tentativa da fila.
+    # Recusa da reserva impede a publicação, mas conserva os arquivos para uma nova tentativa da tarefa.
     entrega.processar(lambda tarefa_atual, campos: False)
     assert not list(entrega.fila.glob('*.json'))
+    assert list(entrega.suspensas.glob('*.json')) == [entrega.suspensas / f"{tarefa['tentativa_id']}.json"]
+
+
+def test_reserva_expirada_retoma_entrega_com_a_nova_tentativa(tmp_path, monkeypatch):
+    entrega = entrega_drive.EntregaDrive(tmp_path, 'gdrive:teste')
+    lote = _lote(entrega)
+    tarefa = _tarefa()
+    _finalizar(entrega, tarefa, lote)
+    remotos, copias, estados = {}, [], []
+
+    def listar(pasta):
+        prefixo = pasta + '/'
+        return {rel.removeprefix(prefixo): [hash_] for rel, hash_ in remotos.items() if rel.startswith(prefixo)}
+
+    def copiar(_, *args):
+        origem, destino = args[-2:]
+        remotos[destino] = entrega_drive.assinatura(Path(origem))
+        copias.append(destino)
+
+    monkeypatch.setattr(entrega_drive, 'listar_arquivos_remotos', listar)
+    monkeypatch.setattr(entrega_drive, 'rclone', copiar)
+    entrega.processar(lambda _, campos: bool(campos) or not copias)
+    assert len(copias) == 1
+    assert list(entrega.suspensas.glob('*.json'))
+
+    entrega = entrega_drive.EntregaDrive(tmp_path, 'gdrive:teste')
+    nova = {**tarefa, 'tentativa_id': str(uuid4())}
+    assert not entrega.retomar({**nova, 'id': str(uuid4())}, contexto=None)
+    assert entrega.retomar(nova, contexto=None)
+
+    def atualizar(tentativa, campos):
+        assert tentativa['tentativa_id'] == nova['tentativa_id']
+        estados.append(deepcopy(campos))
+        return True
+
+    entrega.processar(atualizar)
+    assert len(copias) == 2
+    assert estados[-1]['status'] == 'concluido'
+    assert not list(entrega.fila.rglob('*.json'))
 
 
 def test_envia_os_bytes_conferidos_mesmo_se_a_origem_mudar(tmp_path, monkeypatch):

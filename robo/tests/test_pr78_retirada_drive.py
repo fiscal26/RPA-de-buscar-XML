@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import subprocess
@@ -210,3 +211,142 @@ def test_plano_antigo_de_cancelamento_precisa_ser_revalidado(tmp_path_factory, d
     assert drive_pdfs.reconciliar(raiz, str(destino)) == 0
     assert anterior.read_bytes() == bytes_anteriores
     assert plano.exists()
+
+
+def test_tentativa_antiga_exibe_danfe_substituido_sem_republicar(tmp_path_factory, drive_local):
+    raiz = tmp_path_factory.mktemp('atf')
+    destino = tmp_path_factory.mktemp('drive')
+    publicador = entrega_drive.EntregaDrive(raiz, str(destino))
+    with abrir_empresa(raiz, CTX) as empresa:
+        _rodar(empresa, [1])
+        anterior = next(_pdfs(empresa).glob('*.pdf'))
+        original = next(anterior.parents[2].glob('*.xml'))
+        caminhos = {p.relative_to(raiz).as_posix(): entrega_drive.assinatura(p) for p in (original, anterior)}
+        tarefa = {'id': str(uuid4()), 'tentativa_id': str(uuid4())}
+        campos = {'status': 'concluido', 'detalhes': {'nfe_saida': {'situacao': 'concluido'}}}
+        publicador.registrar(tarefa, campos, {'nfe_saida': caminhos})
+        _rodar(empresa, [1, 2])
+        seguinte = next(_pdfs(empresa).glob('*.pdf'))
+    drive_local(raiz, destino)
+    assert drive_pdfs.reconciliar(raiz, str(destino)) == 0
+
+    estados = []
+
+    def atualizar(_, dados):
+        estados.append(dados)
+        return True
+
+    publicador.processar(atualizar)
+    assert estados[-1]['status'] == 'erro'
+    assert estados[-1]['detalhes']['nfe_saida']['situacao'] == 'superado'
+    assert (destino / seguinte.relative_to(raiz)).read_bytes() == seguinte.read_bytes()
+    assert not (destino / anterior.relative_to(raiz)).exists()
+    assert (destino / original.relative_to(raiz)).read_bytes() == original.read_bytes()
+    assert not list(publicador.fila.glob('*.json'))
+
+
+@pytest.mark.parametrize("endereco_legado", [False, True])
+def test_tres_geracoes_com_parte_interrompida_convergem_no_drive(
+    tmp_path_factory, drive_local, monkeypatch, endereco_legado,
+):
+    raiz = tmp_path_factory.mktemp("geracoes")
+    destino = tmp_path_factory.mktemp("dr78")
+    tipo = "NF-e Saida"
+    chave = "1" * 44
+    nomes = [f"{tipo} - parte {i} de 2.pdf" for i in (1, 2)]
+
+    def gerar(pasta, geracao):
+        partes = {}
+        for i, nome in enumerate(nomes, 1):
+            caminho = pasta / nome
+            dados = _pdf(1000 + geracao * 10 + i)
+            caminho.write_bytes(dados)
+            partes[nome] = hashlib.sha256(dados).hexdigest()
+        return partes
+
+    def confirmar(plano, pasta, partes):
+        drive_pdfs.confirmar(plano, tipo, drive_pdfs._assinaturas(pasta, partes),
+                             chaves_ativas={chave}, cancelamentos={}, divergencias={})
+
+    with abrir_empresa(raiz, CTX) as empresa:
+        pasta = empresa / "112026" / tipo / "PDF"
+        pasta.mkdir(parents=True)
+        g0 = gerar(pasta, 0)
+    drive_local(raiz, destino)
+    pasta_destino = destino / pasta.relative_to(raiz)
+    reserva = destino / "_diagnostico" / "retirada-danfe"
+    if endereco_legado:
+        anteriores = {nome: (pasta_destino / nome).read_bytes() for nome in nomes}
+
+    with abrir_empresa(raiz, CTX):
+        plano = drive_pdfs.preparar(pasta, tipo, g0, [chave])
+        g1 = gerar(pasta, 1)
+        confirmar(plano, pasta, g1)
+
+    rclone = drive_pdfs._rclone
+
+    def falhar_segunda_parte(*args):
+        if args[0] == "copyto" and args[-1].endswith(nomes[1]):
+            raise OSError("interrupção da segunda parte")
+        return rclone(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(drive_pdfs, "_rclone", falhar_segunda_parte)
+        assert drive_pdfs.reconciliar(raiz, str(destino)) == 1
+    assert [p.name for p in pasta_destino.glob("*.pdf")] == nomes[:1]
+    assert (pasta_destino / nomes[0]).read_bytes() == (pasta / nomes[0]).read_bytes()
+    assert len(list(reserva.glob("*.pdf"))) == 2
+
+    if endereco_legado:
+        for nome, dados in anteriores.items():
+            origem = str(pasta_destino / nome)
+            checksum = hashlib.md5(dados, usedforsecurity=False).hexdigest()
+            novo, _ = drive_pdfs._endereco_reserva(origem, str(reserva), checksum)
+            antigo, _ = drive_pdfs._endereco_reserva(origem, str(reserva))
+            (reserva / novo).rename(reserva / antigo)
+
+    with abrir_empresa(raiz, CTX):
+        plano = drive_pdfs.preparar(pasta, tipo, g1, [chave])
+        g2 = gerar(pasta, 2)
+        confirmar(plano, pasta, g2)
+    esperados = {nome: (pasta / nome).read_bytes() for nome in nomes}
+    for _ in range(2):
+        assert drive_pdfs.reconciliar(raiz, str(destino)) == 0
+        assert {p.name: p.read_bytes() for p in pasta_destino.glob("*.pdf")} == esperados
+        assert not plano.exists()
+        assert not list(reserva.glob("*.pdf"))
+
+
+def test_colisao_na_segunda_parte_preserva_a_primeira_visivel(tmp_path_factory, drive_local):
+    raiz = tmp_path_factory.mktemp("colisao")
+    destino = tmp_path_factory.mktemp("dr78")
+    tipo = "NF-e Saida"
+    chave = "1" * 44
+    nomes = [f"{tipo} - parte {i} de 2.pdf" for i in (1, 2)]
+
+    def gerar(pasta, base):
+        partes = {}
+        for i, nome in enumerate(nomes, 1):
+            dados = _pdf(base + i)
+            (pasta / nome).write_bytes(dados)
+            partes[nome] = hashlib.sha256(dados).hexdigest()
+        return partes
+
+    with abrir_empresa(raiz, CTX) as empresa:
+        pasta = empresa / "112026" / tipo / "PDF"
+        pasta.mkdir(parents=True)
+        antigos = gerar(pasta, 1000)
+    drive_local(raiz, destino)
+    pasta_destino = destino / pasta.relative_to(raiz)
+    (pasta_destino / nomes[1]).write_bytes(_pdf(900))
+    esperados = {p.name: p.read_bytes() for p in pasta_destino.glob("*.pdf")}
+    with abrir_empresa(raiz, CTX):
+        plano = drive_pdfs.preparar(pasta, tipo, antigos, [chave])
+        partes = gerar(pasta, 2000)
+        drive_pdfs.confirmar(plano, tipo, drive_pdfs._assinaturas(pasta, partes),
+                             chaves_ativas={chave}, cancelamentos={}, divergencias={})
+
+    assert drive_pdfs.reconciliar(raiz, str(destino)) == 0
+    assert {p.name: p.read_bytes() for p in pasta_destino.glob("*.pdf")} == esperados
+    assert plano.exists()
+    assert not list((destino / "_diagnostico" / "retirada-danfe").glob("*.pdf"))

@@ -43,6 +43,7 @@ export const SITUACAO: Record<string, { nome: string; classe: string }> = {
   aguardando_drive: { nome: "Aguardando o Drive", classe: "st-alerta" },
   concluido: { nome: "Concluído", classe: "st-ok" },
   sem_movimento: { nome: "Sem movimento", classe: "st-calmo" },
+  superado: { nome: "Substituído", classe: "st-neutro" },
   erro: { nome: "Erro", classe: "st-erro" },
   cancelado: { nome: "Cancelado", classe: "st-neutro" },
 };

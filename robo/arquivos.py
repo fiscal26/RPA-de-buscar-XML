@@ -845,12 +845,11 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         _registrar_divergencias(pasta_validada, pasta_mes, nome_tipo, competencia, divergencias)
         if divergencias else (None, {})
     )
+    importaveis = {info.chave: hashlib.sha256(dados).hexdigest()
+                   for info, dados in conciliadas if info.situacao in ("100", "150") and not ilegiveis}
     if conferencia:
         conferencia["a_conferir"] = sorted(divergencias)
-        conferencia["importaveis"] = {
-            info.chave: hashlib.sha256(dados).hexdigest()
-            for info, dados in conciliadas if info.situacao in ("100", "150") and not ilegiveis
-        }
+        conferencia["importaveis"] = importaveis
     novo_nome = f"{nome_tipo} - {reais(valor)}" if notas and not divergencias else nome_tipo
     pasta, pdfs = pasta_atual, 0
     relatorio = {"sem_pdf": [], "refeitos": []}  # o que o escritório não encontra em PDF e o que o robô refez
@@ -873,15 +872,17 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
                     if conferencia:
                         conferencia["pdf_incompleto"] = incompleto
                     if plano_drive and not incompleto:
-                        if registro.get("xml_sha256") == _assinaturas_xml_nfe(conciliadas):
+                        if registro.get("xml_sha256") == _assinaturas_xml_nfe(conciliadas) and not ilegiveis:
                             origens = _provas_cancelamento(pasta_mes, nome_tipo, competencia, canceladas) if canceladas else {}
-                            drive_pdfs.confirmar(plano_drive, pasta_pdf, nome_tipo, registro["partes_sha256"],
-                                                 chaves_canceladas=canceladas, provas_cancelamento=origens)
-                elif plano_drive and canceladas and not divergencias and not ilegiveis:
+                            hashes = registro["partes_sha256"]
+                            partes_drive = drive_pdfs._assinaturas(pasta_pdf, hashes)
+                            if len(partes_drive) == len(hashes):
+                                drive_pdfs.confirmar(plano_drive, nome_tipo, partes_drive, chaves_ativas=chaves_pdf,
+                                                     cancelamentos=origens, divergencias=provas_divergencia)
+                elif plano_drive and not ilegiveis and (not conferencia or conferencia["aviso_gravado"]):
                     provas = _provas_cancelamento(pasta_mes, nome_tipo, competencia, canceladas)
-                    drive_pdfs.confirmar_cancelamento(plano_drive, nome_tipo, provas)
-                elif plano_drive and conferencia and conferencia["aviso_gravado"] and not conciliadas and not ilegiveis:
-                    drive_pdfs.confirmar_divergencia(plano_drive, nome_tipo, provas_divergencia)
+                    drive_pdfs.confirmar(plano_drive, nome_tipo, {}, chaves_ativas=set(),
+                                         cancelamentos=provas, divergencias=provas_divergencia)
     except (IdentidadeArmazenamentoInvalida, OSError):
         if not conferencia:
             raise
@@ -896,6 +897,7 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         conferencia["pdf_incompleto"] = True
     return {"novos": novos, "repetidos": repetidos, "notas": notas, "valor": valor, "pasta": str(pasta),
             "pasta_zip": str(pasta_mes), "pdfs": pdfs, "ilegiveis": ilegiveis, "conferencia_xml": conferencia,
+            "importaveis": importaveis,
             "pdfs_cte_entrega": [f"{info.chave}.pdf" for info, _ in conciliadas
                                  if GERAR_PDF and info.modelo == "57" and info.situacao in ("100", "150")],
             "pdf_pendente": relatorio["sem_pdf"], "pdf_refeitos": relatorio["refeitos"]}
