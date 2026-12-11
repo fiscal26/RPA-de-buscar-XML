@@ -1584,6 +1584,9 @@ a.item-menu .icone { color: var(--suave); }
 .series-topo { display: flex; align-items: flex-start; gap: 0.6rem 0.9rem; padding: 1rem 1.15rem 0.85rem; flex-wrap: wrap; }
 .series-topo > div { flex: 1 1 260px; min-width: 0; }
 .series-topo p { margin: 0.15rem 0 0; font-size: 0.86rem; }
+.selo-beta { display: inline-block; margin-left: 0.4rem; padding: 0.05rem 0.4rem; border-radius: 4px; font-size: 0.65rem; font-weight: 700;
+  letter-spacing: 0.04em; text-transform: uppercase; vertical-align: middle; background: var(--carbono); color: var(--forte); }
+.estado-vago { display: block; margin-top: 0.25rem; }
 .selo-modelo { flex: none; font-size: 0.72rem; font-weight: 700; padding: 0.3rem 0.55rem; border-radius: 6px; background: var(--carbono); color: var(--forte);
   margin-top: 0.15rem; letter-spacing: 0.02em; }
 .lista-series { list-style: none; margin: 0 1.15rem; padding: 0; border: 1px solid var(--linha); border-radius: 10px; }

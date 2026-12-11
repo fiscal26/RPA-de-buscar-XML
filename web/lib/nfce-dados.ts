@@ -63,7 +63,7 @@ export async function carregarNotasNfce(supabase: SupabaseClient, de: string, at
 
 export async function carregarSeriesNfce(supabase: SupabaseClient, monitorId: string): Promise<SerieNfce[]> {
   const { data, error } = await supabase.from("xml_nfce_series")
-    .select("monitor_id, serie, maior_numero, menor_consultado, vagos, atualizado_em").eq("monitor_id", monitorId).order("serie");
+    .select("monitor_id, serie, maior_numero, menor_consultado, vagos, vagos_estado, atualizado_em").eq("monitor_id", monitorId).order("serie");
   if (error) {
     if (semTabela(error.code)) return [];
     throw new Error(`Séries do Monitor NFC-e: ${error.message}`);

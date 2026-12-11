@@ -4,14 +4,15 @@ import { useActionState, useRef } from "react";
 import Icone from "@/components/Icones";
 import { dataBR } from "@/lib/documentos";
 import type { SerieEmitidas } from "@/lib/nfe-emitidas";
+import { classificarVagos, parcialAteNumero, rotuloVagos } from "@/lib/vagos";
 import { alternarSerie, salvarEmitidas } from "../actions";
 
 /**
  * Captura por série: a nota de referência de cada série, até onde a numeração foi conferida, ligar ou desligar a
  * série e acrescentar outra (ou trocar a referência) pela chave ou pelo XML de uma NF-e emitida.
  */
-export default function SeriesEmitidas({ empresaId, series, gerencia, ie }: {
-  empresaId: string; series: SerieEmitidas[]; gerencia: boolean; ie?: string;
+export default function SeriesEmitidas({ empresaId, series, gerencia, ie, hoje, numerosPorSerie }: {
+  empresaId: string; series: SerieEmitidas[]; gerencia: boolean; ie?: string; hoje: string; numerosPorSerie: Record<string, number[]>;
 }) {
   const [estado, acao, enviando] = useActionState(salvarEmitidas, undefined);
   const form = useRef<HTMLFormElement>(null);
@@ -44,16 +45,26 @@ export default function SeriesEmitidas({ empresaId, series, gerencia, ie }: {
                     {s.atualizado_em && ` · desde ${dataBR(s.atualizado_em.slice(0, 10))}`}
                   </small>
                 </span>
-                {s.vagos.length > 0 && (
-                  <details className="detalhe-vago">
-                    <summary className="status st-alerta">{s.vagos.length === 1 ? `nº ${s.vagos[0]} vago` : `${s.vagos.length} números vagos`}</summary>
-                    <div className="menu-suspenso alinhar-direita texto-vago">
-                      <p><strong>Série {Number(s.serie)}:</strong> {s.vagos.slice(0, 30).join(", ")}{s.vagos.length > 30 ? "…" : ""}</p>
-                      <p className="suave">A SEFAZ respondeu que estes números não existem. Costuma ser nota rejeitada ou número pulado: o emitente
-                        deve inutilizar o número (confira no emissor ou na EFD, C100 com COD_SIT 05). O robô confere de novo a cada consulta.</p>
-                    </div>
-                  </details>
-                )}
+                {(() => {
+                  const ate = parcialAteNumero(s.menor_consultado, numerosPorSerie[s.serie] ?? []);
+                  return ate ? <span className="status st-alerta" title="A leitura da numeração ainda não chegou ao começo da competência. Só avisa: o robô continua de onde parou.">
+                    competência parcial até o nº {ate}</span> : null;
+                })()}
+                {s.vagos.length > 0 && (() => {
+                  const { pendentes, encerrados } = classificarVagos(s.vagos, s.vagos_estado, hoje);
+                  return (
+                    <details className="detalhe-vago">
+                      <summary className="status st-alerta">{rotuloVagos(pendentes, encerrados)}</summary>
+                      <div className="menu-suspenso alinhar-direita texto-vago">
+                        {pendentes.length > 0 && <p><strong>Série {Number(s.serie)}, pendentes de reconsulta:</strong> {pendentes.slice(0, 30).join(", ")}{pendentes.length > 30 ? "…" : ""}</p>}
+                        {encerrados.length > 0 && <p><strong>Série {Number(s.serie)}, encerrados:</strong> {encerrados.slice(0, 30).join(", ")}{encerrados.length > 30 ? "…" : ""}</p>}
+                        <p className="suave">A SEFAZ respondeu que estes números não existem. Costuma ser nota rejeitada ou número pulado: o emitente
+                          deve inutilizar o número (confira no emissor ou na EFD, C100 com COD_SIT 05). O robô confere uma vez por dia até o fim da
+                          competência (visto nos dias 29 a 31, até o dia 2 do mês seguinte); depois o número fica encerrado.</p>
+                      </div>
+                    </details>
+                  );
+                })()}
                 <span className={`status ${s.ativa ? "st-ok" : "st-neutro"}`}>{s.ativa ? "Capturando" : "Pausada"}</span>
                 {gerencia && (
                   <form action={alternarSerie}>
@@ -87,7 +98,7 @@ export default function SeriesEmitidas({ empresaId, series, gerencia, ie }: {
                 onChange={(e) => { if (e.currentTarget.files?.length) form.current?.requestSubmit(); }} />
             </label>
           </div>
-          <small id="dica-referencia" className="suave">1 NF-e emitida por série · do mês atual ou dos 2 anteriores</small>
+          <small id="dica-referencia" className="suave">1 NF-e por série · emitida nos últimos 30 dias</small>
           {estado?.erro && <span className="erro-campo" role="alert">{estado.erro}</span>}
           {estado?.ok && <span className="ok-campo" role="status">{estado.ok}</span>}
         </form>

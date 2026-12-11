@@ -1,0 +1,33 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { prazoDoVago, classificarVagos, parcialAteNumero, rotuloVagos } = require('../lib/vagos.ts');
+
+test('prazo do vago: fim da competência; visto nos dias 29 a 31, dia 2 do mês seguinte', () => {
+  assert.equal(prazoDoVago('2026-12-10'), '2026-12-31');
+  assert.equal(prazoDoVago('2026-02-28'), '2026-02-28');
+  assert.equal(prazoDoVago('2026-12-29'), '2027-01-02');
+  assert.equal(prazoDoVago('2026-12-31'), '2027-01-02');
+  assert.equal(prazoDoVago('2028-02-29'), '2028-03-02');
+  assert.equal(prazoDoVago('lixo'), '');
+});
+
+test('vago pendente ou encerrado; vago sem registro conta como pendente', () => {
+  const estado = { 10: { visto: '2026-11-10' }, 11: { visto: '2026-12-01' }, 12: { visto: '2026-12-29' }, 13: { encerrado: true } };
+  assert.deepEqual(classificarVagos([13, 12, 11, 10, 14], estado, '2026-12-11'), { pendentes: [11, 12, 14], encerrados: [10, 13] });
+  assert.deepEqual(classificarVagos([12], estado, '2027-01-02').pendentes, [12], 'visto no dia 29: vale até o dia 2');
+  assert.deepEqual(classificarVagos([12], estado, '2027-01-03').encerrados, [12]);
+  assert.deepEqual(classificarVagos([5], null, '2026-12-11'), { pendentes: [5], encerrados: [] });
+});
+
+test('cobertura parcial da competência: só quando a leitura ainda não saiu do mês', () => {
+  assert.equal(parcialAteNumero(2551, [2560, 2570, 2583]), null, 'passou do começo do mês');
+  assert.equal(parcialAteNumero(2560, [2560, 2570]), 2560, 'o menor conferido já é do mês: parcial até o nº 2560');
+  assert.equal(parcialAteNumero(1, [1, 2]), null, 'começou no nº 1');
+  assert.equal(parcialAteNumero(null, [5]), null);
+  assert.equal(parcialAteNumero(2551, []), null);
+});
+
+test('rótulo dos vagos', () => {
+  assert.equal(rotuloVagos([4], []), 'nº 4 pendente de reconsulta');
+  assert.equal(rotuloVagos([4, 5], [9]), '2 números pendentes de reconsulta · nº 9 encerrado');
+});

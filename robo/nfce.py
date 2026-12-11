@@ -25,7 +25,7 @@ import random
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from armazenamento import (
     ContextoArmazenamento, abrir_empresa, arquivo_validado, criar_subpasta_validada,
@@ -200,18 +200,54 @@ class EstadoSerie:
     conhecidos: set[int] = field(default_factory=set)
     achadas: dict[int, str] = field(default_factory=dict)        # número -> chave, nesta rodada
     reaproveitadas: set[int] = field(default_factory=set)
+    vagos_estado: dict = field(default_factory=dict)  # "número" -> {"visto", "ultima", "encerrado"} (datas AAAA-MM-DD, Fortaleza)
 
     def para_portal(self) -> dict:
         return {"serie": self.serie, "maior_numero": self.maior_numero, "menor_consultado": self.menor_consultado,
-                "vagos": sorted(set(self.vagos))}
+                "vagos": sorted(set(self.vagos)), "vagos_estado": self.vagos_estado}
 
 
-def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolerancia: int = 5) -> None:
+def hoje_fortaleza() -> date:
+    return datetime.now(_FUSO).date()
+
+
+def prazo_do_vago(visto: date) -> date:
+    """Última data em que o número vago é reconsultado (PO-78-17): o fim da competência em que foi visto. Visto nos dias
+    29, 30 ou 31, a última consulta é no dia 2 do mês seguinte, mesmo que não seja dia útil."""
+    primeiro_do_proximo = (visto.replace(day=1) + timedelta(days=32)).replace(day=1)
+    return primeiro_do_proximo + timedelta(days=1) if visto.day >= 29 else primeiro_do_proximo - timedelta(days=1)
+
+
+def _data(texto) -> date | None:
+    try:
+        return date.fromisoformat(str(texto))
+    except (TypeError, ValueError):
+        return None
+
+
+def vagos_a_reconsultar(s: EstadoSerie, hoje: date) -> list[int]:
+    """Vagos pendentes: uma reconsulta por dia, só até o prazo. Vago sem registro (anterior a esta regra) começa hoje."""
+    saida = []
+    for n in sorted(set(s.vagos)):
+        e = s.vagos_estado.get(str(n)) or {}
+        visto = _data(e.get("visto")) or hoje
+        ultima = _data(e.get("ultima"))
+        if e.get("encerrado") or hoje > prazo_do_vago(visto):
+            continue
+        if ultima is None or ultima < hoje:
+            saida.append(n)
+    return saida
+
+
+def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolerancia: int = 5, hoje: date | None = None) -> None:
     """Atualiza `s` com as notas novas da série. Uma Pausa no meio deixa `s` com o progresso até ali."""
     ref = int(s.referencia[25:34])
+    hoje = hoje or hoje_fortaleza()
     consultados: set[int] = set()
     vagos = set(s.vagos)
     antigos = set(s.vagos)
+    a_reconsultar = vagos_a_reconsultar(s, hoje)
+    estado = s.vagos_estado
 
     def provar(numero: int) -> bool:
         r = cliente.achar(s.referencia, s.serie, numero)
@@ -220,6 +256,7 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             s.achadas[numero] = r.chave
             s.conhecidos.add(numero)
             vagos.discard(numero)
+            estado.pop(str(numero), None)
             if numero in antigos:
                 s.reaproveitadas.add(numero)  # o emissor usou um número que estava vago
             return True
@@ -227,6 +264,8 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         if r.cstat != "217":
             log.info("   NFC-e série %s nº %d: resposta %s %s", s.serie, numero, r.cstat, r.motivo[:80])
         vagos.add(numero)
+        e = estado.setdefault(str(numero), {"visto": hoje.isoformat()})
+        e["ultima"] = hoje.isoformat()
         return False
 
     try:
@@ -240,16 +279,17 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             if numero not in s.conhecidos:
                 provar(numero)
             s.menor_consultado = numero
-        # 2. números vagos conferidos de novo
-        for numero in sorted(antigos):
-            if numero not in consultados and numero not in s.conhecidos:
-                provar(numero)
-        # 3. para a frente, do maior número conhecido
+        # 2. para a frente, do maior número conhecido (as notas novas vêm antes de qualquer reconsulta, para a cota
+        #    de consultas da rodada não acabar em número vago)
         numero = max(s.conhecidos | {s.maior_numero or 0}) + 1
         seguidos = 0
         while seguidos < tolerancia:
             seguidos = 0 if provar(numero) else seguidos + 1
             numero += 1
+        # 3. números vagos pendentes de reconsulta (uma vez por dia, até o prazo)
+        for numero in a_reconsultar:
+            if numero not in consultados and numero not in s.conhecidos:
+                provar(numero)
     finally:
         topo = max(s.conhecidos) if s.conhecidos else None
         s.maior_numero = max(filter(None, [s.maior_numero, topo]), default=None)
@@ -260,6 +300,14 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         historico_completo = s.menor_consultado is not None and s.menor_consultado <= max(1, ref - historico)
         s.vagos = sorted(n for n in vagos
                          if (not historico_completo or n > base) and n < (s.maior_numero or 0))
+        for chave_n in list(estado):
+            if int(chave_n) not in s.vagos:
+                del estado[chave_n]
+        for n in s.vagos:
+            e = estado.setdefault(str(n), {"visto": hoje.isoformat()})
+            visto = _data(e.get("visto")) or hoje
+            if hoje > prazo_do_vago(visto):
+                e["encerrado"] = True
 
 
 # ====================================================================== resultado
@@ -406,7 +454,8 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
     conhecidos = empresa.get("conhecidos") or {}
     for s in empresa.get("series") or []:
         res.series.append(EstadoSerie(s["serie"], s["chave_referencia"], s.get("maior_numero"), s.get("menor_consultado"),
-                                      list(s.get("vagos") or []), set(int(n) for n in conhecidos.get(s["serie"], []))))
+                                      list(s.get("vagos") or []), set(int(n) for n in conhecidos.get(s["serie"], [])),
+                                      vagos_estado=dict(s.get("vagos_estado") or {})))
     partes: list[str] = []
     pedidas = {d["chave"]: d.get("pendente", False) for d in (empresa.get("situacao") or [])}
 

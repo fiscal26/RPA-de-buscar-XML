@@ -158,7 +158,8 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
     conhecidos = empresa.get("conhecidos") or {}
     for s in empresa.get("series") or []:
         res.series.append(EstadoSerie(s["serie"], s["chave_referencia"], s.get("maior_numero"), s.get("menor_consultado"),
-                                      list(s.get("vagos") or []), set(int(n) for n in conhecidos.get(s["serie"], []))))
+                                      list(s.get("vagos") or []), set(int(n) for n in conhecidos.get(s["serie"], [])),
+                                      vagos_estado=dict(s.get("vagos_estado") or {})))
     partes: list[str] = []
     pedidas = {d["chave"]: d.get("pendente", False) for d in (empresa.get("situacao") or [])}
 
