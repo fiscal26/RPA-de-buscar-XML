@@ -621,6 +621,26 @@ async function acessivel(page, seletor = 'main') {
       await ctx.close();
     }
   });
+  await teste('Sino avisa PDF pendente e PDF refeito, e esquece a competência já resolvida', async () => {
+    const ctx = await navegador.newContext({ extraHTTPHeaders: { 'x-interface-pdf-aviso': '1' } });
+    try {
+      const resposta = await ctx.request.get(`${url}/api/notificacoes`);
+      assert.ok(resposta.ok());
+      const { avisos } = await resposta.json();
+      const pdf = avisos.filter((a) => /^PDF das notas de /.test(a.titulo));
+      assert.equal(pdf.length, 2);  // nov/2026: NF-e (pendente) e CT-e (refeito); out/2026 já saiu limpo
+      const pendente = pdf.find((a) => /NF-e/.test(a.texto));
+      assert.match(pendente.texto, /11\/2026.*PDF de uma nota ainda não foi gerado.*XML estão completos/s);
+      assert.equal(pendente.gravidade, 'erro');
+      const refeito = pdf.find((a) => /CT-e/.test(a.texto));
+      assert.match(refeito.texto, /Um PDF estava danificado e foi refeito/);
+      assert.equal(refeito.gravidade, 'alerta');
+      assert.ok(pdf.every((a) => a.link === '/painel/agendamentos/xml-pdf-depois'));
+      assert.ok(!avisos.some((a) => /10\/2026/.test(a.texto)));
+    } finally {
+      await ctx.close();
+    }
+  });
   await teste('Fallback sem Popover nem Anchor Positioning mantém seleção e fechamento', async () => {
     const antigo = await navegador.newContext({ viewport: { width: 390, height: 844 } });
     await antigo.addInitScript(() => {

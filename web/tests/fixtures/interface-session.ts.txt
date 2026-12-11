@@ -57,6 +57,20 @@ export async function contexto() {
    } };
    return {supabase:db as unknown as SupabaseClient,user:{id:perfil.id},perfil,org:orgs[0],admin};
  }
+ if (h.get("x-interface-pdf-aviso")) {
+   const casos = cenarioPdfAviso();
+   const db = { ...interfaceDb, from: (tabela: string) => {
+     if (!casos[tabela]) return interfaceDb.from(tabela);
+     const q = consulta(tabela, casos[tabela]);
+     if (tabela === "xml_tarefas") {
+       const order = q.order;
+       q.order = (campo: string, opcoes?: { ascending?: boolean }) =>
+         campo === "id" && opcoes?.ascending === false ? q : order(campo, opcoes);
+     }
+     return q;
+   } };
+   return {supabase:db as unknown as SupabaseClient,user:{id:perfil.id},perfil,org:orgs[0],admin};
+ }
  const sinal = h.get("x-interface-sinal");
  const robos = sinal === "ausente" ? [] : [{id:"Robô XML",ultimo_sinal:new Date(Date.now() - 600_000).toISOString()}];
  const equipe = h.get("x-interface-equipe") === "completa" ? [...dados.perfis,{id:'colaborador-exemplo',org_id:'org-1',nome:'Rafael Souza',email:'rafael@example.invalid',papel:'usuario',ativo:true,criado_em:'2026-10-29T12:00:00Z'}] : null;
@@ -248,5 +262,19 @@ function cenarioConferenciaXml(): Record<string, any[]> {
       detalhes: { nfe_saida: { situacao: "concluido" } } },
     { ...t, id: "xml-repeticao", agendamento_id: repeticao.id, criado_em: repeticao.criado_em },
     { ...t, id: "xml-primeiro", agendamento_id: antiga.id, criado_em: antiga.criado_em },
+  ] };
+}
+
+function cenarioPdfAviso(): Record<string, any[]> {
+  const base = { ...tarefas[0], tipos: ["nfe_saida", "cte_dest"], status: "concluido", mensagem: "" };
+  const limpa = { situacao: "concluido", competencia: "2026-10" };
+  return { xml_agendamentos: [{ ...ags[0], id: "xml-pdf-antes", competencia: "2026-10" }, { ...ags[0], id: "xml-pdf-depois", competencia: "2026-11" }], xml_tarefas: [
+    // 11/2026: uma nota sem PDF e um PDF refeito. 10/2026: pendente na primeira execução e resolvida na seguinte.
+    { ...base, id: "xml-pdf-novembro", agendamento_id: "xml-pdf-depois", criado_em: "2026-11-18T12:00:00Z", detalhes: {
+      nfe_saida: { situacao: "concluido", competencia: "2026-11", pdf: { pendentes: 1, chaves: ["x"], refeitos: [] } },
+      cte_dest: { situacao: "concluido", competencia: "2026-11", pdf: { pendentes: 0, chaves: [], refeitos: ["a.pdf: danificado"] } } } },
+    { ...base, id: "xml-pdf-outubro-b", agendamento_id: "xml-pdf-antes", criado_em: "2026-11-17T12:00:00Z", detalhes: { nfe_saida: limpa } },
+    { ...base, id: "xml-pdf-outubro-a", agendamento_id: "xml-pdf-antes", criado_em: "2026-11-16T12:00:00Z", detalhes: {
+      nfe_saida: { ...limpa, pdf: { pendentes: 3, chaves: [], refeitos: [] } } } },
   ] };
 }

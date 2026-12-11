@@ -63,6 +63,38 @@ function avisosConferenciaXml(tarefas: TarefaComConferencia[]): Notificacao[] {
   return avisos;
 }
 
+type TarefaComPdf = TarefaComConferencia & { id: string; agendamento_id: string };
+type DetalhePdf = { competencia?: string; pdf?: { pendentes?: number; refeitos?: unknown[] } };
+
+/** PDF que o robô não conseguiu gerar ou refez por estar danificado. Vale a execução mais recente de cada
+ *  empresa/competência/serviço: se ela saiu limpa, o aviso some. Os XML estão completos em todos os casos. */
+function avisosPdf(tarefas: TarefaComPdf[]): Notificacao[] {
+  const avisos: Notificacao[] = [];
+  const vistos = new Set<string>();
+  for (const t of tarefas) {
+    for (const [tipo, d] of Object.entries((t.detalhes ?? {}) as Record<string, DetalhePdf | null>)) {
+      if (tipo === "conferencia_xml" || !d || typeof d !== "object" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(d.competencia ?? "")) continue;
+      const chave = JSON.stringify([t.org_id, t.ie, d.competencia, tipo]);
+      if (vistos.has(chave)) continue;
+      vistos.add(chave);
+      const pendentes = Number.isSafeInteger(d.pdf?.pendentes) ? (d.pdf?.pendentes as number) : 0;
+      const refeitos = Array.isArray(d.pdf?.refeitos) ? d.pdf.refeitos.length : 0;
+      if (pendentes <= 0 && refeitos <= 0) continue;
+      const partes = [`${nomeTipo(tipo)} de ${competenciaBR(d.competencia as string)}.`];
+      if (pendentes > 0) {
+        partes.push(`O PDF de ${pendentes === 1 ? "uma nota" : `${pendentes} notas`} ainda não foi gerado. Os XML estão completos. O robô tenta de novo na próxima execução; abra o aviso do sistema na pasta do serviço.`);
+      }
+      if (refeitos > 0) {
+        partes.push(`${refeitos === 1 ? "Um PDF estava danificado e foi refeito" : `${refeitos} PDFs estavam danificados e foram refeitos`} a partir dos XML. Abra de novo o que já tinha aberto. Se acontecer de novo, fale com a LotiVisse.`);
+      }
+      avisos.push({ id: `xml-pdf:${chave}:${pendentes}:${refeitos}`, tipo: "acao", gravidade: pendentes > 0 ? "erro" : "alerta",
+        titulo: `PDF das notas de ${t.nome || "Empresa"} precisa de atenção`, texto: partes.join(" "),
+        link: `/painel/agendamentos/${encodeURIComponent(t.agendamento_id)}`, quando: t.concluido_em ?? t.criado_em });
+    }
+  }
+  return avisos;
+}
+
 /** Tudo o que pede atenção do escritório: empresas que dependem de um ajuste, MEIs perto ou acima do limite,
  *  certificados vencendo e (para o administrador) o robô desligado. Do mais grave ao mais leve. */
 export async function carregarNotificacoes(supabase: SupabaseClient, admin: boolean, podeCadastrarMei = true): Promise<Notificacao[]> {
@@ -89,7 +121,8 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
   const recorteConferencias = erroConferencias
     ? (tarefas ?? []).filter((t) => t.status !== "cancelado")
     : (conferencias ?? []).slice(0, LIMITE_CONFERENCIAS);
-  const lista: Notificacao[] = [...lembretesMei, ...avisosConferenciaXml(recorteConferencias as TarefaComConferencia[])];
+  const lista: Notificacao[] = [...lembretesMei, ...avisosConferenciaXml(recorteConferencias as TarefaComConferencia[]),
+    ...avisosPdf((tarefas ?? []).filter((t) => t.status !== "cancelado") as unknown as TarefaComPdf[])];
   if (erroConferencias || (conferencias?.length ?? 0) > LIMITE_CONFERENCIAS) {
     lista.push({ id: "xml-conferencia:consulta-parcial", tipo: "acao", gravidade: "alerta",
       titulo: "Conferência de XMLs com consulta parcial",

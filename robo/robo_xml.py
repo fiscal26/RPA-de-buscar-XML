@@ -697,6 +697,22 @@ class Executor:
                 falhas.append(f"{nome}: {aviso}")
                 exige_conferencia = True
             if r:
+                detalhes[tipo]["competencia"] = f"{t.inicio:%Y-%m}"  # o sino confere a execução mais recente de cada competência
+            if r and (r.get("pdf_pendente") or r.get("pdf_refeitos")):
+                # Os XML estão completos e entregues; o que falta ou foi refeito é o PDF. O escritório lê o "aviso do
+                # sistema.txt" da pasta e o sino do portal; a LotiVisse vê o registro no log do robô. O estado do tipo
+                # não vira erro: refazer a consulta no ATF não ajuda, o PDF é refeito dos XML já gravados na próxima rodada.
+                pendente, refeitos = list(r.get("pdf_pendente") or []), list(r.get("pdf_refeitos") or [])
+                detalhes[tipo]["pdf"] = {"pendentes": len(pendente), "chaves": pendente[:20], "refeitos": refeitos[:10]}
+                if pendente:
+                    aviso = (f"PDF de {len(pendente)} nota(s) ainda não foi gerado; os XML estão completos. "
+                             f"Veja o {arquivos.AVISO_DO_SISTEMA} na pasta do tipo.")
+                    falhas.append(f"{nome}: {aviso}")
+                    log.warning("   %s %s: %s", t.nome, nome, aviso)
+                if refeitos:
+                    partes.append(f"{nome}: {len(refeitos)} PDF(s) danificado(s) refeito(s); veja o {arquivos.AVISO_DO_SISTEMA}")
+                    log.warning("   %s %s: PDF danificado refeito: %s", t.nome, nome, "; ".join(refeitos[:10]))
+            if r:
                 total_notas += r["notas"]
                 if not conferencia_xml:
                     partes.append(f"{nome}: {r['notas']} nota(s), {arquivos.reais(r['valor'])}")

@@ -12,8 +12,10 @@ from __future__ import annotations
 import io
 import hashlib
 import json
+import logging
 import lzma
 import re
+import shutil
 import unicodedata
 import zipfile
 import zlib
@@ -27,6 +29,8 @@ from armazenamento import (IdentidadeArmazenamentoInvalida, arquivo_validado, cr
 from xml.etree import ElementTree as ET
 
 from planilha import formatar_ie
+
+log = logging.getLogger("robo_xml")
 
 # os mesmos nomes das colunas da planilha modelo
 TIPOS = {
@@ -52,8 +56,6 @@ def expandir_tipos(tipos: list[str]) -> list[str]:
     return [sub for t in tipos for sub in SUBTIPOS.get(t, (t,))]
 
 
-# serviços que o ATF responde na hora com PDF (ou ZIP): o arquivo vai direto para a empresa
-SERVICOS_DOCUMENTO = ("faturas", "extrato", "omissao", "certidao", "cartao")
 PASTA_BAIXADOS = "Arquivos baixados"
 # Nome da pasta da competência: "MMAAAA" (102026, o caminho que a importação automática da Domínio lê) ou "AAAA-MM"
 FORMATO_COMPETENCIA = "MMAAAA"
@@ -65,6 +67,12 @@ NOTAS_POR_PDF = 50
 _FUSO = timezone(timedelta(hours=-3))  # Brasília
 AVISO_DO_SISTEMA = "aviso do sistema.txt"
 CONJUNTO_PDF = "conjunto.json"  # a lista de notas do último conjunto de PDFs: é ela que diz o que chegou depois
+INDIVIDUAIS_PDF = "individuais.json"  # os PDFs avulsos (CT-e) que o robô gravou, com o hash de cada um
+PASTA_ESTADO = "_diagnostico"  # registros e rascunhos do robô dentro da pasta do tipo; o envio ao Drive não os leva
+_RASCUNHO, _ANTERIOR = "novo", "antigo"  # _diagnostico/novo/PDF e _diagnostico/antigo/PDF: a pasta de PDFs só é trocada inteira, já verificada
+MAX_REFEITOS = 10  # quantos "PDF refeito" o aviso do sistema lembra
+_PDF_AVULSO = re.compile(r"(\d{44})\.pdf")
+AVISO_LOTIVISSE = "O robô registrou a ocorrência para a LotiVisse; se ela se repetir, fale com a LotiVisse."
 PASTA_CONFERIR_XML = "Conferir XML"
 AVISO_CONFERENCIA_XML = "Aviso do Sistema.txt"
 
@@ -518,7 +526,7 @@ def _isolar_partes_de_nfe(pasta_pdf: Path, nome_tipo: str, chaves: set[str], con
     partes = _partes_de_nfe(pasta_pdf, nome_tipo)
     if not partes:
         return
-    registro = _ler_conjunto(arquivo_validado(pasta_pdf, CONJUNTO_PDF))
+    registro = _ler_registro(pasta_pdf)
     if registro and not chaves.intersection(registro["chaves"]) and _partes_conferidas(partes, registro):
         return  # conjunto refeito neste fluxo e ainda igual ao que foi publicado
     for parte in partes:
@@ -639,17 +647,18 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
                    if divergencias else None)
     novo_nome = f"{nome_tipo} - {reais(valor)}" if notas and not divergencias else nome_tipo
     pasta, pdfs = pasta_atual, 0
+    relatorio = {"sem_pdf": [], "refeitos": []}  # o que o escritório não encontra em PDF e o que o robô refez
     try:
         pasta = criar_subpasta_validada(pasta_mes, pasta_atual.name)
         if pasta.name != novo_nome:
             pasta = renomear_subpasta_validada(pasta, novo_nome)
         if GERAR_PDF and (conferencia is None or conferencia["copias_destacadas"]):
-            pdfs = gerar_pdfs(conciliadas, pasta / PASTA_PDF, nome_tipo, conflito=bool(divergencias))
+            pdfs = gerar_pdfs(conciliadas, pasta / PASTA_PDF, nome_tipo, conflito=bool(divergencias), relatorio=relatorio)
             if conferencia:
                 chaves_pdf = {i.chave for i, _ in conciliadas if i.modelo == "55" and i.situacao in ("100", "150")}
                 if chaves_pdf:
                     pasta_pdf = pasta / PASTA_PDF
-                    registro = _ler_conjunto(arquivo_validado(pasta_pdf, CONJUNTO_PDF))
+                    registro = _ler_registro(pasta_pdf)
                     conferencia["pdf_incompleto"] = (
                         not registro or set(registro["chaves"]) != chaves_pdf or bool(registro["sem_pdf"])
                         or not _partes_conferidas(_partes_de_nfe(pasta_pdf, nome_tipo), registro)
@@ -659,34 +668,38 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
             raise
         # Os XMLs já estão preservados. Mesmo que o novo PDF falhe, transmitir a pendência ao portal.
         conferencia["pdf_incompleto"] = True
+    except Exception:  # biblioteca de PDF: os XML já estão gravados, o resultado do tipo não pode se perder
+        log.exception("Falha ao gerar os PDFs de %s", nome_tipo)
+        relatorio["sem_pdf"] = [i.chave for i, _ in conciliadas if i.modelo in ("55", "57") and i.situacao in ("100", "150")]
+        if conferencia:
+            conferencia["pdf_incompleto"] = True
+    if conferencia and relatorio["sem_pdf"]:
+        conferencia["pdf_incompleto"] = True
     return {"novos": novos, "repetidos": repetidos, "notas": notas, "valor": valor, "pasta": str(pasta),
-            "pasta_zip": str(pasta_mes), "pdfs": pdfs, "ilegiveis": ilegiveis, "conferencia_xml": conferencia}
+            "pasta_zip": str(pasta_mes), "pdfs": pdfs, "ilegiveis": ilegiveis, "conferencia_xml": conferencia,
+            "pdf_pendente": relatorio["sem_pdf"], "pdf_refeitos": relatorio["refeitos"]}
 
 
 def _numero(chave: str) -> str:
     return f"série {chave[22:25].lstrip('0') or '0'} nº {chave[25:34].lstrip('0') or '0'}"
 
 
-def gerar_pdfs(notas: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: str, *, conflito: bool = False) -> int:
-    """Agrupa DANFEs conciliados de NF-e em partes de até 50. CT-e continua individual e NFC-e segue sem PDF no ATF."""
-    import pdf_fiscal
-
+def gerar_pdfs(notas: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: str, *, conflito: bool = False,
+               relatorio: dict | None = None) -> int:
+    """PDFs das notas do ATF. NF-e: DANFEs reunidos em partes de até 50 notas. CT-e: um DACTE por nota. NFC-e: sem PDF.
+    `relatorio` recebe "sem_pdf" (chaves que o escritório não encontra em PDF) e "refeitos" (arquivos danificados refeitos)."""
+    relatorio = relatorio if relatorio is not None else {}
+    relatorio.setdefault("sem_pdf", [])
+    relatorio.setdefault("refeitos", [])
     autorizadas = [(info, dados) for info, dados in notas if info.situacao in ("100", "150")]
     novos = 0
-    for info, dados in autorizadas:
-        if info.modelo != "57":
-            continue
-        arquivo = arquivo_validado(pasta, f"{info.chave}.pdf")
-        if arquivo.exists():
-            continue
-        pdf = pdf_fiscal.gerar(dados, "57")
-        if pdf:
-            pasta = criar_subpasta_validada(pasta.parent, pasta.name)
-            publicar_arquivo(arquivo, lambda temporario: temporario.write_bytes(pdf))
-            novos += 1
-    nfes = sorted(((i, d) for i, d in autorizadas if i.modelo == "55"),
-                  key=lambda x: (x[0].emissao, x[0].chave[22:34], x[0].chave))
-    return novos + _conjunto_de_nfe(nfes, pasta, nome_tipo, conflito=conflito)
+    if nome_tipo in (TIPOS["cte_rem"], TIPOS["cte_dest"]):
+        novos += _pdfs_individuais([(i, d) for i, d in autorizadas if i.modelo == "57"], pasta, relatorio)
+    if nome_tipo in (TIPOS["nfe_saida"], TIPOS["nfe_entrada"]):
+        nfes = sorted(((i, d) for i, d in autorizadas if i.modelo == "55"),
+                      key=lambda x: (x[0].emissao, x[0].chave[22:34], x[0].chave))
+        novos += _conjunto_de_nfe(nfes, pasta, nome_tipo, conflito=conflito, relatorio=relatorio)
+    return novos
 
 
 def _ler_conjunto(caminho: Path) -> dict | None:
@@ -696,9 +709,16 @@ def _ler_conjunto(caminho: Path) -> dict | None:
         ok = (isinstance(m, dict) and all(isinstance(m.get(k), list) for k in ("chaves", "sem_pdf", "depois"))
               and all(isinstance(c, str) for c in m["chaves"] + m["sem_pdf"])
               and all(isinstance(d, dict) and isinstance(d.get("chave"), str) and isinstance(d.get("em"), str)
-                      for d in m["depois"]))
+                      for d in m["depois"])
+              and isinstance(m.get("partes_sha256", {}), dict)
+              and all(isinstance(k, str) and isinstance(v, str) for k, v in m.get("partes_sha256", {}).items())
+              and isinstance(m.get("refeitos", []), list)
+              and all(isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("arquivo", "em", "motivo"))
+                      for r in m.get("refeitos", [])))
     except (OSError, ValueError):
         return None
+    if ok:
+        m.setdefault("refeitos", [])  # registros anteriores não tinham
     return m if ok else None
 
 
@@ -712,98 +732,390 @@ def _depois_do_aviso(aviso: Path) -> list[dict]:
     return [{"chave": c, "em": em} for c, em in {c: em for em, c in achadas}.items()]  # uma linha por nota
 
 
+# --------------------------------------------------------------------------------------------- estado do robô
+# O que o robô guarda para saber o que já entregou (registros, rascunhos) fica em <tipo>/_diagnostico/, pasta que o
+# envio ao Drive não leva. Os PDFs entregues ficam em <tipo>/PDF/ e a pasta só é trocada inteira, já verificada.
+def _hash(dados: bytes) -> str:
+    return hashlib.sha256(dados).hexdigest()
+
+
+def _estado(pasta_tipo: Path, criar: bool = False) -> Path | None:
+    try:
+        if criar:
+            return criar_subpasta_validada(pasta_tipo.parent, pasta_tipo.name, PASTA_ESTADO)
+        return subpasta_existente_validada(pasta_tipo.parent, pasta_tipo.name, PASTA_ESTADO)
+    except FileNotFoundError:
+        return None
+
+
+def _limpar_temporarios(*pastas: Path | None) -> None:
+    """Temporários '.v2-*' de uma execução que caiu no meio da gravação. A trava da empresa garante um único escritor."""
+    for pasta in pastas:
+        if pasta is not None and pasta.is_dir():
+            for entrada in pasta.iterdir():
+                if entrada.name.startswith(".v2-") and entrada.is_file():
+                    entrada.unlink(missing_ok=True)
+
+
+def _recuperar_troca(pasta: Path) -> None:
+    """Termina ou descarta o que uma execução interrompida deixou: rascunho de PDFs, pasta anterior e temporários."""
+    tipo = pasta.parent
+    estado = _estado(tipo)
+    _limpar_temporarios(tipo, pasta, estado)
+    if estado is None:
+        return
+    antiga, rascunho = estado / _ANTERIOR, estado / _RASCUNHO
+    if (antiga / PASTA_PDF).is_dir() and not pasta.exists():
+        (antiga / PASTA_PDF).rename(pasta)  # a queda foi entre as duas trocas: devolve o conjunto que o escritório já tinha
+    for sobra in (antiga, rascunho):
+        if sobra.is_dir():
+            shutil.rmtree(sobra, ignore_errors=True)
+
+
+def _ler_registro(pasta_pdf: Path, nome: str = CONJUNTO_PDF) -> dict | None:
+    """O registro do robô sobre os PDFs desta pasta (em _diagnostico/; as versões anteriores o guardavam em PDF/)."""
+    estado = _estado(pasta_pdf.parent)
+    for caminho in ((arquivo_validado(estado, nome) if estado else None), arquivo_validado(pasta_pdf, nome)):
+        if caminho is not None and (lido := _ler_conjunto(caminho)) is not None:
+            return lido
+    return None
+
+
+def _gravar_registro(pasta_tipo: Path, nome: str, dados: dict) -> None:
+    arquivo = arquivo_validado(_estado(pasta_tipo, criar=True), nome)
+    publicar_arquivo(arquivo, lambda t: t.write_text(json.dumps(dados, ensure_ascii=False), encoding="utf-8"))
+
+
+def _paginas(dados: bytes) -> int:
+    from pypdf import PdfReader
+    try:
+        return len(PdfReader(io.BytesIO(dados)).pages)
+    except Exception:  # pypdf levanta tipos variados diante de PDF truncado ou ilegível
+        return 0
+
+
+def _confere_chaves(dados: bytes, chaves: list[str]) -> bool:
+    """O PDF abre e cita todas as chaves de acesso esperadas (o DANFE e o DACTE trazem a chave impressa)."""
+    from pypdf import PdfReader
+    try:
+        leitor = PdfReader(io.BytesIO(dados))
+        texto = re.sub(r"\s+", "", " ".join((p.extract_text() or "") for p in leitor.pages))
+    except Exception:
+        return False
+    return bool(leitor.pages) and all(c in texto for c in chaves)
+
+
+def _padrao_parte(nome_tipo: str):
+    return re.compile(rf"{re.escape(nome_tipo)} - parte \d+ de \d+\.pdf")
+
+
 def _nomes_das_partes(nome_tipo: str, pdfs: int) -> list[str]:
     total = -(-pdfs // NOTAS_POR_PDF)
     return [f"{nome_tipo} - parte {n} de {total}.pdf" for n in range(1, total + 1)]
 
 
-def _apagar_do_conjunto(pasta: Path, nome_tipo: str, manter: list[str], chaves: set[str]):
-    """Apaga o que sobrou de outro conjunto (partes com outro "de N") e os PDFs soltos antigos destas notas."""
-    if not pasta.is_dir():
-        return
-    padrao = re.compile(rf"{re.escape(nome_tipo)} - parte \d+ de \d+\.pdf|(\d{{44}})\.pdf")
-    for velho in sorted(pasta.iterdir()):
-        achou = padrao.fullmatch(velho.name)
-        if achou and velho.name not in manter and (not achou.group(1) or achou.group(1) in chaves):
-            arquivo_validado(pasta, velho.name).unlink()
+@dataclass
+class _Conferencia:
+    validas: list[str] = field(default_factory=list)
+    ausentes: list[str] = field(default_factory=list)
+    danificadas: list[str] = field(default_factory=list)
+    outras: list[str] = field(default_factory=list)  # partes de outro "de N": sobra de um conjunto anterior
+    cobertas: set[str] = field(default_factory=set)  # chaves das partes válidas
+
+    @property
+    def integro(self) -> bool:
+        return not (self.ausentes or self.danificadas or self.outras)
 
 
-def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: str, *, conflito: bool = False) -> int:
+def _conferir_conjunto(pasta: Path, nome_tipo: str, registro: dict) -> _Conferencia:
+    """Confere as partes da pasta com o registro: pelo hash gravado e, sem hash (registro antigo), pelas chaves no texto."""
+    sem_pdf = set(registro["sem_pdf"])
+    cobertas = [c for c in registro["chaves"] if c not in sem_pdf]
+    nomes = _nomes_das_partes(nome_tipo, len(cobertas))
+    hashes = registro.get("partes_sha256") or {}
+    r = _Conferencia()
+    for n, nome in enumerate(nomes):
+        esperadas = cobertas[n * NOTAS_POR_PDF:(n + 1) * NOTAS_POR_PDF]
+        try:
+            dados = arquivo_validado(pasta, nome).read_bytes()
+        except FileNotFoundError:
+            r.ausentes.append(nome)
+            continue
+        except OSError:
+            r.danificadas.append(nome)
+            continue
+        if (_hash(dados) == hashes[nome]) if nome in hashes else _confere_chaves(dados, esperadas):
+            r.validas.append(nome)
+            r.cobertas.update(esperadas)
+        else:
+            r.danificadas.append(nome)
+    r.outras = [p.name for p in _partes_de_nfe(pasta, nome_tipo) if p.name not in nomes]
+    return r
+
+
+def _apagar_avulsos(pasta: Path, manter: set[str]) -> None:
+    """PDFs avulsos de NF-e das versões anteriores: o conjunto os substitui (fica o de nota que não entrou nele)."""
+    if pasta.is_dir():
+        for p in sorted(pasta.iterdir()):
+            achou = _PDF_AVULSO.fullmatch(p.name)
+            if achou and achou.group(1) not in manter and p.is_file():
+                arquivo_validado(pasta, p.name).unlink()
+
+
+def _trocar_pasta(pasta: Path, rascunho: Path, nome_tipo: str, manter_avulsos: set[str]) -> None:
+    """Põe o rascunho no lugar da pasta de PDFs numa troca só: a pasta entregue nunca mistura dois conjuntos."""
+    if pasta.is_dir():
+        for entrada in sorted(pasta.iterdir()):
+            nome = entrada.name
+            achou = _PDF_AVULSO.fullmatch(nome)
+            if _padrao_parte(nome_tipo).fullmatch(nome) or nome.startswith(".v2-") or (achou and achou.group(1) not in manter_avulsos):
+                continue  # do robô e substituído por este conjunto
+            if entrada.is_dir():  # o que não é do robô passa para a pasta nova
+                shutil.copytree(subpasta_existente_validada(pasta.parent, pasta.name, nome), rascunho / nome)
+            else:
+                shutil.copy2(arquivo_validado(pasta, nome), rascunho / nome)
+        antiga = criar_subpasta_validada(pasta.parent.parent, pasta.parent.name, PASTA_ESTADO, _ANTERIOR) / PASTA_PDF
+        pasta.rename(antiga)
+        try:
+            rascunho.rename(pasta)
+        except BaseException:
+            antiga.rename(pasta)  # a pasta anterior volta ao lugar
+            shutil.rmtree(antiga.parent, ignore_errors=True)
+            raise
+        shutil.rmtree(antiga.parent, ignore_errors=True)  # se não sair agora, a próxima execução remove
+    else:
+        rascunho.rename(pasta)
+    shutil.rmtree(rascunho.parent, ignore_errors=True)  # a pasta "novo", já vazia
+
+
+def _texto_do_aviso(incluidas: list[dict], refeitos: list[dict], falhas: list[str]) -> str:
+    linhas = ["AVISO DO SISTEMA", ""]
+    if incluidas:
+        linhas += ["Estas notas chegaram depois do primeiro conjunto de PDFs desta pasta. Os PDFs foram refeitos e já as incluem.", ""]
+        linhas += [f"Chegou em {d['em']} - NF-e {_numero(d['chave'])} - chave {d['chave']}" for d in incluidas]
+        linhas.append("")
+    if refeitos:
+        linhas += ["Estes PDFs desta pasta estavam danificados ou diferentes do esperado e foram refeitos a partir dos XML. "
+                   "Se você abriu algum deles antes da data indicada, abra-o de novo. " + AVISO_LOTIVISSE, ""]
+        linhas += [f"Refeito em {r['em']} - {r['arquivo']} - {r['motivo']}" for r in refeitos]
+        linhas.append("")
+    if falhas:
+        linhas += ["Não foi possível gerar o PDF destas notas; o XML original está no arquivo ZIP desta competência.", ""]
+        linhas += [f"NF-e {_numero(c)} - chave {c}" for c in falhas]
+    return "\n".join(linhas) + "\n"
+
+
+def _aviso_e_do_robo(aviso: Path) -> bool:
+    try:
+        return aviso.read_text(encoding="utf-8-sig").startswith("AVISO DO SISTEMA")
+    except (OSError, UnicodeError):
+        return False
+
+
+def _gravar_aviso(aviso: Path, incluidas: list[dict], refeitos: list[dict], falhas: list[str], *, limpar: bool) -> None:
+    if incluidas or refeitos or falhas:
+        texto = _texto_do_aviso(incluidas, refeitos, falhas)
+        publicar_arquivo(aviso, lambda t: t.write_text(texto, encoding="utf-8-sig"))
+    elif limpar:
+        aviso.unlink(missing_ok=True)
+
+
+def _refeito(arquivo: str, motivo: str, em: str) -> dict:
+    log.warning("PDF refeito (%s): %s — %s", em, arquivo, motivo)
+    return {"arquivo": arquivo, "em": em, "motivo": motivo}
+
+
+def _retirar_conjunto(pasta: Path, nome_tipo: str, aviso: Path) -> None:
+    """Nenhuma nota ativa: o PDF reunido e os avulsos do robô saem da entrega, com ou sem registro."""
+    for parte in _partes_de_nfe(pasta, nome_tipo):
+        arquivo_validado(pasta, parte.name).unlink()
+    _apagar_avulsos(pasta, set())
+    estado = _estado(pasta.parent)
+    if estado is not None:
+        arquivo_validado(estado, CONJUNTO_PDF).unlink(missing_ok=True)
+    arquivo_validado(pasta, CONJUNTO_PDF).unlink(missing_ok=True)  # versões anteriores
+    if _aviso_e_do_robo(aviso):
+        aviso.unlink(missing_ok=True)
+
+
+def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: str, *, conflito: bool = False,
+                     relatorio: dict | None = None) -> int:
     import pdf_fiscal
     from pypdf import PdfReader, PdfWriter
 
+    relatorio = relatorio if relatorio is not None else {"sem_pdf": [], "refeitos": []}
+    tipo = pasta.parent
     chaves = [i.chave for i, _ in nfes]
-    registro = arquivo_validado(pasta, CONJUNTO_PDF)
-    aviso = arquivo_validado(pasta.parent, AVISO_DO_SISTEMA)
-    anterior = _ler_conjunto(registro)  # None: sem histórico confiável (não se apaga o aviso que existir)
-
-    def completo(geradas: int) -> bool:
-        return all((pasta / n).is_file() for n in _nomes_das_partes(nome_tipo, geradas))
+    aviso = arquivo_validado(tipo, AVISO_DO_SISTEMA)
+    agora = datetime.now(_FUSO).strftime("%d/%m/%Y %H:%M")
+    _recuperar_troca(pasta)
+    anterior = _ler_registro(pasta)  # None: sem histórico confiável (não se apaga o aviso que existir)
+    antes = _conferir_conjunto(pasta, nome_tipo, anterior) if anterior else None
 
     if not chaves:  # todas as notas do conjunto foram canceladas: o PDF reunido não vale mais
-        if anterior and anterior["chaves"]:
-            _apagar_do_conjunto(pasta, nome_tipo, [], set(anterior["chaves"]))
-            registro.unlink(missing_ok=True)
-            aviso.unlink(missing_ok=True)
+        _retirar_conjunto(pasta, nome_tipo, aviso)
+        relatorio["sem_pdf"] = []
         return 0
-    if (anterior and anterior["chaves"] == chaves and not anterior["sem_pdf"] and completo(len(chaves))
-            and (aviso.is_file() or not anterior["depois"])):
+    refeitos = list(anterior["refeitos"]) if anterior else []
+    novos_refeitos, sem_registro_ilegiveis = [], []
+    if antes is not None:
+        novos_refeitos = [_refeito(n, "o arquivo não confere com o que o robô gravou", agora) for n in antes.danificadas]
+    else:  # sem registro: só dá para saber se a parte abre
+        for parte in _partes_de_nfe(pasta, nome_tipo):
+            if not _paginas(arquivo_validado(pasta, parte.name).read_bytes()):
+                sem_registro_ilegiveis.append(parte.name)
+                novos_refeitos.append(_refeito(parte.name, "o arquivo não abre", agora))
+    if (anterior and antes.integro and anterior["chaves"] == chaves and not anterior["sem_pdf"]
+            and (aviso.is_file() or not (anterior["depois"] or anterior["refeitos"]))):
+        _apagar_avulsos(pasta, set())
+        relatorio["sem_pdf"] = []
         return 0  # nada novo: o conjunto que está na pasta continua valendo
+
     pdfs, sem_pdf = [], []
     for info, dados in nfes:
-        pdf = pdf_fiscal.gerar(dados, "55")
+        leitor = None
         try:
+            pdf = pdf_fiscal.gerar(dados, "55")
             leitor = PdfReader(io.BytesIO(pdf)) if pdf else None
             if leitor is not None and not leitor.pages:
                 leitor = None
-        except Exception:  # PDF que a própria biblioteca não consegue reabrir não entra no conjunto
+            if leitor is not None:
+                PdfWriter().append(leitor)  # PDF que a própria biblioteca não consegue reunir não entra no conjunto
+        except Exception:
             leitor = None
         (pdfs if leitor is not None else sem_pdf).append((info.chave, leitor))
-    if not pdfs:  # biblioteca ausente ou nenhum XML desenhável: não mexe no que já existe
-        return 0
     falhas = [c for c, _ in sem_pdf]
-    if conflito and falhas:
-        return 0  # não substituir o conjunto por outro incompleto durante a conferência de XML
-    if anterior and anterior["chaves"] == chaves and sorted(anterior["sem_pdf"]) == sorted(falhas) \
-            and completo(len(pdfs)) and (aviso.is_file() or not (anterior["depois"] or falhas)):
-        return 0  # a nova tentativa deu o mesmo resultado
-    nomes = _nomes_das_partes(nome_tipo, len(pdfs))
-    pasta = criar_subpasta_validada(pasta.parent, pasta.name)
-    for nome, parte in zip(nomes, [pdfs[i:i + NOTAS_POR_PDF] for i in range(0, len(pdfs), NOTAS_POR_PDF)]):
-        def escrever(temporario, parte=parte):
-            junto = PdfWriter()
-            for _, leitor in parte:
-                junto.append(leitor)
-            with open(temporario, "wb") as f:
-                junto.write(f)
-        publicar_arquivo(arquivo_validado(pasta, nome), escrever)
-    _apagar_do_conjunto(pasta, nome_tipo, nomes, {c for c, _ in pdfs})
-    agora = datetime.now(_FUSO).strftime("%d/%m/%Y %H:%M")
-    existentes = set(chaves)
     historico = anterior["depois"] if anterior else _depois_do_aviso(aviso)
+    existentes = set(chaves)
     depois = [d for d in historico if d["chave"] in existentes]  # cancelada sai
+    todos_refeitos = (refeitos + novos_refeitos)[-MAX_REFEITOS:]
+    relatorio["refeitos"] += [f"{r['arquivo']}: {r['motivo']}" for r in novos_refeitos]
+
+    if not pdfs:  # biblioteca ausente ou nenhum XML desenhável: a cópia válida fica; o resto sai da entrega e é avisado
+        cobertas = antes.cobertas if antes is not None else set()
+        for nome in (antes.danificadas + antes.outras) if antes is not None else sem_registro_ilegiveis:
+            arquivo_validado(pasta, nome).unlink(missing_ok=True)  # PDF danificado não fica na entrega
+        _apagar_avulsos(pasta, {c for c in chaves if c not in cobertas})
+        falhas = [c for c in chaves if c not in cobertas]
+        incluidas = [d for d in depois if d["chave"] not in falhas]
+        _gravar_aviso(aviso, incluidas, todos_refeitos, falhas, limpar=False)
+        if novos_refeitos and anterior:
+            _gravar_registro(tipo, CONJUNTO_PDF, anterior | {"refeitos": todos_refeitos})
+        relatorio["sem_pdf"] = falhas
+        return 0
+    if conflito and falhas:
+        for nome in (antes.danificadas + antes.outras) if antes is not None else sem_registro_ilegiveis:
+            arquivo_validado(pasta, nome).unlink(missing_ok=True)  # o conjunto não é substituído, mas o danificado sai
+        relatorio["sem_pdf"] = falhas
+        return 0  # não substituir o conjunto por outro incompleto durante a conferência de XML
+    if (anterior and antes.integro and anterior["chaves"] == chaves and sorted(anterior["sem_pdf"]) == sorted(falhas)
+            and (aviso.is_file() or not (anterior["depois"] or falhas or anterior["refeitos"]))):
+        relatorio["sem_pdf"] = falhas
+        return 0  # a nova tentativa deu o mesmo resultado
+
+    nomes = _nomes_das_partes(nome_tipo, len(pdfs))
+    rascunho = criar_subpasta_validada(tipo.parent, tipo.name, PASTA_ESTADO, _RASCUNHO, PASTA_PDF)
+    hashes = {}
+    try:
+        for nome, parte in zip(nomes, [pdfs[i:i + NOTAS_POR_PDF] for i in range(0, len(pdfs), NOTAS_POR_PDF)]):
+            def escrever(temporario, parte=parte):
+                junto = PdfWriter()
+                for _, leitor in parte:
+                    junto.append(leitor)
+                with open(temporario, "wb") as f:
+                    junto.write(f)
+            destino = arquivo_validado(rascunho, nome)
+            publicar_arquivo(destino, escrever)
+            dados = destino.read_bytes()
+            if _paginas(dados) != sum(len(l.pages) for _, l in parte):
+                raise OSError(f"O PDF reunido {nome} não pôde ser conferido.")
+            hashes[nome] = _hash(dados)
+        _trocar_pasta(pasta, rascunho, nome_tipo, set(falhas))
+    except BaseException:
+        shutil.rmtree(rascunho.parent, ignore_errors=True)
+        raise
     if anterior and anterior["chaves"]:  # já havia um conjunto: o que não estava nele chegou depois
         conhecidas = set(anterior["chaves"])
         depois += [{"chave": c, "em": agora} for c in chaves if c not in conhecidas]
     # o aviso é gravado antes do registro: se a execução cair entre os dois, a próxima refaz o aviso
     incluidas = [d for d in depois if d["chave"] not in falhas]
-    if incluidas or falhas:
+    _gravar_aviso(aviso, incluidas, todos_refeitos, falhas, limpar=anterior is not None)
+    _gravar_registro(tipo, CONJUNTO_PDF, {"chaves": chaves, "sem_pdf": falhas, "depois": depois,
+                                          "partes_sha256": hashes, "refeitos": todos_refeitos})
+    relatorio["sem_pdf"] = falhas
+    return len(nomes)
+
+
+def _ler_individuais(pasta_tipo: Path) -> dict:
+    estado = _estado(pasta_tipo)
+    try:
+        m = json.loads(arquivo_validado(estado, INDIVIDUAIS_PDF).read_text(encoding="utf-8")) if estado else None
+        if (isinstance(m, dict) and isinstance(m.get("sha256"), dict) and isinstance(m.get("refeitos"), list)
+                and all(isinstance(k, str) and isinstance(v, str) for k, v in m["sha256"].items())
+                and all(isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("arquivo", "em", "motivo"))
+                        for r in m["refeitos"])):
+            return m
+    except (OSError, ValueError):
+        pass
+    return {"sha256": {}, "refeitos": []}
+
+
+def _pdfs_individuais(ctes: list[tuple[InfoXml, bytes]], pasta: Path, relatorio: dict) -> int:
+    """Um DACTE por CT-e. O que já está na pasta só vale se for o que o robô gravou (ou, em versões antigas, se abrir e citar a chave)."""
+    import pdf_fiscal
+
+    tipo = pasta.parent
+    _limpar_temporarios(tipo, pasta, _estado(tipo))
+    registro = _ler_individuais(tipo)
+    hashes, refeitos = dict(registro["sha256"]), list(registro["refeitos"])
+    agora = datetime.now(_FUSO).strftime("%d/%m/%Y %H:%M")
+    novos, sem_pdf, novos_refeitos = 0, [], []
+    for info, dados in ctes:
+        arquivo = arquivo_validado(pasta, f"{info.chave}.pdf")
+        danificado = False
+        if arquivo.exists():
+            atual = arquivo.read_bytes()
+            if (_hash(atual) == hashes[info.chave]) if info.chave in hashes else _confere_chaves(atual, [info.chave]):
+                continue
+            danificado = True
+        try:
+            pdf = pdf_fiscal.gerar(dados, "57")
+        except Exception:
+            pdf = None
+        if pdf and _paginas(pdf):
+            pasta = criar_subpasta_validada(pasta.parent, pasta.name)
+            publicar_arquivo(arquivo, lambda temporario: temporario.write_bytes(pdf))
+            hashes[info.chave] = _hash(pdf)
+            novos += 1
+            if danificado:
+                novos_refeitos.append(_refeito(arquivo.name, "o arquivo estava danificado ou era de outra nota", agora))
+        else:
+            sem_pdf.append(info.chave)
+            if danificado:
+                arquivo.unlink()  # arquivo danificado não fica na entrega
+                novos_refeitos.append(_refeito(arquivo.name, "o arquivo estava danificado e foi retirado; não foi possível refazê-lo", agora))
+    todos_refeitos = (refeitos + novos_refeitos)[-MAX_REFEITOS:]
+    aviso = arquivo_validado(tipo, AVISO_DO_SISTEMA)
+    if hashes != registro["sha256"] or novos_refeitos:
+        _gravar_registro(tipo, INDIVIDUAIS_PDF, {"sha256": hashes, "refeitos": todos_refeitos})
+    falhas = [{"arquivo": f"{c}.pdf", "em": agora, "motivo": "não foi possível gerar o PDF"} for c in sem_pdf]
+    if todos_refeitos or sem_pdf:
         linhas = ["AVISO DO SISTEMA", ""]
-        if incluidas:
-            linhas += ["Estas notas chegaram depois do primeiro conjunto de PDFs desta pasta. Os PDFs foram refeitos e já as incluem.", ""]
-            linhas += [f"Chegou em {d['em']} - NF-e {_numero(d['chave'])} - chave {d['chave']}" for d in incluidas]
+        if todos_refeitos:
+            linhas += ["Estes PDFs desta pasta estavam danificados ou diferentes do esperado e foram refeitos a partir dos XML. "
+                       "Se você abriu algum deles antes da data indicada, abra-o de novo. " + AVISO_LOTIVISSE, ""]
+            linhas += [f"Refeito em {r['em']} - {r['arquivo']} - {r['motivo']}" for r in todos_refeitos]
             linhas.append("")
         if falhas:
-            linhas += ["Não foi possível gerar o PDF destas notas; o XML original está no arquivo ZIP desta competência.", ""]
-            linhas += [f"NF-e {_numero(c)} - chave {c}" for c in falhas]
-        publicar_arquivo(aviso, lambda t: t.write_text("\n".join(linhas) + "\n", encoding="utf-8-sig"))
-    elif anterior is not None:
+            linhas += ["Não foi possível gerar o PDF destes CT-e; o XML original está no arquivo ZIP desta competência.", ""]
+            linhas += [f"chave {c}" for c in sem_pdf]
+        texto = "\n".join(linhas) + "\n"
+        publicar_arquivo(aviso, lambda t: t.write_text(texto, encoding="utf-8-sig"))
+    elif _aviso_e_do_robo(aviso):
         aviso.unlink(missing_ok=True)
-    conjunto = {"chaves": chaves, "sem_pdf": falhas, "depois": depois}
-    if conflito:
-        conjunto["partes_sha256"] = {n: hashlib.sha256((pasta / n).read_bytes()).hexdigest() for n in nomes}
-    publicar_arquivo(registro, lambda t: t.write_text(json.dumps(conjunto, ensure_ascii=False), encoding="utf-8"))
-    return len(nomes)
+    relatorio["sem_pdf"] += sem_pdf
+    relatorio["refeitos"] += [f"{r['arquivo']}: {r['motivo']}" for r in novos_refeitos]
+    return novos
 
 
 def extensao(dados: bytes) -> str:

@@ -87,6 +87,22 @@ na pasta do tipo, lista as notas que chegaram depois do primeiro conjunto e as q
 puderam gerar PDF. Escritas concluídas substituem o arquivo por meio de um temporário
 no mesmo diretório.
 
+A pasta `<tipo>/PDF` só é trocada inteira: o conjunto novo é montado e conferido em
+`<tipo>/_diagnostico/novo/PDF` (a pasta `_diagnostico` não vai ao Drive) e então ocupa o
+lugar da pasta antiga, que nunca fica com partes de dois conjuntos. Se a execução cair no
+meio, a seguinte devolve a pasta anterior ou descarta o rascunho e recolhe os temporários
+`.v2-*`. O registro do conjunto (`conjunto.json`, com a lista de notas e o hash de cada
+parte) e o dos CT-e avulsos (`individuais.json`) ficam em `<tipo>/_diagnostico`; versões
+anteriores guardavam o primeiro em `PDF/` e ainda são lidas. Um PDF só é reaproveitado se
+for exatamente o que o robô gravou (hash) ou, em registro antigo, se abrir e citar as chaves.
+PDF danificado ou de outra nota sai da entrega e é refeito dos XML; se não der para refazer,
+a nota fica no aviso e na mensagem da rodada. Cada ocorrência é registrada no aviso do
+sistema, no log do robô e em `detalhes.<tipo>.pdf` (o sino do portal mostra a execução mais
+recente de cada empresa e competência). Arquivos que não são do robô na pasta de PDFs
+atravessam a troca. Limite conhecido: o Drive só recebe cópias (`rclone copy`) e não apaga o
+conjunto superado quando a pasta muda de nome ou de número de partes (RV78-07, aguarda a
+decisão sobre apagar no destino).
+
 Diagnósticos, passos, anexos sem dono e relatórios ficam no contexto/execução.
 A reserva e as travas exigem a mesma raiz física: cópias sincronizadas em máquinas
 diferentes não oferecem essa exclusão. Não misture consultas manuais ou instalações

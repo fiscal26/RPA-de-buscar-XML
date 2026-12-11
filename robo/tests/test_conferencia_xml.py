@@ -158,7 +158,7 @@ def test_todas_as_chaves_divergentes_retiraram_o_lote_anterior(tmp_path_factory,
     _, empresa = _rodada(raiz, _lote(a))
     (pdf,) = (empresa / "112026").rglob("*.pdf")
     anterior = pdf.read_bytes()
-    manifesto = pdf.parent / arquivos.CONJUNTO_PDF
+    manifesto = pdf.parent.parent / arquivos.PASTA_ESTADO / arquivos.CONJUNTO_PDF
     if registro == "ausente":
         manifesto.unlink()
     elif registro == "invalido":

@@ -295,8 +295,10 @@ class CapturadorArquivos:
         if atuais is None:
             return 0
         if self._vistos is None:
-            self._vistos = atuais  # a pasta não pôde ser inventariada no início
-            return 0
+            # A pasta não pôde ser inventariada no início: sem inventário, cada arquivo é julgado pela data. O que já
+            # existia antes da consulta (data anterior ao início) não é atribuído a ela; o que foi criado depois é
+            # capturado, em vez de virar "linha de base" e se perder.
+            self._vistos = {}
         novos = 0
         for caminho, versao in atuais.items():
             if versao is None:

@@ -138,7 +138,8 @@ def test_zip_guardado_como_veio_e_total_no_nome_da_pasta(pasta_validada):
     assert r["pasta"] == str(pasta) and (r["notas"], r["valor"]) == (2, 1234.56)  # a nota 3 foi cancelada
     arquivo = pasta.parent / "NF-e Saida 2026-09.zip"  # o ZIP fica solto na pasta da competência
     assert r["pasta_zip"] == str(pasta.parent) and arquivo.read_bytes() == zip1  # o ZIP intacto
-    assert not [a for a in pasta.iterdir() if a.is_file()]  # dentro da pasta do tipo, só os PDFs
+    # dentro da pasta do tipo, só os PDFs (e o aviso do sistema: estas notas mínimas não geram DANFE)
+    assert not [a for a in pasta.iterdir() if a.is_file() and a.name != arquivos.AVISO_DO_SISTEMA]
 
     # rodar de novo não duplica; um ZIP novo soma no total e a pasta é renomeada
     assert arquivos.salvar_originais([("x.zip", zip1)], pasta_validada, arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_saida"]), "nfe_saida", "2026-09")["repetidos"] == 1
@@ -158,7 +159,7 @@ def test_zip_antigo_dentro_da_pasta_do_tipo_vai_para_a_competencia(pasta_validad
     r = arquivos.salvar_originais([("x.zip", zip1)], pasta_validada, ALVO_SAIDA, "nfe_saida", "2026-11")
     assert r["repetidos"] == 1 and r["novos"] == 0 and (r["notas"], r["valor"]) == (1, 10.0)
     assert len([a for a in mes.iterdir() if a.is_file()]) == 1  # a cópia repetida não fica
-    assert not [a for a in antiga.iterdir() if a.is_file()]
+    assert not [a for a in antiga.iterdir() if a.is_file() and a.name != arquivos.AVISO_DO_SISTEMA]
 
 
 def test_script_de_migracao_simula_e_depois_move(tmp_path, capsys):
@@ -328,7 +329,8 @@ def test_pdf_do_atf_nfe_reunida_cte_individual_e_nfce_sem_pdf(pasta_validada):
     pdfs = Path(r["pasta"]) / arquivos.PASTA_PDF
     unico = pdfs / "NF-e Saida - parte 1 de 1.pdf"
     assert r["pdfs"] == 1 and unico.read_bytes().startswith(b"%PDF") and _paginas(unico) == 2  # notas 1 e 5
-    assert {p.name for p in pdfs.iterdir()} == {unico.name, arquivos.CONJUNTO_PDF}
+    assert {p.name for p in pdfs.iterdir()} == {unico.name}  # o registro fica fora da entrega (RV78-08)
+    assert (pdfs.parent / arquivos.PASTA_ESTADO / arquivos.CONJUNTO_PDF).is_file()
     antes = unico.read_bytes()
     assert arquivos.salvar_originais(por[(IE_EMPRESA, "nfe_saida")], pasta_validada, alvo, "nfe_saida", "2026-11")["pdfs"] == 0
     assert unico.read_bytes() == antes
@@ -434,7 +436,7 @@ def test_pdf_do_atf_registro_ilegivel_ou_apagado_nao_quebra_nem_apaga_o_aviso(pa
     _salvar_nfes(pasta_validada, [1, 2, 3])
     aviso = _aviso(r := _salvar_nfes(pasta_validada, [1, 2, 3]))
     assert chave(EMPRESA, numero=3) in aviso
-    registro = Path(r["pasta"]) / arquivos.PASTA_PDF / arquivos.CONJUNTO_PDF
+    registro = Path(r["pasta"]) / arquivos.PASTA_ESTADO / arquivos.CONJUNTO_PDF
     if conteudo is None:
         registro.unlink()
     else:
