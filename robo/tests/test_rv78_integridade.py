@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import re
 import shlex
@@ -26,12 +27,14 @@ import time
 from collections import Counter
 from datetime import date
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from pypdf import PdfReader, PdfWriter
 
 import arquivos
 import drive_pdfs
+import entrega_drive
 import pdf_fiscal
 from armazenamento import ContextoArmazenamento, abrir_empresa
 from util import IE_EMPRESA, chave, cte, evento
@@ -854,6 +857,109 @@ def test_rv78_07_reconciliacao_retira_apenas_o_danfe_superado(raiz, render, tmp_
     arquivo_escritorio.unlink()
     obs, ruins = _visto_no_drive(destino)
     assert not ruins and obs == _esperado(n for n in depois if n not in canceladas)
+
+
+@pytest.mark.parametrize("mudanca", [
+    "mesmo nome", "todos cancelados", "arquivo do escritório", "falha antes de copiar", "confirmação perdida",
+    "falha na segunda parte", "nome ainda livre",
+])
+def test_reconciliacao_danfe_do_atf(raiz, render, tmp_path, monkeypatch, mudanca):
+    destino = tmp_path / "drive"
+    multipartes = mudanca == "falha na segunda parte"
+    anteriores = list(range(1, 52)) if multipartes else [1]
+    with abrir_empresa(raiz, CTX) as empresa:
+        _rodar(empresa, anteriores)
+        mes = _mes(empresa)
+        originais = {p.relative_to(raiz): p.read_bytes() for p in sorted(_pdfs(empresa).glob("*.pdf"))}
+    relativo = next(iter(originais))
+    antigo = destino / relativo
+    antigo.parent.mkdir(parents=True)
+    bytes_anteriores = originais[relativo]
+    if mudanca != "nome ainda livre":
+        for caminho, dados in originais.items():
+            (destino / caminho).write_bytes(dados if mudanca != "arquivo do escritório" else _pdf(900))
+    escritorio = antigo.parent / "Material do escritório.pdf"
+    escritorio.write_bytes(_pdf(901))
+
+    for _ in range(2):
+        with abrir_empresa(raiz, CTX) as empresa:
+            novos = anteriores if mudanca == "todos cancelados" else anteriores + [anteriores[-1] + 1]
+            _rodar(empresa, novos, cancelar=[_ordem(anteriores)[-1]])
+
+    exclusoes = tmp_path / "exclusoes.txt"
+    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+    caminhos_protegidos = set(exclusoes.read_text(encoding="utf-8").splitlines())
+    assert caminhos_protegidos == (
+        set() if mudanca == "todos cancelados" else {f"/{caminho.as_posix()}" for caminho in originais}
+    )
+    falhar = mudanca in ("falha antes de copiar", "confirmação perdida") or multipartes
+
+    def rclone(comando, *args):
+        caminho = Path(args[-1])
+        if comando == "lsjson":
+            return json.dumps([{"Name": p.name, "Hashes": {"MD5": hashlib.md5(p.read_bytes()).hexdigest()}}
+                               for p in caminho.glob("*") if p.is_file()])
+        if comando == "deletefile":
+            caminho.unlink()
+            return
+        assert comando in ("moveto", "copyto") and "--immutable" in args
+        assert not caminho.exists(), f"sobrescrita de {caminho}"
+        caminho.parent.mkdir(parents=True, exist_ok=True)
+        origem = Path(args[-2])
+        if comando == "moveto":
+            origem.rename(caminho)
+        else:
+            if falhar and (mudanca == "falha antes de copiar" or "parte 2 de" in caminho.name and multipartes):
+                raise OSError("falha antes de gravar o substituto")
+            shutil.copyfile(origem, caminho)
+            if falhar and mudanca == "confirmação perdida":
+                raise OSError("confirmação do substituto perdida")
+
+    monkeypatch.setattr(drive_pdfs, "_rclone", rclone)
+    if mudanca == "todos cancelados":
+        monkeypatch.setattr(entrega_drive, "rclone", rclone)
+        publicador = entrega_drive.EntregaDrive(raiz, str(destino))
+        anexos = {a.relative_to(raiz).as_posix(): entrega_drive.assinatura(a) for a in mes.glob("*.xml")}
+        campos = {"status": "concluido", "detalhes": {"nfe_saida": {"situacao": "concluido"}}}
+        publicador.registrar({"id": str(uuid4()), "tentativa_id": str(uuid4())}, campos, {"nfe_saida": anexos})
+        mensagens = []
+
+        def atualizar(_, resultado):
+            mensagens.append(dict(resultado))
+            return True
+
+        assert drive_pdfs.reconciliar(raiz, str(destino)) == 0
+        assert antigo.read_bytes() == bytes_anteriores  # falta o evento remoto
+        publicador.processar(atualizar)
+        assert mensagens[-1]["mensagem"] == entrega_drive.AGUARDANDO_DANFE
+        assert "status" not in mensagens[-1] and antigo.exists()
+    if falhar:
+        assert drive_pdfs.reconciliar(raiz, str(destino)) == 1
+        if mudanca == "falha antes de copiar":
+            assert antigo.read_bytes() == bytes_anteriores
+        elif multipartes:
+            assert len(originais) == 2
+            assert antigo.read_bytes() == (raiz / relativo).read_bytes() != bytes_anteriores
+            assert not (destino / next(reversed(originais))).exists()
+            assert {p.read_bytes() for p in (destino / "_diagnostico").rglob("*.pdf")} == set(originais.values())
+        else:
+            assert antigo.read_bytes() == (raiz / relativo).read_bytes()
+            (reservado,) = (destino / "_diagnostico").rglob("*.pdf")
+            assert reservado.read_bytes() == bytes_anteriores
+        falhar = False
+    for _ in range(2):
+        assert drive_pdfs.reconciliar(raiz, str(destino)) == 0
+    if mudanca == "todos cancelados":
+        assert not antigo.exists()
+        publicador.processar(atualizar)
+        assert mensagens[-1]["status"] == "concluido"
+    elif mudanca == "arquivo do escritório":
+        assert antigo.read_bytes() == _pdf(900)
+    else:
+        for caminho, dados in originais.items():
+            assert (destino / caminho).read_bytes() == (raiz / caminho).read_bytes() != dados
+    assert escritorio.read_bytes() == _pdf(901)
+    assert not list((destino / "_diagnostico").rglob("*.pdf"))
 
 
 def test_rv78_08_estado_auxiliar_e_temporarios_nao_chegam_ao_destino_mas_o_aviso_chega(raiz, pasta, render, tmp_path):

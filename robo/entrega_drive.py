@@ -13,16 +13,23 @@ from uuid import UUID
 
 from armazenamento import (ArmazenamentoOcupado, arquivo_validado, criar_subpasta_validada,
                            gravar_json_atomico, subpasta_existente_validada, trava_exclusiva)
+from drive_pdfs import cancelamento_pendente, substituicao_pendente
 from drive_pdfs import _listar_pdfs as listar_arquivos_remotos, _rclone as rclone
 
 log = logging.getLogger('robo')
 AGUARDANDO = 'Os arquivos do ATF foram salvos. Aguardando confirmação da entrega no Drive.'
 FALHA = 'Entrega no Drive pendente. O robô tentará novamente com os arquivos já coletados.'
 CONFLITO = 'Entrega pendente: há um arquivo diferente no destino. Confira o conflito no Drive.'
+AGUARDANDO_DANFE = 'Entrega pendente: o Drive ainda precisa reconciliar o conjunto de DANFEs.'
+TIPOS_NFE = {'nfe_saida': 'NF-e Saida', 'nfe_entrada': 'NF-e Entrada'}
 
 
 class ConflitoDrive(Exception):
     """Um caminho remoto existente pertence a outro conteúdo ou é ambíguo."""
+
+
+class ReconciliacaoPendente(Exception):
+    """O sincronizador ainda precisa confirmar a atualização do conjunto de DANFEs."""
 
 
 def destino_configurado() -> str:
@@ -91,15 +98,25 @@ class EntregaDrive:
             caminho.unlink()
             return
         try:
-            for lote in arquivos.values():
+            for tipo, lote in arquivos.items():
                 for relativo, hash_esperado in lote.items():
                     if not atualizar(tarefa, {}):
                         caminho.unlink()
                         return
-                    self._publicar(relativo, hash_esperado)
-        except (ConflitoDrive, OSError, ValueError, subprocess.SubprocessError) as erro:
+                    self._publicar(relativo, hash_esperado, TIPOS_NFE.get(tipo))
+                if tipo in TIPOS_NFE:
+                    for relativo in lote:
+                        anexo = PurePosixPath(relativo)
+                        if anexo.suffix in ('.zip', '.xml', '.gz'):
+                            mes = subpasta_existente_validada(self.raiz, *anexo.parts[:-1])
+                            if cancelamento_pendente(mes, TIPOS_NFE[tipo]):
+                                raise ReconciliacaoPendente(relativo)
+                            break  # um lote por tipo contém uma única competência
+        except (ConflitoDrive, ReconciliacaoPendente, OSError, ValueError, subprocess.SubprocessError) as erro:
             log.warning('Entrega ATF pendente em %s: %s', tarefa['id'], erro)
             mensagem = CONFLITO if isinstance(erro, ConflitoDrive) else FALHA
+            if isinstance(erro, ReconciliacaoPendente):
+                mensagem = AGUARDANDO_DANFE
             pendente['mensagem'] = mensagem
             for tipo in arquivos:
                 pendente['detalhes'][tipo]['mensagem'] = mensagem
@@ -110,7 +127,7 @@ class EntregaDrive:
         atualizar(tarefa, campos)
         caminho.unlink()
 
-    def _publicar(self, relativo: str, esperado: str) -> None:
+    def _publicar(self, relativo: str, esperado: str, tipo_nfe: str | None) -> None:
         partes = PurePosixPath(relativo).parts
         pasta = subpasta_existente_validada(self.raiz, *partes[:-1])
         origem = arquivo_validado(pasta, partes[-1])
@@ -118,6 +135,10 @@ class EntregaDrive:
         atuais = listar_arquivos_remotos(remota).get(origem.name, [])
         if atuais == [esperado]:
             return
+        if tipo_nfe and origem.suffix == '.pdf' and pasta.name == 'PDF':
+            trecho = PurePosixPath(*partes[-3:]).as_posix()
+            if substituicao_pendente(pasta.parent.parent, tipo_nfe, trecho):
+                raise ReconciliacaoPendente(relativo)
         if atuais:
             raise ConflitoDrive(relativo)
         if assinatura(origem) != esperado:

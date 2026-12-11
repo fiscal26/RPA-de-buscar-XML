@@ -8,7 +8,7 @@ import arquivos
 import entrega_drive
 from robo_xml import Executor, Resultado, Robo
 from test_conferencia_xml import _lote as lote_atf, _rodada
-from xml_completo import nfe
+from xml_completo import chave, nfe
 
 
 def _tarefa():
@@ -108,7 +108,7 @@ def test_colisao_ou_nomes_duplicados_bloqueiam_a_publicacao(tmp_path, monkeypatc
     assert not list(entrega.fila.glob('*.json'))
 
 
-def test_coleta_atf_registra_o_zip_exato_e_aguarda_entrega(tmp_path_factory, monkeypatch):
+def test_coleta_atf_publica_originais_e_retomada_confirma_as_chaves(tmp_path_factory, monkeypatch):
     iniciar_executor = Executor.__init__
 
     def iniciar_com_drive(self, *args, **kwargs):
@@ -117,9 +117,53 @@ def test_coleta_atf_registra_o_zip_exato_e_aguarda_entrega(tmp_path_factory, mon
 
     monkeypatch.setattr(Executor, '__init__', iniciar_com_drive)
     monkeypatch.setattr(arquivos, 'GERAR_PDF', False)
-    anexos = lote_atf(nfe(numero=1, itens=1))
+    anexos = lote_atf(nfe(numero=1, itens=1)) + [('nota.xml', nfe(numero=2, itens=1))]
     raiz = tmp_path_factory.mktemp('entrega')
     coleta, empresa = _rodada(raiz, anexos)
-    (original,) = (empresa / '112026').glob('*.zip')
-    assert original.read_bytes() == anexos[0][1]
-    assert coleta.entrega == {'nfe_saida': {original.relative_to(raiz).as_posix(): entrega_drive.assinatura(original)}}
+    originais = list((empresa / '112026').glob('*.zip')) + list((empresa / '112026').glob('*.xml'))
+    assert [original.read_bytes() for original in originais] == [dados for _, dados in anexos]
+    esperados = {original.relative_to(raiz).as_posix(): entrega_drive.assinatura(original) for original in originais}
+    assert coleta.entrega == {'nfe_saida': esperados}
+
+    publicador = entrega_drive.EntregaDrive(raiz, 'gdrive:teste')
+    remotos, estados = {}, []
+    falhar = True
+
+    def listar(pasta):
+        return {Path(caminho).name: [entrega_drive.assinatura(arquivo)]
+                for caminho, arquivo in remotos.items() if caminho.startswith(pasta + '/')}
+
+    def copiar(comando, *args):
+        assert comando == 'copyto' and '--immutable' in args
+        origem, destino = args[-2:]
+        assert destino not in remotos
+        if falhar and remotos:
+            raise OSError('falha na segunda gravação')
+        copia = raiz.parent / f'recebido-{len(remotos)}'
+        copia.write_bytes(Path(origem).read_bytes())
+        remotos[destino] = copia
+
+    def atualizar(tarefa, campos):
+        estados.append(deepcopy(campos))
+        return True
+
+    monkeypatch.setattr(entrega_drive, 'listar_arquivos_remotos', listar)
+    monkeypatch.setattr(entrega_drive, 'rclone', copiar)
+    campos = {'status': coleta.status, 'mensagem': coleta.mensagem, 'detalhes': coleta.detalhes}
+    publicador.registrar(_tarefa(), campos, coleta.entrega)
+    publicador.processar(atualizar)
+    assert len(remotos) == 1 and estados[-1]['detalhes']['nfe_saida']['situacao'] == 'aguardando_drive'
+
+    falhar = False
+    publicador.processar(atualizar)
+    repeticao, _ = _rodada(raiz, anexos)
+    publicador.registrar(_tarefa(), campos, repeticao.entrega)
+    publicador.processar(atualizar)
+    assert estados[-1]['status'] == 'concluido'
+    assert set(remotos) == {f'gdrive:teste/{relativo}' for relativo in esperados}
+    chaves_entregues = []
+    for caminho, copia in remotos.items():
+        xmls, incompleto = arquivos.inspecionar_anexo(copia.read_bytes(), Path(caminho).name)
+        assert not incompleto
+        chaves_entregues.extend(arquivos.ler_xml(dados).chave for _, dados in xmls)
+    assert sorted(chaves_entregues) == [chave(numero=1), chave(numero=2)]

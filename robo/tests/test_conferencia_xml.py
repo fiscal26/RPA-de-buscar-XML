@@ -1,4 +1,5 @@
 from datetime import date
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from shutil import copytree
@@ -58,6 +59,8 @@ def test_xmls_divergentes_destacados_com_subtotal_e_pdf_consistentes(tmp_path_fa
     assert "Aviso do Sistema.txt" in detalhes["nfe_saida"]["mensagem"]
     dados = detalhes["conferencia_xml"]["servicos"]["nfe_saida"]
     assert dados["quantidade"] == 1 and dados["aviso_gravado"] and dados["copias_destacadas"]
+    assert dados["a_conferir"] == [chave("55", 1)]
+    assert dados["importaveis"] == {chave("55", 2): sha256(outra).hexdigest()}
     mes = empresa / "112026"
     assert (mes / "NF-e Saida 2026-11.zip").read_bytes() == lote[0][1]
     xmls = empresa / "Conferir XML" / "112026" / chave("55", 1)
