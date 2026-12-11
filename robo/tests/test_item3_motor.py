@@ -103,7 +103,7 @@ def test_rodizio_nota_que_falha_nao_prende_as_outras(tmp_path, monkeypatch):
     assert {int(c[25:34]) for c in tentadas} == set(range(1, 61))
 
 
-@pytest.mark.parametrize("cstat", ["526", "236", "614", "225", "252", "999"])
+@pytest.mark.parametrize("cstat", ["526", "236", "614", "225", "252"])
 def test_chave_pendente_com_rejeicao_fixa_nao_trava_a_empresa(tmp_path, cstat):
     """Rejeição fixa de UMA chave não é falha do serviço: a rodada segue, a chave sai da fila de pendentes e a descoberta roda."""
     notas = _novembro()

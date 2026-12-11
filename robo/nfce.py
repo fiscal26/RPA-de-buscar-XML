@@ -43,7 +43,7 @@ PASTA_EMITIDAS = "NFC-e Emitidas"
 AUTORIZADA = {"100", "150"}
 CANCELADA = {"101", "151", "155"}
 SEM_NOTA = {"217", "613", "562"}  # 217: não consta; 613/562: existe com outra chave (sem a chave legível, o número fica vago e é reconsultado)
-TRANSITORIAS = {"", "108", "109"}  # resposta vazia/ilegível (5xx, HTML, SOAP fault) e serviço paralisado: falha do serviço, não da chave
+TRANSITORIAS = {"", "108", "109", "999"}  # vazia/ilegível (5xx, HTML, SOAP fault), serviço paralisado, 999 "erro não catalogado": falha do serviço, não da chave
 _FUSO = timezone(timedelta(hours=-3))
 
 

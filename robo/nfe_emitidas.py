@@ -216,9 +216,9 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
         feitos, problemas, fila = 0, [], list(pendentes.items())
         baixar = bool(empresa.get("baixar_xml", True)) and portal is not None
         for chave, xml_texto in janela_rodizio(fila, limite, opcoes.get("rodizio")):
-            nota = res.notas.setdefault(chave, NotaEmitida(chave, situacao="autorizada"))
             if chave[6:20] != empresa["cnpj"]:
-                continue
+                continue  # chave de outro CNPJ na fila: não vira nota da empresa
+            nota = res.notas.setdefault(chave, NotaEmitida(chave, situacao="autorizada"))
             try:
                 if xml_texto:
                     conteudo = xml_texto.encode("utf-8")
