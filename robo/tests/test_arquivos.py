@@ -150,7 +150,7 @@ def test_zip_guardado_como_veio_e_total_no_nome_da_pasta(pasta_validada):
 
 
 def test_zip_antigo_dentro_da_pasta_do_tipo_vai_para_a_competencia(pasta_validada):
-    zip1 = _zip({"a.xml": nfe(EMPRESA, OUTRA, 1, ie_emit=IE_EMPRESA, valor=10)})
+    zip1 = _zip({"a.xml": nfe(EMPRESA, OUTRA, 1, data="2026-11-15", ie_emit=IE_EMPRESA, valor=10)})
     mes = pasta_validada / "112026"
     antiga = mes / "NF-e Saida - R$ 10,00"
     antiga.mkdir(parents=True)

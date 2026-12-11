@@ -510,8 +510,10 @@ def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False,
 
 def _legado_atribuido(anexo: Path, alvo: Alvo, tipo: str, competencia: str) -> bool:
     xmls, incompleto = inspecionar_anexo(anexo.read_bytes(), anexo.name)
+    if incompleto and not xmls:
+        return True  # migra o original ilegível para manter o aviso da competência
     notas = [ler_xml(dados) for _, dados in xmls]
-    return bool(notas) and not incompleto and all(
+    return bool(notas) and all(
         info and info.emissao[:7] == competencia and (alvo.ie, tipo) in _destinos(info, [alvo])
         for info in notas
     )
