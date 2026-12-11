@@ -30,11 +30,9 @@ de implantação. Situação em 06/12/2026. Detalhes de cada módulo nos `.md` c
 | Supabase | `supabase_url` do portal | Filas, resultados, certificados cifrados | `chave_service_role` | Plano do Supabase |
 | Google Drive (rclone) | — | Cópia dos arquivos a cada 10 minutos (`servidor/drive.sh`) | Conta Google configurada no rclone | — |
 
-**Ficam de reserva (código e teste local prontos, não ligados ao robô):** API Consulta NF-e do Serpro
-(`robo/serpro_nfe.py`, `servidor/testar_serpro.py`, ~R$ 0,66 por consulta, devolve JSON), Consulta Irrestrita da NFE.io
-(`robo/nfeio.py`, `servidor/testar_nfeio.py`) e autXML com o A1 do escritório (`robo/nfe_autxml.py`,
-`servidor/testar_autxml.py`, entrega o XML original e assinado das notas novas em que o cliente põe o CNPJ do escritório
-no autXML).
+**Retirados em 11/12/2026 (decisão da PO, sem uso no produto):** API Consulta NF-e do Serpro, Consulta Irrestrita da NFE.io,
+autXML com o A1 do escritório e Consulta Nacional (Ambiente Nacional). A SVRS descobre as chaves e o Meu Danfe entrega o
+XML e o PDF.
 
 ### Usados pelo portal (Vercel)
 
@@ -124,5 +122,5 @@ seta, ícones, cartões, alerta, toque de 44 px, sem rolagem lateral em 390 px) 
 - Ciência da Operação: `CERTIFICATE_VERIFY_FAILED` em `www.nfe.fazenda.gov.br` (falta cadeia ICP-Brasil na VPS); notas
   recebidas ficam "Só resumo".
 - Monitor Fiscal das recebidas (`nfe.monitorar`) para de ler a fila quando o 137 vem no meio dela.
-- A1 do escritório (usado no autXML) vence em 22/12/2026.
+- A1 do escritório vence em 22/12/2026.
 - NF-e emitidas atendem hoje só o RN (`nfe_emitidas.UFS_ATENDIDAS`).
