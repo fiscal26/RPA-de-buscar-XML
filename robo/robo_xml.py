@@ -869,7 +869,8 @@ class Executor:
     def _salvar_originais(self, t: Trabalho, tipo: str, baixados, *, versoes_a_conferir=()):
         with self._pasta_empresa(t) as pasta:
             return arquivos.salvar_originais(baixados, pasta, arquivos.Alvo(t.ie, t.cnpj, [tipo]), tipo,
-                                             f"{t.inicio:%Y-%m}", versoes_a_conferir=versoes_a_conferir)
+                                             f"{t.inicio:%Y-%m}", versoes_a_conferir=versoes_a_conferir,
+                                             periodo=(t.inicio, t.fim))
 
 
 FINAIS = ("concluido", "sem_movimento", "erro")

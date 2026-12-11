@@ -19,7 +19,7 @@ import shutil
 import unicodedata
 import zipfile
 import zlib
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -707,7 +707,8 @@ def _versoes_ja_destacadas(empresa: Path, pasta_mes: Path, nome_tipo: str, compe
 
 
 def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo: Alvo, tipo: str,
-                     competencia: str, *, versoes_a_conferir: Sequence[tuple[str, bytes]] = ()) -> dict | None:
+                     competencia: str, *, versoes_a_conferir: Sequence[tuple[str, bytes]] = (),
+                     periodo: tuple[date, date] | None = None) -> dict | None:
     """Guarda os anexos atribuídos à empresa como vieram (ZIP continua ZIP) soltos na pasta da competência
     ("<MMAAAA>/NF-e Saida 2026-11.zip") e mantém ao lado a pasta "<tipo> - R$ total" com os PDFs.
     Os totais são calculados pelo conteúdo, só com as notas do alvo. Um original ilegível (ZIP truncado, por
@@ -749,6 +750,12 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
             continue
         todos.extend(lidos)
     todos = distribuir(todos, [alvo])[0].get((alvo.ie, tipo), [])
+    if periodo:
+        inicio, fim = (dia.isoformat() for dia in periodo)
+        # Um arquivo já deslocado pelo migrador antigo pode ter nome canônico
+        # e conter notas de outro período. O original fica intacto.
+        todos = [(nome, dados) for nome, dados in todos if (info := ler_xml(dados))
+                 and (info.evento or not info.emissao or inicio <= info.emissao <= fim)]
     pendencias = _versoes_ja_destacadas(pasta_validada, pasta_mes, nome_tipo, competencia)
     suspeitos = []
     for nome, dados in versoes_a_conferir:

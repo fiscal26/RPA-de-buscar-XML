@@ -170,13 +170,14 @@ def test_legado_da_chave_corrente_continua_localizavel(tmp_path_factory, local):
     assert chave("55", 2) in digitos and chave("55", 1) not in digitos
 
 
-def test_nome_legado_canonico_nao_promove_nota_de_outra_competencia(tmp_path_factory):
+@pytest.mark.parametrize("na_raiz", [False, True])
+def test_nome_legado_canonico_nao_promove_nota_de_outra_competencia(tmp_path_factory, na_raiz):
     raiz = tmp_path_factory.mktemp("xml")
     limpa = nfe(numero=2, valor=89, itens=1)
     _, empresa = _rodada(raiz, _lote(limpa))
     mes = empresa / "112026"
     (pdf,) = mes.rglob("*.pdf")
-    legado = pdf.parent.parent / "NF-e Saida 2026-11 (2).zip"
+    legado = (mes if na_raiz else pdf.parent.parent) / "NF-e Saida 2026-11 (2).zip"
     outubro = nfe_de_teste(CNPJ, "12345678000195", data="2026-10-05", ie_emit=IE_EMPRESA, valor=666)
     dados = _lote(outubro)[0][1]
     legado.write_bytes(dados)
@@ -184,7 +185,8 @@ def test_nome_legado_canonico_nao_promove_nota_de_outra_competencia(tmp_path_fac
     resultado, _ = _rodada(raiz, _lote(limpa))
     assert resultado.status == "concluido" and resultado.qtd_xml == 1
     assert resultado.detalhes["nfe_saida"]["valor"] == 89
-    assert legado.read_bytes() == dados and not (mes / legado.name).exists()
+    assert legado.read_bytes() == dados
+    assert (mes / legado.name).exists() is na_raiz
     (pagina,) = PdfReader(pdf).pages
     assert chave("55", 2) in "".join(c for c in pagina.extract_text() if c.isdigit())
 
