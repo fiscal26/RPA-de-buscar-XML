@@ -38,6 +38,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -1750,9 +1751,16 @@ def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None) -> dict:
         opc = cfg.get("monitor_nfe") or {}
         with nfse.contexto_tls(pfx, senha) as ctx:
             if sessao_falsa is None:  # a SEFAZ usa certificados da ICP-Brasil, que não vêm no sistema
-                cadeia = nfe.cadeia_icp_brasil(Path(cfg["chaves"]["privada"]).parent)
+                pasta_cadeia = Path(cfg["chaves"]["privada"]).parent
+                cadeia = nfe.cadeia_icp_brasil(pasta_cadeia)
                 if cadeia:
                     ctx.load_verify_locations(str(cadeia))
+                # Erro 9: o Ambiente Nacional não manda a AC intermediária; completa pelo AIA (conferido antes de usar)
+                ambiente = str(opc.get("ambiente", "1"))
+                for host in dict.fromkeys(urlparse(u).hostname for u in (nfe.EVENTO[ambiente], nfe.DISTRIBUICAO[ambiente])):
+                    extra = nfe.cadeia_do_site(host, pasta_cadeia, cadeia)
+                    if extra:
+                        ctx.load_verify_locations(str(extra))
             sessao = sessao_falsa or nfse.sessao_com_certificado(ctx)
             cliente = nfe.ClienteNfe(sessao, m["cnpj"], uf=str(opc.get("uf_autor", "25")), ambiente=str(opc.get("ambiente", "1")),
                                      assinador=nfe.assinador_do_pfx(pfx, senha), dormir=time.sleep)

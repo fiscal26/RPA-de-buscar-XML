@@ -471,3 +471,78 @@ def test_docZip_com_espacos_e_quebras_de_linha_e_lido(tmp_path):
     espacado = re.sub(rb"(<docZip[^>]*>)([^<]+)", lambda m: m.group(1) + b"\n  " + m.group(2)[:20] + b"\n " + m.group(2)[20:] + b"\n", base)
     r = nfe.monitorar(_cliente(AmbienteFalso({0: espacado})), 0, tmp_path, "Padaria")
     assert r.novas_completas == 1 and "ilegível" not in r.aviso
+
+
+# ---------------------------------------------------------------- Erro 9: AC intermediária pelo AIA
+def _cadeia_de_teste(com_aia=True):
+    """Raiz -> intermediária -> site, tudo de mentira. A intermediária fica num 'servidor' que só o AIA conhece."""
+    import datetime as dt
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import AuthorityInformationAccessOID, NameOID
+
+    def nome(cn):
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+    def emitir(cn, chave, emissor_nome, chave_emissora, aia=None):
+        agora = dt.datetime.now(dt.timezone.utc)
+        b = (x509.CertificateBuilder().subject_name(nome(cn)).issuer_name(emissor_nome).public_key(chave.public_key())
+             .serial_number(x509.random_serial_number()).not_valid_before(agora - dt.timedelta(days=1))
+             .not_valid_after(agora + dt.timedelta(days=30)))
+        if aia:
+            b = b.add_extension(x509.AuthorityInformationAccess([x509.AccessDescription(
+                AuthorityInformationAccessOID.CA_ISSUERS, x509.UniformResourceIdentifier(aia))]), critical=False)
+        return b.sign(chave_emissora, hashes.SHA256())
+
+    k_raiz, k_ac, k_site = (rsa.generate_private_key(65537, 2048) for _ in range(3))
+    raiz = emitir("Raiz de Teste", k_raiz, nome("Raiz de Teste"), k_raiz)
+    ac = emitir("AC de Teste", k_ac, nome("Raiz de Teste"), k_raiz)
+    site = emitir("www.exemplo.test", k_site, nome("AC de Teste"), k_ac, aia="http://ac.exemplo.test/ac.crt" if com_aia else None)
+    return raiz, ac, site
+
+
+def test_erro_9_completa_a_cadeia_pelo_aia_e_guarda_so_a_intermediaria(tmp_path):
+    from cryptography.hazmat.primitives.serialization import Encoding
+    raiz, ac, site = _cadeia_de_teste()
+    baixados = []
+    arq = nfe.cadeia_do_site("www.exemplo.test", tmp_path, None,
+                             baixar=lambda url: baixados.append(url) or ac.public_bytes(Encoding.DER),
+                             ler_cert=lambda h: site.public_bytes(Encoding.PEM), conferir=lambda h, a: True)
+    assert baixados == ["http://ac.exemplo.test/ac.crt"]
+    guardado = nfe.ler_certificados(arq.read_bytes())
+    assert [c.subject.rfc4514_string() for c in guardado] == ["CN=AC de Teste"], "só a intermediária; nunca a raiz"
+    assert raiz.public_bytes(Encoding.PEM) not in arq.read_bytes()
+    assert nfe.cadeia_do_site("www.exemplo.test", tmp_path, None, baixar=lambda u: 1 / 0, ler_cert=lambda h: 1 / 0) == arq  # cache de 30 dias
+
+
+def test_erro_9_nao_usa_a_cadeia_que_nao_fecha_numa_raiz_confiavel(tmp_path):
+    from cryptography.hazmat.primitives.serialization import Encoding
+    _, ac, site = _cadeia_de_teste()
+    arq = nfe.cadeia_do_site("www.exemplo.test", tmp_path, None, baixar=lambda url: ac.public_bytes(Encoding.DER),
+                             ler_cert=lambda h: site.public_bytes(Encoding.PEM), conferir=lambda h, a: False)
+    assert arq is None and not list(tmp_path.glob("aia-*"))
+
+
+def test_erro_9_sem_aia_ou_com_download_que_falha_nao_quebra_a_rodada(tmp_path):
+    from cryptography.hazmat.primitives.serialization import Encoding
+    _, ac, site = _cadeia_de_teste()
+    _, _, sem_aia = _cadeia_de_teste(com_aia=False)
+    assert nfe.cadeia_do_site("a.test", tmp_path, None, baixar=lambda u: b"", ler_cert=lambda h: sem_aia.public_bytes(Encoding.PEM),
+                              conferir=lambda h, a: True) is None
+    def cai(url):
+        raise OSError("sem rede")
+    assert nfe.cadeia_do_site("b.test", tmp_path, None, baixar=cai, ler_cert=lambda h: site.public_bytes(Encoding.PEM),
+                              conferir=lambda h, a: True) is None
+    assert nfe.cadeia_do_site("c.test", tmp_path, None, baixar=lambda u: ac.public_bytes(Encoding.DER),
+                              ler_cert=lambda h: (_ for _ in ()).throw(OSError("sem rede")), conferir=lambda h, a: True) is None
+
+
+def test_erro_9_aia_em_pkcs7_tambem_funciona(tmp_path):
+    from cryptography.hazmat.primitives.serialization import Encoding, pkcs7
+    _, ac, site = _cadeia_de_teste()
+    p7c = pkcs7.serialize_certificates([ac], Encoding.DER)
+    arq = nfe.cadeia_do_site("www.exemplo.test", tmp_path, None, baixar=lambda url: p7c,
+                             ler_cert=lambda h: site.public_bytes(Encoding.PEM), conferir=lambda h, a: True)
+    assert arq is not None and len(nfe.ler_certificados(arq.read_bytes())) == 1

@@ -379,6 +379,117 @@ def cadeia_icp_brasil(pasta: Path, dias: int = 30, baixar=None) -> Path | None:
         return arquivo if arquivo.exists() else None
 
 
+MAX_NIVEIS_AIA = 4
+
+
+def ler_certificados(dados: bytes) -> list:
+    """Certificados de um arquivo PEM (um ou vários), DER ou PKCS#7 (.p7c, como o AIA da ICP-Brasil costuma entregar)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import pkcs7
+
+    if b"-----BEGIN CERTIFICATE-----" in dados:
+        return x509.load_pem_x509_certificates(dados)
+    try:
+        return [x509.load_der_x509_certificate(dados)]
+    except ValueError:
+        return pkcs7.load_der_pkcs7_certificates(dados)
+
+
+def _endereco_do_emissor(cert) -> str:
+    """URL http(s) da AC que emitiu `cert`, do campo AIA (caIssuers). Vazio se não houver."""
+    from cryptography import x509
+    from cryptography.x509.oid import AuthorityInformationAccessOID, ExtensionOID
+
+    try:
+        ext = cert.extensions.get_extension_for_oid(ExtensionOID.AUTHORITY_INFORMATION_ACCESS).value
+    except x509.ExtensionNotFound:
+        return ""
+    for d in ext:
+        if d.access_method == AuthorityInformationAccessOID.CA_ISSUERS and d.access_location.value.startswith(("http://", "https://")):
+            return d.access_location.value
+    return ""
+
+
+def subir_cadeia(cert, baixar) -> tuple[list, list[str]]:
+    """Segue o AIA a partir do certificado do site e devolve as ACs intermediárias, sem a raiz (que só vale se já for
+    confiável). `baixar(url) -> bytes`. As intermediárias não bastam sozinhas: a cadeia ainda precisa fechar numa raiz."""
+    achados, avisos, atual = [], [], cert
+    for _ in range(MAX_NIVEIS_AIA):
+        if atual.issuer == atual.subject:
+            break
+        url = _endereco_do_emissor(atual)
+        if not url:
+            break
+        try:
+            certs = ler_certificados(baixar(url))
+        except (OSError, ValueError) as e:
+            avisos.append(f"não consegui baixar {url}: {e}")
+            break
+        emissor = next((c for c in certs if c.subject == atual.issuer), None)
+        if emissor is None:
+            avisos.append(f"{url} não trouxe a AC que emitiu {atual.subject.rfc4514_string()}")
+            break
+        if emissor.issuer == emissor.subject:
+            break
+        achados.append(emissor)
+        atual = emissor
+    return achados, avisos
+
+
+def _conferir_no_servidor(host: str, arquivo: Path, porta: int = 443) -> bool:
+    """Handshake com a verificação LIGADA (e sem aceitar AC intermediária como âncora): a cadeia precisa fechar numa raiz."""
+    import socket
+    import ssl
+
+    ctx = ssl.create_default_context()
+    ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
+    ctx.load_verify_locations(cafile=str(arquivo))
+    try:
+        with socket.create_connection((host, porta), timeout=30) as bruto, ctx.wrap_socket(bruto, server_hostname=host):
+            return True
+    except (ssl.SSLError, OSError):
+        return False
+
+
+def cadeia_do_site(host: str, pasta: Path, icp: Path | None, dias: int = 30, baixar=None, ler_cert=None, conferir=None) -> Path | None:
+    """O Ambiente Nacional da NF-e (como o Portal Nacional da Receita) não manda a AC intermediária e o Python não a busca
+    pelo AIA, como o navegador faz: dá "unable to get local issuer certificate" (Erro 9). Lê o certificado público do site,
+    segue o AIA, e só guarda as intermediárias (nunca raiz baixada) depois de conferir, com a verificação ligada, que a
+    cadeia fecha numa raiz já confiável. Guarda em <pasta>/aia-<host>.pem por `dias`. None se não conseguir."""
+    from cryptography.hazmat.primitives.serialization import Encoding
+
+    arquivo = Path(pasta) / f"aia-{host}.pem"
+    if arquivo.exists() and time.time() - arquivo.stat().st_mtime < dias * 86400:
+        return arquivo
+    try:
+        if ler_cert is None:
+            import ssl
+            ler_cert = lambda h: ssl.get_server_certificate((h, 443), timeout=30).encode()  # noqa: E731 (só lê o certificado público)
+        if baixar is None:
+            import requests
+            baixar = lambda url: requests.get(url, timeout=30).content  # noqa: E731
+        folha = ler_certificados(ler_cert(host))[0]
+        extras, avisos = subir_cadeia(folha, baixar)
+        for aviso in avisos:
+            log.warning("Cadeia de %s: %s", host, aviso)
+        if not extras:
+            return None
+        arquivo.parent.mkdir(parents=True, exist_ok=True)
+        candidato = arquivo.with_suffix(".tmp")
+        base = Path(icp).read_bytes() if icp and Path(icp).exists() else b""
+        candidato.write_bytes(base + b"".join(c.public_bytes(Encoding.PEM) for c in extras))
+        if not (conferir or _conferir_no_servidor)(host, candidato):
+            candidato.unlink(missing_ok=True)
+            log.warning("Cadeia de %s: a cadeia achada pelo AIA não fechou numa raiz confiável; não foi usada.", host)
+            return None
+        arquivo.write_bytes(b"".join(c.public_bytes(Encoding.PEM) for c in extras))  # só as intermediárias
+        candidato.unlink(missing_ok=True)
+        return arquivo
+    except Exception as e:
+        log.warning("Cadeia de %s não completada pelo AIA (%s).", host, e)
+        return arquivo if arquivo.exists() else None
+
+
 # ====================================================================== arquivos
 def danfe(xml: bytes) -> bytes | None:
     """DANFE em PDF a partir do XML (a SEFAZ não entrega o PDF). None se a biblioteca não estiver instalada."""

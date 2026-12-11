@@ -119,7 +119,7 @@ seta, ícones, cartões, alerta, toque de 44 px, sem rolagem lateral em 390 px) 
 
 ## 8. Pendências conhecidas
 
-- Ciência da Operação: `CERTIFICATE_VERIFY_FAILED` em `www.nfe.fazenda.gov.br` (falta cadeia ICP-Brasil na VPS); notas
+- Ciência da Operação: `CERTIFICATE_VERIFY_FAILED` em `www.nfe.fazenda.gov.br` (falta cadeia ICP-Brasil na VPS; agora **Erro 9**, impeditivo da V1 — ver `docs/engineering/V1.0.0-ERRO-9-CADEIA-ICP-BRASIL.md`); notas
   recebidas ficam "Só resumo".
 - Monitor Fiscal das recebidas (`nfe.monitorar`) para de ler a fila quando o 137 vem no meio dela.
 - A1 do escritório vence em 22/12/2026.
