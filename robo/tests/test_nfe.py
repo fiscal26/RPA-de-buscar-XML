@@ -464,3 +464,10 @@ def test_documento_ilegivel_do_ambiente_nacional_aparece_no_aviso(tmp_path):
         b"</retDistDFeInt>", b'<loteDistDFeInt><docZip NSU="2" schema="procNFe_v4.00.xsd">@@@</docZip></loteDistDFeInt></retDistDFeInt>')
     r = nfe.monitorar(_cliente(AmbienteFalso({0: ruim})), 0, tmp_path, "Padaria")
     assert r.novas_completas == 1 and "1 documento(s) ilegível(is)" in r.aviso
+
+
+def test_docZip_com_espacos_e_quebras_de_linha_e_lido(tmp_path):
+    base = ret_dist("138", 1, 1, [doczip(1, "procNFe_v4.00.xsd", proc_nfe(1))])
+    espacado = re.sub(rb"(<docZip[^>]*>)([^<]+)", lambda m: m.group(1) + b"\n  " + m.group(2)[:20] + b"\n " + m.group(2)[20:] + b"\n", base)
+    r = nfe.monitorar(_cliente(AmbienteFalso({0: espacado})), 0, tmp_path, "Padaria")
+    assert r.novas_completas == 1 and "ilegível" not in r.aviso

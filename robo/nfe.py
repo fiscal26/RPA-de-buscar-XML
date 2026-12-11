@@ -145,7 +145,7 @@ def ler_retorno(conteudo: bytes) -> Retorno:
         if _local(doc.tag) != "docZip":
             continue
         try:
-            xml = gzip.decompress(base64.b64decode(doc.text or "", validate=True))
+            xml = gzip.decompress(base64.b64decode("".join((doc.text or "").split()), validate=True))
         except (ValueError, OSError, EOFError):
             r.ilegiveis += 1
             continue
