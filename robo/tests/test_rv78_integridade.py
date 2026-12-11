@@ -6,7 +6,7 @@ na pasta, avisos, resultado da rodada, e o que uma cópia ao Drive levaria), nã
 - cada nota ganha um PDF sintético de UMA página cuja LARGURA identifica a nota (1000 + nº; CT-e 2000 + nº). Assim
   compara-se o conjunto esperado x observado (inclusive duplicatas, omissões e troca de nota), não só contagem de páginas;
 - "entregável" = PDF visível na pasta da entrega (sem arquivos ocultos), mais o que o rclone levaria ao destino
-  (servidor/drive.sh é lido e simulado; rclone não existe neste ambiente);
+  (servidor/drive.sh é lido, e os casos de retirada usam rclone em destino local fictício);
 - nenhum teste usa dados reais, rede, ATF, SEFAZ ou Drive.
 
 Cada teste cita o achado (RV78-xx) que prova. Os que falham no HEAD 0c23f15 falham por defeito do produto, não do teste.
@@ -31,6 +31,7 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 
 import arquivos
+import drive_pdfs
 import pdf_fiscal
 from armazenamento import ContextoArmazenamento, abrir_empresa
 from util import IE_EMPRESA, chave, cte, evento
@@ -759,46 +760,100 @@ def _sincronizar(raiz: Path, destino: Path):
     rclone_simulado(raiz, destino, agora)
 
 
-@pytest.mark.xfail(strict=True, reason="RV78-07 aberto por decisão pendente da PO: 'rclone copy' (servidor/drive.sh) só acrescenta e nunca apaga; tirar do Drive do escritório o conjunto superado exige autorização para apagar (gate V1-B05) e ensaio no Drive real")
-def test_rv78_07_drive_nota_tardia_renomeia_pasta_e_nao_deixa_o_conjunto_antigo_no_destino(raiz, pasta, render, tmp_path):
-    """RV78-07 (P1): a nota tardia muda o total e renomeia a pasta ('... - R$ 30,00' -> '... - R$ 40,00'); 'rclone copy'
-    não apaga o antigo. No Drive o escritório vê DUAS pastas de PDFs com as mesmas notas."""
+def _copiar_com_rclone(raiz, destino):
+    _envelhecer(raiz, time.time())
+    sub, opcoes = _comando_drive()
+    comando = ["/usr/bin/rclone", sub, str(raiz), str(destino)]
+    for nome in ("--min-age", "--max-age", "--exclude"):
+        for valor in opcoes[nome]:
+            comando.extend([nome, valor])
+    subprocess.run(comando, check=True, capture_output=True, timeout=30)
+
+
+@pytest.mark.skipif(not Path("/usr/bin/rclone").is_file(), reason="rclone indisponível")
+@pytest.mark.parametrize("nome_ocupado", [False, True])
+def test_retirada_preserva_pdf_substituido_pelo_escritorio_durante_movimento(
+        raiz, render, tmp_path, monkeypatch, nome_ocupado):
     destino = tmp_path / "drive"
-    _rodar(pasta, [1, 2, 3])
-    _sincronizar(raiz, destino)
-    assert _visto_no_drive(destino)[0] == _esperado([1, 2, 3])
-    _rodar(pasta, [1, 2, 3, 4])
-    _sincronizar(raiz, destino)
-    obs, ruins = _visto_no_drive(destino)
-    assert not ruins and obs == _esperado([1, 2, 3, 4]), "destino com conjunto antigo/duplicado: " + _diferenca(obs, _esperado([1, 2, 3, 4]))
+    with abrir_empresa(raiz, CTX) as pasta:
+        _rodar(pasta, [1])
+        antigo = next(_pdfs(pasta).glob("*.pdf")).relative_to(raiz)
+    _copiar_com_rclone(raiz, destino)
+    with abrir_empresa(raiz, CTX) as pasta:
+        _rodar(pasta, [1, 2])
+    _copiar_com_rclone(raiz, destino)
+    caminho = destino / antigo
+    arquivo_escritorio = _pdf(900)
+    mover = drive_pdfs._mover
+
+    def substituir_no_inicio(origem, alvo):
+        retirando = origem == str(caminho)
+        if retirando:
+            caminho.write_bytes(arquivo_escritorio)
+        mover(origem, alvo)
+        if retirando and nome_ocupado:
+            caminho.write_bytes(_pdf(901))
+
+    monkeypatch.setattr(drive_pdfs, "_mover", substituir_no_inicio)
+    assert drive_pdfs.reconciliar(raiz, str(destino)) == 0
+    if nome_ocupado:
+        (preservado,) = caminho.parent.glob("PDF preservado - *.pdf")
+        assert preservado.read_bytes() == arquivo_escritorio
+        assert caminho.read_bytes() == _pdf(901)
+    else:
+        assert caminho.read_bytes() == arquivo_escritorio
+    assert not list((destino / "_diagnostico").rglob("*.pdf"))
+    assert list(raiz.rglob("drive-saida.json"))
 
 
-@pytest.mark.xfail(strict=True, reason="RV78-07 aberto por decisão pendente da PO: 'rclone copy' (servidor/drive.sh) só acrescenta e nunca apaga; tirar do Drive do escritório o conjunto superado exige autorização para apagar (gate V1-B05) e ensaio no Drive real")
-def test_rv78_07_drive_cancelamento_nao_deixa_pdf_da_nota_cancelada_no_destino(raiz, pasta, render, tmp_path):
-    """RV78-07 (P1): cancelar nota troca o total e as partes; o destino não pode manter o PDF antigo com a cancelada."""
+@pytest.mark.skipif(not Path("/usr/bin/rclone").is_file(), reason="rclone indisponível")
+@pytest.mark.parametrize("mudanca", ["nota tardia", "cancelamento", "renumeracao"])
+def test_rv78_07_reconciliacao_retira_apenas_o_danfe_superado(raiz, render, tmp_path, mudanca):
     destino = tmp_path / "drive"
-    _rodar(pasta, [1, 2, 3])
-    _sincronizar(raiz, destino)
-    _rodar(pasta, [1, 2, 3], cancelar=[3])
-    _sincronizar(raiz, destino)
-    obs, ruins = _visto_no_drive(destino)
-    assert not ruins and obs == _esperado([1, 2]), "destino ainda oferece a nota cancelada: " + _diferenca(obs, _esperado([1, 2]))
+    numeracao = mudanca == "renumeracao"
+    numeros = list(range(1, 52)) if numeracao else [1, 2, 3]
+    valores = {51: 0.0} if numeracao else None
+    with abrir_empresa(raiz, CTX) as pasta:
+        _rodar(pasta, numeros, valores=valores)
+        pdfs_anteriores = [p.relative_to(raiz) for p in _pdfs(pasta).glob("*.pdf")]
+        nome_antes = _pasta_tipo(pasta).name
+    _copiar_com_rclone(raiz, destino)
+    assert _visto_no_drive(destino)[0] == _esperado(numeros)
+    original = destino / pdfs_anteriores[0]
+    bytes_anteriores = original.read_bytes()
+    arquivo_escritorio = original.parent.parent / "Arquivo do escritório.pdf"
+    arquivo_escritorio.write_bytes(_pdf(900))
 
+    canceladas = [51] if numeracao else [3] if mudanca == "cancelamento" else []
+    depois = numeros if canceladas else [1, 2, 3, 4]
+    with abrir_empresa(raiz, CTX) as pasta:
+        _rodar(pasta, depois, cancelar=canceladas, valores=valores)
+        nome_depois = _pasta_tipo(pasta).name
+        substituto = next(_pdfs(pasta).glob("*.pdf")).relative_to(raiz)
+    assert (nome_depois == nome_antes) == numeracao
+    assert drive_pdfs.reconciliar(raiz, str(destino)) == 0
+    assert original.read_bytes() == bytes_anteriores  # antes da entrega, mantém o anterior
 
-@pytest.mark.xfail(strict=True, reason="RV78-07 aberto por decisão pendente da PO: 'rclone copy' (servidor/drive.sh) só acrescenta e nunca apaga; tirar do Drive do escritório o conjunto superado exige autorização para apagar (gate V1-B05) e ensaio no Drive real")
-def test_rv78_07_drive_renumeracao_de_partes_sem_mudar_o_total(raiz, pasta, render, tmp_path):
-    """RV78-07 (P1): 51 notas (a 51ª vale R$ 0,00) -> cancela a 51: total igual, pasta igual, partes 'de 2' -> 'de 1'. As
-    partes antigas '... de 2' não podem sobrar no destino."""
-    destino = tmp_path / "drive"
-    valores = {51: 0.0}
-    _rodar(pasta, list(range(1, 52)), valores=valores)
-    _sincronizar(raiz, destino)
-    assert _visto_no_drive(destino)[0] == _esperado(range(1, 52))
-    _rodar(pasta, list(range(1, 52)), cancelar=[51], valores=valores)
-    assert Path(_pasta_tipo(pasta)).name == f"{NOME} - R$ 500,00"  # o total (e a pasta) não mudou
-    _sincronizar(raiz, destino)
+    _copiar_com_rclone(raiz, destino)
+    assert not list(destino.rglob("drive-*.json"))
+    (destino / substituto).write_bytes(_pdf(901))
+    assert drive_pdfs.reconciliar(raiz, str(destino)) == 0
+    assert original.read_bytes() == bytes_anteriores  # substituto errado não autoriza a retirada
+
+    (destino / substituto).write_bytes((raiz / substituto).read_bytes())
+    distinto = destino / pdfs_anteriores[-1]
+    bytes_distinto = distinto.read_bytes()
+    distinto.write_bytes(_pdf(902))
+    assert drive_pdfs.reconciliar(raiz, str(destino)) == 0
+    assert distinto.read_bytes() == _pdf(902)  # caminho igual, bytes de terceiro
+    distinto.write_bytes(bytes_distinto)
+    for _ in range(2):
+        assert drive_pdfs.reconciliar(raiz, str(destino)) == 0
+    assert not any((destino / p).exists() for p in pdfs_anteriores)
+    assert arquivo_escritorio.is_file()
+    arquivo_escritorio.unlink()
     obs, ruins = _visto_no_drive(destino)
-    assert not ruins and obs == _esperado(range(1, 51)), "partes antigas ficaram no destino: " + _diferenca(obs, _esperado(range(1, 51)))
+    assert not ruins and obs == _esperado(n for n in depois if n not in canceladas)
 
 
 def test_rv78_08_estado_auxiliar_e_temporarios_nao_chegam_ao_destino_mas_o_aviso_chega(raiz, pasta, render, tmp_path):

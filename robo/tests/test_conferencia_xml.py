@@ -210,6 +210,22 @@ def test_falha_ao_gravar_txt_mantem_pendencia_e_os_xmls(tmp_path_factory, monkey
     assert {p.read_bytes() for p in (empresa / "Conferir XML").rglob("*.xml")} == {a, b}
 
 
+def test_xml_vigente_alterado_regenera_danfe_da_mesma_chave(tmp_path_factory):
+    raiz = tmp_path_factory.mktemp("xml")
+    a, b = nfe(numero=1, valor=100, itens=1), nfe(numero=1, valor=150, itens=1)
+    _, empresa = _rodada(raiz, _lote(a))
+    mes = empresa / "112026"
+    (anterior,) = mes.rglob("*.pdf")
+    assert "100,00" in PdfReader(anterior).pages[0].extract_text()
+    # Estado legado: só o PDF anterior permaneceu e a consulta atual trouxe um único XML.
+    (mes / "NF-e Saida 2026-11.zip").unlink()
+    resultado, _ = _rodada(raiz, _lote(b))
+    (novo,) = mes.rglob("*.pdf")
+    assert resultado.status == "concluido" and resultado.detalhes["nfe_saida"]["valor"] == 150
+    assert "150,00" in PdfReader(novo).pages[0].extract_text() and not anterior.exists()
+    assert (mes / "NF-e Saida 2026-11.zip").read_bytes() == _lote(b)[0][1]
+
+
 def test_conflito_permanece_sem_novos_anexos_mesmo_com_copia_indisponivel(tmp_path_factory):
     raiz = tmp_path_factory.mktemp("xml")
     a, b = nfe(numero=1, valor=100, itens=1), nfe(numero=1, valor=150, itens=1)

@@ -124,7 +124,12 @@ RPA XML LotiVisse/
 ├── Contábil Sousa/Arquivos baixados/15-Padaria Central/2026-09/...
 └── Outro Escritório/Arquivos baixados/...
 ```
-- O envio **só copia**: apagar no Drive não apaga na VPS.
+- O envio copia os arquivos novos. Para NF-e do ATF, depois de confirmar todas as partes do DANFE novo no Drive,
+  a unidade envia à lixeira só as partes antigas do próprio robô que tenham identidade comprovada.
+  A retirada usa uma reserva técnica na raiz do destino, fora das pastas compartilhadas com os escritórios.
+  Habilite a retirada ao instalar `drive.sh` quando a reserva estiver sob escrita exclusiva da conta do robô.
+  Em instalações que usam a própria conta editável do escritório, o envio continua e a retirada automática fica em espera.
+  Apagar no Drive não apaga na VPS.
 - Só vão os arquivos **dos últimos 35 dias**. O que o escritório apagar, mover ou arquivar no Drive depois disso
   não volta. Na VPS continua tudo guardado.
 - O acesso dado ao robô é o mais restrito do Drive: ele só enxerga a pasta que ele mesmo criou, nada mais da conta.
@@ -179,7 +184,7 @@ só os PDFs. Para levar de uma vez os ZIPs que já estavam dentro da pasta do ti
 2. Se a lista estiver certa, repita com `--mover` no fim. Com `--drive`, a mesma mudança é feita dentro do
    Google Drive (o arquivo é movido lá, sem ficar a cópia antiga no lugar errado).
 
-O envio automático ao Drive só copia (nunca apaga nem move); por isso, sem `--drive`, a cópia antiga
+Para ZIPs, o envio automático ao Drive só copia. Por isso, sem `--drive`, a cópia antiga
 continuaria no Drive no lugar errado. Se o robô rodar de novo a mesma competência antes disso, ele mesmo
 move os ZIPs daquela empresa na VPS.
 
