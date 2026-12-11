@@ -461,7 +461,8 @@ def _versoes_legadas(pasta_mes: Path, nome_tipo: str, alvo: Alvo, tipo: str, com
 
 
 def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False,
-                   antes_de_mexer=None, *, padrao_original: re.Pattern[str] | None = None) -> list[tuple[Path, Path | None]]:
+                   antes_de_mexer=None, *, padrao_original: re.Pattern[str] | None = None,
+                   validar_origem=None) -> list[tuple[Path, Path | None]]:
     """Versões anteriores guardavam o ZIP dentro da pasta do tipo ("NF-e Saida - R$ .../"). Leva esses
     arquivos para a pasta da competência, com o mesmo nome (se já existir um igual lá, fica um só).
     Devolve [(de onde, para onde)]; "para onde" None = cópia repetida, apagada. simular=True só lista.
@@ -480,7 +481,7 @@ def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False,
     vistos = {sha(a): a for a in _arquivos_salvos(pasta_mes) if elegivel(a)}
     planejados: set[Path] = set()
     for a in _arquivos_salvos(pasta_tipo):
-        if not elegivel(a):
+        if not elegivel(a) or (validar_origem is not None and not validar_origem(a)):
             continue
         assinatura = sha(a)
         igual_a = vistos.get(assinatura)
@@ -505,6 +506,15 @@ def _mover_antigos(pasta_tipo: Path, pasta_mes: Path, simular: bool = False,
         else:
             a.rename(alvo)
     return movidos
+
+
+def _legado_atribuido(anexo: Path, alvo: Alvo, tipo: str, competencia: str) -> bool:
+    xmls, incompleto = inspecionar_anexo(anexo.read_bytes(), anexo.name)
+    notas = [ler_xml(dados) for _, dados in xmls]
+    return bool(notas) and not incompleto and all(
+        info and info.emissao[:7] == competencia and (alvo.ie, tipo) in _destinos(info, [alvo])
+        for info in notas
+    )
 
 
 def _destacar_versao(pasta: Path, rotulo: str, extensao: str, dados: bytes) -> None:
@@ -710,7 +720,8 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
     pasta_mes = pasta_da_competencia(pasta_validada, competencia)
     if brutos:
         _mover_antigos(_pasta_do_tipo(pasta_mes, nome_tipo), pasta_mes,
-                       padrao_original=_padrao_original(nome_tipo, competencia))
+                       padrao_original=_padrao_original(nome_tipo, competencia),
+                       validar_origem=lambda a: _legado_atribuido(a, alvo, tipo, competencia))
     existentes = {hashlib.sha1(a.read_bytes()).hexdigest() for a in _originais_do_tipo(pasta_mes, nome_tipo, competencia)}
     novos = repetidos = 0
     for _, dados in brutos:
