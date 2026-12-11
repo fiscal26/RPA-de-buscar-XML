@@ -424,3 +424,43 @@ def test_assinatura_confere_num_verificador_xmldsig_independente(certificado):
     cfg = signxml.SignatureConfiguration(signature_methods=frozenset({signxml.SignatureMethod.RSA_SHA1}),
                                          digest_algorithms=frozenset({signxml.DigestAlgorithm.SHA1}))
     signxml.XMLVerifier().verify(xml, x509_cert=cert.public_bytes(Encoding.PEM).decode(), expect_config=cfg)
+
+
+def test_erro_numa_pagina_seguinte_preserva_o_avanco_das_anteriores(tmp_path):
+    """Página 1 gravada (NSU 0->2) e a 2 falha: o cursor devolvido é 2, não o original (evita 656 por repetição)."""
+    amb = AmbienteFalso({0: ret_dist("138", 2, 9, [doczip(1, "procNFe_v4.00.xsd", proc_nfe(1)),
+                                                    doczip(2, "procNFe_v4.00.xsd", proc_nfe(2))]),
+                         2: ret_dist("589", 2, 9, motivo="falha passageira")})
+    r = nfe.monitorar(_cliente(amb), 0, tmp_path, "Padaria")
+    assert r.ult_nsu == 2 and r.novas_completas == 2
+    assert "leitura parou no NSU 2" in r.aviso and r.espera_minutos == 61
+
+
+def test_nota_que_nao_grava_nao_avanca_o_nsu(tmp_path, monkeypatch):
+    """Falha de gravação da nota do NSU 2: o cursor fica em 1 e a nota volta na rodada seguinte (antes sumia)."""
+    amb = AmbienteFalso({0: ret_dist("138", 3, 3, [doczip(1, "procNFe_v4.00.xsd", proc_nfe(1)),
+                                                    doczip(2, "procNFe_v4.00.xsd", proc_nfe(2)),
+                                                    doczip(3, "procNFe_v4.00.xsd", proc_nfe(3))])})
+    original = nfe.salvar_nota
+
+    def falha_na_segunda(destino, nome, cnpj, codigo, nota, xml, pdf=True):
+        if nota.chave == chave(2):
+            raise OSError("disco cheio")
+        return original(destino, nome, cnpj, codigo, nota, xml, pdf)
+
+    monkeypatch.setattr(nfe, "salvar_nota", falha_na_segunda)
+    r = nfe.monitorar(_cliente(amb), 0, tmp_path, "Padaria")
+    assert r.ult_nsu == 1 and r.novas_completas == 1
+    assert "NSU 2 não pôde ser gravado" in r.aviso
+    monkeypatch.setattr(nfe, "salvar_nota", original)  # disco liberado: a rodada seguinte recomeça no NSU 2
+    amb.lotes[1] = ret_dist("138", 3, 3, [doczip(2, "procNFe_v4.00.xsd", proc_nfe(2)),
+                                           doczip(3, "procNFe_v4.00.xsd", proc_nfe(3))])
+    r2 = nfe.monitorar(_cliente(amb), r.ult_nsu, tmp_path, "Padaria")
+    assert r2.ult_nsu == 3 and r2.novas_completas == 2
+
+
+def test_documento_ilegivel_do_ambiente_nacional_aparece_no_aviso(tmp_path):
+    ruim = ret_dist("138", 2, 2, [doczip(1, "procNFe_v4.00.xsd", proc_nfe(1))]).replace(
+        b"</retDistDFeInt>", b'<loteDistDFeInt><docZip NSU="2" schema="procNFe_v4.00.xsd">@@@</docZip></loteDistDFeInt></retDistDFeInt>')
+    r = nfe.monitorar(_cliente(AmbienteFalso({0: ruim})), 0, tmp_path, "Padaria")
+    assert r.novas_completas == 1 and "1 documento(s) ilegível(is)" in r.aviso

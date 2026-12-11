@@ -89,6 +89,7 @@ class Retorno:
     ult_nsu: int = 0
     max_nsu: int = 0
     documentos: list[Documento] = field(default_factory=list)
+    ilegiveis: int = 0  # docZip que não abriu (base64/gzip inválido): contado, nunca em silêncio
 
 
 @dataclass
@@ -144,8 +145,9 @@ def ler_retorno(conteudo: bytes) -> Retorno:
         if _local(doc.tag) != "docZip":
             continue
         try:
-            xml = gzip.decompress(base64.b64decode(doc.text or ""))
-        except (ValueError, OSError):
+            xml = gzip.decompress(base64.b64decode(doc.text or "", validate=True))
+        except (ValueError, OSError, EOFError):
+            r.ilegiveis += 1
             continue
         r.documentos.append(Documento(int(doc.get("NSU") or 0), doc.get("schema") or "", xml))
     return r
@@ -444,7 +446,16 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, nome: str, codigo: str
     aviso_nsu = ""
     pendentes = pendentes or []
     for _ in range(max_consultas):
-        r = cliente.distribuicao(res.ult_nsu)
+        try:
+            r = cliente.distribuicao(res.ult_nsu)
+        except ErroSefaz as e:
+            if res.ult_nsu == ult_nsu and not res.notas:
+                raise  # nada avançou nesta rodada: o erro vale para a rodada inteira
+            # uma página falhou depois de outras já gravadas: o avanço delas não se perde (senão a rodada seguinte
+            # repete a mesma consulta e pode cair no consumo indevido, 656)
+            res.aviso += f"{'. ' if res.aviso else ''}leitura parou no NSU {res.ult_nsu}: {e}"
+            res.espera_minutos = ESPERA_SEFAZ_MINUTOS
+            break
         if r.cstat == "656":
             _avisar_bloqueio(res, r)
             if not res.ult_nsu and r.ult_nsu > 0:
@@ -457,11 +468,31 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, nome: str, codigo: str
             res.resumos = _contar_resumos(res, pendentes)
             return res
         if r.cstat not in ("137", "138"):
-            raise ErroSefaz(f"{r.cstat} {r.motivo}".strip() or "resposta sem situação")
+            erro = f"{r.cstat} {r.motivo}".strip() or "resposta sem situação"
+            if res.ult_nsu == ult_nsu and not res.notas:
+                raise ErroSefaz(erro)
+            res.aviso += f"{'. ' if res.aviso else ''}leitura parou no NSU {res.ult_nsu}: {erro}"
+            res.espera_minutos = ESPERA_SEFAZ_MINUTOS
+            break
         res.max_nsu = max(res.max_nsu, r.max_nsu)
+        if r.ilegiveis:
+            log.warning("   %s documento(s) do Ambiente Nacional vieram ilegíveis e foram pulados", r.ilegiveis)
+            res.aviso += f"{'. ' if res.aviso else ''}{r.ilegiveis} documento(s) ilegível(is) do Ambiente Nacional pulado(s)"
+        # o NSU só avança até o último documento que foi gravado: a nota que não gravou volta na próxima rodada
+        ultimo_ok = res.ult_nsu
+        falhou = None
+        for doc in sorted(r.documentos, key=lambda d: d.nsu):
+            if not _guardar_documento(doc, res, resumos, destino, nome, cnpj, codigo, pdf):
+                falhou = doc
+                break
+            ultimo_ok = max(ultimo_ok, doc.nsu)
+        if falhou is not None:
+            res.ult_nsu = ultimo_ok
+            res.aviso += (f"{'. ' if res.aviso else ''}o documento do NSU {falhou.nsu} não pôde ser gravado; "
+                          "a próxima consulta recomeça nele")
+            res.espera_minutos = res.espera_minutos or ESPERA_SEFAZ_MINUTOS
+            break
         res.ult_nsu = max(res.ult_nsu, r.ult_nsu)
-        for doc in r.documentos:
-            _guardar_documento(doc, res, resumos, destino, nome, cnpj, codigo, pdf)
         if r.cstat == "137" and not res.ult_nsu and not res.notas:
             aviso_nsu = ("O Ambiente Nacional ainda não retornou documentos para este CNPJ (137). "
                          "No primeiro acesso, a distribuição começa a gerar NSU a partir da consulta")
@@ -548,7 +579,9 @@ def _contar_resumos(res: ResultadoMonitor, pendentes: list[dict]) -> int:
     return len(sem_xml | {p["chave"] for p in pendentes if p["chave"] not in res.notas})
 
 
-def _guardar_documento(doc: Documento, res: ResultadoMonitor, resumos: dict, destino, nome, cnpj, codigo, pdf):
+def _guardar_documento(doc: Documento, res: ResultadoMonitor, resumos: dict, destino, nome, cnpj, codigo, pdf) -> bool:
+    """Devolve False só quando a GRAVAÇÃO falhou (disco, pasta): aí o NSU não avança e a nota é pedida de novo.
+    Documento que não se lê (XML estranho) é pulado com aviso no log: pedir de novo não o consertaria."""
     esquema = doc.esquema.lower()
     try:
         if esquema.startswith("resnfe"):
@@ -567,7 +600,11 @@ def _guardar_documento(doc: Documento, res: ResultadoMonitor, resumos: dict, des
                     nota.manifestada = anterior.manifestada
                     if anterior.situacao == "cancelada":
                         nota.situacao = "cancelada"
-                salvar_nota(destino, nome, cnpj, codigo, nota, doc.xml, pdf)
+                try:
+                    salvar_nota(destino, nome, cnpj, codigo, nota, doc.xml, pdf)
+                except OSError as e:
+                    log.warning("   documento NSU %s não gravado: %s", doc.nsu, e)
+                    return False
                 res.notas[nota.chave] = nota
                 resumos.pop(nota.chave, None)
                 res.novas_completas += 1
@@ -578,7 +615,12 @@ def _guardar_documento(doc: Documento, res: ResultadoMonitor, resumos: dict, des
                 res.canceladas += 1
                 resumos.pop(chave, None)
             if len(chave) == 44 and esquema.startswith("proceventonfe"):
-                salvar_evento(destino, nome, cnpj, codigo, chave, tipo, doc.xml,
-                              res.notas[chave].emissao if chave in res.notas else "")
+                try:
+                    salvar_evento(destino, nome, cnpj, codigo, chave, tipo, doc.xml,
+                                  res.notas[chave].emissao if chave in res.notas else "")
+                except OSError as e:
+                    log.warning("   evento NSU %s não gravado: %s", doc.nsu, e)
+                    return False
     except Exception as e:  # um documento estranho não para o resto
         log.warning("   documento NSU %s (%s) ignorado: %s", doc.nsu, doc.esquema, e)
+    return True
