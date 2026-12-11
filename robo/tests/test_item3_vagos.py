@@ -11,7 +11,9 @@ def test_prazo_do_vago_e_o_fim_da_competencia_ou_o_dia_2_se_visto_nos_dias_29_a_
     assert nfce.prazo_do_vago(date(2026, 12, 28)) == date(2026, 12, 31)
     assert nfce.prazo_do_vago(date(2026, 12, 29)) == date(2027, 1, 2)
     assert nfce.prazo_do_vago(date(2026, 12, 31)) == date(2027, 1, 2)   # vale mesmo sendo dia não útil
-    assert nfce.prazo_do_vago(date(2026, 2, 28)) == date(2026, 2, 28)   # fevereiro sem 29
+    assert nfce.prazo_do_vago(date(2026, 2, 28)) == date(2026, 3, 2)    # último dia de fevereiro também vai até o dia 2
+    assert nfce.prazo_do_vago(date(2026, 2, 27)) == date(2026, 2, 28)
+    assert nfce.prazo_do_vago(date(2028, 2, 28)) == date(2028, 2, 29)   # bissexto: o último dia é o 29
     assert nfce.prazo_do_vago(date(2028, 2, 29)) == date(2028, 3, 2)
     assert nfce.prazo_do_vago(date(2026, 4, 30)) == date(2026, 5, 2)
 

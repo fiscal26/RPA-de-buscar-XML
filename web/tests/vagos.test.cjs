@@ -4,7 +4,9 @@ const { prazoDoVago, classificarVagos, parcialAteNumero, rotuloVagos } = require
 
 test('prazo do vago: fim da competência; visto nos dias 29 a 31, dia 2 do mês seguinte', () => {
   assert.equal(prazoDoVago('2026-12-10'), '2026-12-31');
-  assert.equal(prazoDoVago('2026-02-28'), '2026-02-28');
+  assert.equal(prazoDoVago('2026-02-28'), '2026-03-02');
+  assert.equal(prazoDoVago('2026-02-27'), '2026-02-28');
+  assert.equal(prazoDoVago('2028-02-28'), '2028-02-29');
   assert.equal(prazoDoVago('2026-12-29'), '2027-01-02');
   assert.equal(prazoDoVago('2026-12-31'), '2027-01-02');
   assert.equal(prazoDoVago('2028-02-29'), '2028-03-02');

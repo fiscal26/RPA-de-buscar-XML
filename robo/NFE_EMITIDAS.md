@@ -56,7 +56,7 @@ o robô não tenta contornar captcha.
 Igual ao NFC-e (`nfce.descobrir`): na primeira vez olha `historico` números para trás da referência (padrão 100,
 menor que na NFC-e porque a NF-e tem menos notas por dia); depois só para a frente, até `tolerancia` números
 seguidos sem nota (padrão 5). Número vago é conferido de novo uma vez por dia, até o fim da competência (visto nos dias
-29 a 31, até o dia 2 do mês seguinte), depois da busca de notas novas. Resposta inconclusiva da SVRS (vazia, 108, 109,
+29 a 31 ou no último dia de fevereiro, até o dia 2 do mês seguinte), depois da busca de notas novas. Resposta inconclusiva da SVRS (vazia, 108, 109,
 999) não vira vago por si só: um número ou chave isolada é pulado e volta na rodada seguinte; 3 seguidas indicam serviço
 fora do ar e param a rodada. A nota de referência precisa ser emitida nos últimos 30 dias (mês atual ou anterior; a série
 precisa estar em uso). Cada série pode ser pausada na tela.

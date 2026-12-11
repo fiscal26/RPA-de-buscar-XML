@@ -12,11 +12,11 @@ const doisDigitos = (n: number) => String(n).padStart(2, "0");
 export function prazoDoVago(visto: string): string {
   if (!dia.test(visto)) return "";
   const [a, m, d] = visto.split("-").map(Number);
-  if (d >= 29) {
+  const fim = new Date(Date.UTC(a, m, 0)).getUTCDate();
+  if (d >= 29 || d === fim) {  // dias 29 a 31, ou o último dia de fevereiro
     const proximo = new Date(Date.UTC(a, m, 2)); // dia 2 do mês seguinte
     return `${proximo.getUTCFullYear()}-${doisDigitos(proximo.getUTCMonth() + 1)}-02`;
   }
-  const fim = new Date(Date.UTC(a, m, 0)).getUTCDate();
   return `${a}-${doisDigitos(m)}-${doisDigitos(fim)}`;
 }
 

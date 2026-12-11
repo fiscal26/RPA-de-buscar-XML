@@ -84,8 +84,11 @@ def exigir_conclusiva(r, o_que: str, cliente) -> bool:
         return False
     cliente.inconclusivas = getattr(cliente, "inconclusivas", 0) + 1
     if cliente.inconclusivas >= LIMITE_INCONCLUSIVAS:
-        raise Inconclusiva(f"a SVRS não respondeu {o_que} (cStat {r.cstat or 'vazio'}: {r.motivo[:80]}) em "
-                           f"{LIMITE_INCONCLUSIVAS} consultas seguidas; nada foi dado como inexistente e a consulta recomeça deste ponto")
+        # a mensagem vai para a tela: só o nome da resposta, sem o código (o código fica no log)
+        log.warning("   a SVRS respondeu cStat %s %s a %s", r.cstat or "vazio", r.motivo[:80], o_que)
+        nome = (r.motivo or "").strip(" .")[:80] or "sem resposta"
+        raise Inconclusiva(f"a SVRS não respondeu {o_que} em {LIMITE_INCONCLUSIVAS} consultas seguidas ({nome}); "
+                           "nada foi dado como inexistente e a consulta recomeça deste ponto")
     return True
 
 
@@ -226,7 +229,8 @@ def prazo_do_vago(visto: date) -> date:
     """Última data em que o número vago é reconsultado (PO-78-17): o fim da competência em que foi visto. Visto nos dias
     29, 30 ou 31, a última consulta é no dia 2 do mês seguinte, mesmo que não seja dia útil."""
     primeiro_do_proximo = (visto.replace(day=1) + timedelta(days=32)).replace(day=1)
-    return primeiro_do_proximo + timedelta(days=1) if visto.day >= 29 else primeiro_do_proximo - timedelta(days=1)
+    ultimo_dia = primeiro_do_proximo - timedelta(days=1)
+    return primeiro_do_proximo + timedelta(days=1) if visto.day >= 29 or visto == ultimo_dia else ultimo_dia
 
 
 def _data(texto) -> date | None:
