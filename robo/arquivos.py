@@ -514,10 +514,24 @@ def _legado_atribuido(anexo: Path, alvo: Alvo, tipo: str, competencia: str) -> b
     xmls, incompleto = inspecionar_anexo(anexo.read_bytes(), anexo.name)
     if incompleto and not xmls:
         return True  # migra o original ilegível para manter o aviso da competência
-    notas = [ler_xml(dados) for _, dados in xmls]
-    return bool(notas) and all(
-        info and info.emissao[:7] == competencia and (alvo.ie, tipo) in _destinos(info, [alvo])
-        for info in notas
+
+    chaves_atribuidas = set()
+    eventos = []
+    for _, dados in xmls:
+        info = ler_xml(dados)
+        if not info:
+            return False
+        if info.evento:
+            eventos.append(info)
+            continue
+        if info.emissao[:7] != competencia or (alvo.ie, tipo) not in _destinos(info, [alvo]):
+            return False
+        chaves_atribuidas.add((info.modelo, info.chave))
+
+    # O evento pode ser posterior à competência e não traz o destinatário da nota de entrada.
+    return bool(chaves_atribuidas) and all(
+        evento.chave and (evento.modelo, evento.chave) in chaves_atribuidas
+        for evento in eventos
     )
 
 
