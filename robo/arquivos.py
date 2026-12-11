@@ -28,8 +28,6 @@ from armazenamento import (IdentidadeArmazenamentoInvalida, arquivo_validado, cr
                            subpasta_existente_validada)
 from xml.etree import ElementTree as ET
 
-from planilha import formatar_ie
-
 log = logging.getLogger("robo_xml")
 
 # os mesmos nomes das colunas da planilha modelo
