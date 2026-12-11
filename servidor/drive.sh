@@ -78,9 +78,10 @@ EnvironmentFile=/etc/lotivisse/xml-drive.env
 # --min-age: arquivo ainda sendo gravado pelo robô fica para a próxima rodada; --max-age: só os últimos 35 dias
 # (o que o escritório apagar ou arquivar no Drive depois disso não volta); o diagnóstico (inclusive os registros e
 # rascunhos do robô em <tipo>/_diagnostico) e os temporários ".v2-*" de gravação não vão para o Drive
-ExecStart=/usr/bin/rclone copy /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" --min-age 2m --max-age 35d --exclude "_diagnostico/**" --exclude ".v2-*" \
+ExecStartPre=/usr/bin/mkdir -p /home/lotivisse/xml/arquivos/_diagnostico
+ExecStart=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/rclone copy /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" --immutable --checksum --min-age 2m --max-age 35d --exclude "_diagnostico/**" --exclude ".v2-*" \
   --log-file /home/lotivisse/xml/drive.log --log-level NOTICE
-ExecStartPost=/usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}"
+ExecStopPost=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}"
 EOF
 cat > /etc/systemd/system/lotivisse-xml-drive.timer <<'EOF'
 [Unit]

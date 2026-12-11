@@ -830,6 +830,8 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         conferencia["pdf_incompleto"] = True
     return {"novos": novos, "repetidos": repetidos, "notas": notas, "valor": valor, "pasta": str(pasta),
             "pasta_zip": str(pasta_mes), "pdfs": pdfs, "ilegiveis": ilegiveis, "conferencia_xml": conferencia,
+            "pdfs_cte_entrega": [f"{info.chave}.pdf" for info, _ in conciliadas
+                                 if GERAR_PDF and info.modelo == "57" and info.situacao in ("100", "150")],
             "pdf_pendente": relatorio["sem_pdf"], "pdf_refeitos": relatorio["refeitos"]}
 
 

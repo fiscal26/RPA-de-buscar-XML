@@ -54,6 +54,7 @@ import arquivos
 import mei
 import config
 import cripto
+import entrega_drive
 import planilha
 from atf_pb import (MENSAGEM_INDICA_ANEXO, MENSAGEM_SEM_NOTAS, RespostaATF, SERVICOS, TIPO_TELA, MensagensIndisponiveis, AtfPB, ConsultaATF, Diagnostico, Emissao, Envio, EtapaNaoConcluida, Recolha,
                     SenhaInvalida, SessaoExpirada, SiteForaDoAr)
@@ -76,6 +77,7 @@ class Resultado:
     detalhes: dict = field(default_factory=dict)
     pasta: str = ""
     pendente: bool = False           # falta XML: o robô lê a caixa mais uma vez no final da execução
+    entrega: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -157,6 +159,7 @@ class Executor:
 
     def __init__(self, cfg: dict, segundos_assistido: int | None = None):
         self.cfg = cfg
+        self.confirmar_entrega_drive = False
         self.segundos_assistido = segundos_assistido
         self.chrome: Chrome | None = None
         self.atf: AtfPB | None = None
@@ -617,6 +620,7 @@ class Executor:
             return Resultado("erro", "Reserva ATF encerrada. Confira os anexos e a caixa da rodada.")
         detalhes: dict = {}
         conferencias_xml: dict = {}
+        entrega: dict[str, dict[str, str]] = {}
         sem_notas, faltando, falhas, partes = [], [], [], []
         exige_conferencia = False
         total_notas = 0
@@ -709,6 +713,9 @@ class Executor:
                              f"Veja o {arquivos.AVISO_DO_SISTEMA} na pasta do tipo.")
                     falhas.append(f"{nome}: {aviso}")
                     log.warning("   %s %s: %s", t.nome, nome, aviso)
+                    if self.confirmar_entrega_drive:
+                        detalhes[tipo].update(situacao="erro", mensagem=aviso)
+                        exige_conferencia = True
                 if refeitos:
                     partes.append(f"{nome}: {len(refeitos)} PDF(s) danificado(s) refeito(s); veja o {arquivos.AVISO_DO_SISTEMA}")
                     log.warning("   %s %s: PDF danificado refeito: %s", t.nome, nome, "; ".join(refeitos[:10]))
@@ -750,6 +757,15 @@ class Executor:
                 detalhes[tipo].update(situacao="erro", mensagem=aviso, sem_notas=False)
                 falhas.append(f"{nome}: {aviso}")
                 exige_conferencia = True
+            if self.confirmar_entrega_drive and baixados and r and detalhes[tipo]["situacao"] == "concluido":
+                try:
+                    entrega[tipo] = self._arquivos_entrega(t, tipo, baixados, r)
+                except (IdentidadeArmazenamentoInvalida, OSError, ValueError) as erro:
+                    log.warning("Não foi possível identificar a entrega de %s: %s", nome, erro)
+                    aviso = "A coleta terminou, mas não foi possível conferir os arquivos locais para a entrega no Drive."
+                    detalhes[tipo].update(situacao="erro", mensagem=aviso)
+                    falhas.append(f"{nome}: {aviso}")
+                    exige_conferencia = True
 
         destino = self.cfg["pastas"]["destino"]
         with self._pasta_empresa(t) as resolvida:
@@ -775,7 +791,7 @@ class Executor:
         if conferencias_xml:
             detalhes["conferencia_xml"] = {"competencia": f"{t.inicio:%Y-%m}", "servicos": conferencias_xml}
         return Resultado(status, msg[:1].upper() + msg[1:], total_notas, detalhes, pasta,
-                         pendente=bool(faltando) and not final)
+                         pendente=bool(faltando) and not final, entrega=entrega)
 
     @property
     def login_aberto(self) -> str:
@@ -871,6 +887,35 @@ class Executor:
             return arquivos.salvar_originais(baixados, pasta, arquivos.Alvo(t.ie, t.cnpj, [tipo]), tipo,
                                              f"{t.inicio:%Y-%m}", versoes_a_conferir=versoes_a_conferir,
                                              periodo=(t.inicio, t.fim))
+
+    def _arquivos_entrega(self, t: Trabalho, tipo: str, baixados, resultado: dict) -> dict[str, str]:
+        raiz = Path(self.cfg["pastas"]["destino"]).resolve()
+        esperados = {hashlib.md5(dados, usedforsecurity=False).hexdigest() for _, dados in baixados}
+        arquivos_entrega = {}
+        with self._pasta_empresa(t) as empresa:
+            competencia = f"{t.inicio:%Y-%m}"
+            mes = pasta_da_competencia(empresa, competencia)
+            nome = arquivos.TIPOS[tipo]
+            for original in arquivos._originais_do_tipo(mes, nome, competencia):
+                assinatura = entrega_drive.assinatura(original)
+                if assinatura in esperados:
+                    arquivos_entrega[original.relative_to(raiz).as_posix()] = assinatura
+                    esperados.remove(assinatura)
+            if esperados:
+                raise ValueError("Originais coletados ausentes na competência.")
+            pasta_pdf = Path(resultado["pasta"]) / arquivos.PASTA_PDF
+            pasta_pdf.relative_to(mes)
+            if tipo in ("nfe_entrada", "nfe_saida") and arquivos.GERAR_PDF and resultado["notas"]:
+                registro = arquivos._ler_registro(pasta_pdf)
+                partes = arquivos._partes_de_nfe(pasta_pdf, nome)
+                if not registro or not partes or registro["sem_pdf"] or not arquivos._partes_conferidas(partes, registro):
+                    raise ValueError("Conjunto obrigatório de DANFEs incompleto.")
+                for parte in partes:
+                    arquivos_entrega[parte.relative_to(raiz).as_posix()] = entrega_drive.assinatura(parte)
+            for nome_pdf in resultado["pdfs_cte_entrega"]:
+                pdf = arquivo_validado(pasta_pdf, nome_pdf)
+                arquivos_entrega[pdf.relative_to(raiz).as_posix()] = entrega_drive.assinatura(pdf)
+        return arquivos_entrega
 
 
 FINAIS = ("concluido", "sem_movimento", "erro")
@@ -1144,6 +1189,9 @@ class Robo:
         self.privada = cripto.carregar_privada(cfg["chaves"]["privada"])
         self.nome = p["nome_robo"] or socket.gethostname()
         self.executor = Executor(cfg, p["segundos_assistido"])
+        destino_drive = entrega_drive.destino_configurado()
+        self.entrega_drive = entrega_drive.EntregaDrive(cfg["pastas"]["destino"], destino_drive) if destino_drive else None
+        self.executor.confirmar_entrega_drive = self.entrega_drive is not None
         self.executor.ao_progresso = self._andamento
         self.executor.ao_mei = self._mei
         self.em_curso: dict[int, tuple[dict, dict]] = {}  # trabalho -> (tarefa reservada, detalhes por serviço)
@@ -1179,6 +1227,8 @@ class Robo:
         if "sefaz" in filas:
             self.enviar_historico_mei()
         threading.Thread(target=self._batimento, name="sinal-de-vida", daemon=True).start()
+        if self.entrega_drive is not None:
+            threading.Thread(target=self._enviar_drive, name="entrega-drive", daemon=True).start()
         # NFS-e e Monitor Fiscal não usam o Chrome: cada fila tem a sua linha de trabalho, com várias empresas ao
         # mesmo tempo, enquanto o ATF segue aqui (um login por vez, no Chrome)
         p = self.cfg["portal"]
@@ -1263,6 +1313,11 @@ class Robo:
                 if self.parar:
                     return
                 time.sleep(1)
+
+    def _enviar_drive(self):
+        while not self.parar:
+            self.entrega_drive.processar(self.portal.atualizar_tarefa_reservada)
+            time.sleep(15)
 
     def _renovar_atf(self):
         tarefas = list(self.tarefas_atuais) + list(getattr(self, "aguardando", {}).values())
@@ -1528,6 +1583,8 @@ class Robo:
         if em_curso is None or trabalho.reserva_perdida:
             return
         tarefa, detalhes = em_curso
+        if getattr(self, "entrega_drive", None) and tipo in TIPO_TELA and situacao == "concluido":
+            situacao, mensagem = "aguardando_drive", entrega_drive.AGUARDANDO
         detalhes[tipo] = {"situacao": situacao, "mensagem": mensagem[:200]}
         trabalho.reserva_perdida = not self.portal.atualizar_tarefa_reservada(tarefa, {"detalhes": detalhes})
 
@@ -1556,7 +1613,20 @@ class Robo:
             "status": r.status, "mensagem": r.mensagem[:500], "qtd_xml": r.qtd_xml,
             "detalhes": detalhes, "pasta": r.pasta,
         }
-        aceito = self.portal.atualizar_tarefa_reservada(t, campos)
+        publicador = getattr(self, "entrega_drive", None)
+        if publicador and r.entrega:
+            try:
+                publicador.registrar(t, campos, r.entrega)
+            except (OSError, ValueError) as erro:
+                log.warning("Não foi possível registrar a entrega da tarefa %s: %s", t["id"], erro)
+                campos.update(status="erro", mensagem="Os arquivos foram coletados, mas a entrega não pôde ser registrada.")
+                for tipo in r.entrega:
+                    detalhes[tipo].update(situacao="erro", mensagem=campos["mensagem"])
+                aceito = self.portal.atualizar_tarefa_reservada(t, campos)
+            else:
+                aceito = True
+        else:
+            aceito = self.portal.atualizar_tarefa_reservada(t, campos)
         # Uma falha posterior não deve repetir o retorno de uma tentativa encerrada.
         self.tarefas_atuais = [pendente for pendente in getattr(self, "tarefas_atuais", [])
                               if pendente.get("tentativa_id") != tentativa]

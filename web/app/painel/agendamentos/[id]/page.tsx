@@ -15,7 +15,7 @@ type Tarefa = {
 };
 
 // ordem dos contadores no topo
-const RESUMO = ["concluido", "sem_movimento", "erro", "aguardando", "andamento", "fila", "cancelado"];
+const RESUMO = ["concluido", "sem_movimento", "erro", "aguardando_drive", "aguardando", "andamento", "fila", "cancelado"];
 
 export default async function DetalheAgendamento({ params, searchParams }: {
   params: Promise<{ id: string }>; searchParams: Promise<{ filtro?: string }>;

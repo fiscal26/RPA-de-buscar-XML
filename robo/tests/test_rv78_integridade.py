@@ -671,7 +671,7 @@ def test_rv78_06_documento_criado_durante_a_falha_da_listagem_inicial_e_capturad
 # =============================================================================================== RV78-07/08: o que o 'rclone copy' de drive.sh leva
 def _comando_drive():
     texto = DRIVE_SH.read_text(encoding="utf-8")
-    m = re.search(r"ExecStart=(/usr/bin/rclone(?:[^\n]*\\\n)*[^\n]*)", texto)
+    m = re.search(r"^ExecStart=[^\n]*?(/usr/bin/rclone(?:[^\n]*\\\n)*[^\n]*)", texto, re.MULTILINE)
     assert m, "não achei o ExecStart do rclone em servidor/drive.sh"
     tokens = shlex.split(m.group(1).replace("\\\n", " "))
     sub, resto = tokens[1], tokens[2:]

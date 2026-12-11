@@ -40,12 +40,13 @@ export const SITUACAO: Record<string, { nome: string; classe: string }> = {
   fila: { nome: "Na fila", classe: "st-neutro" },
   andamento: { nome: "Em andamento", classe: "st-fila st-vivo" },
   aguardando: { nome: "Aguardando o ATF", classe: "st-alerta" },
+  aguardando_drive: { nome: "Aguardando o Drive", classe: "st-alerta" },
   concluido: { nome: "Concluído", classe: "st-ok" },
   sem_movimento: { nome: "Sem movimento", classe: "st-calmo" },
   erro: { nome: "Erro", classe: "st-erro" },
   cancelado: { nome: "Cancelado", classe: "st-neutro" },
 };
-export const SITUACOES_ABERTAS = ["fila", "andamento", "aguardando"];
+export const SITUACOES_ABERTAS = ["fila", "andamento", "aguardando", "aguardando_drive"];
 
 type TarefaBase = { status: string; mensagem?: string; detalhes?: Record<string, { situacao?: string; mensagem?: string;
   arquivos?: number; repetidos?: number; sem_notas?: boolean }> };
