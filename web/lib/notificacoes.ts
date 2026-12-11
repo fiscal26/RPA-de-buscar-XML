@@ -81,7 +81,7 @@ function avisosPdf(tarefas: TarefaComPdf[]): Notificacao[] {
       const chave = JSON.stringify([t.org_id, t.ie, d.competencia, tipo]);
       if (vistos.has(chave)) continue;
       vistos.add(chave);
-      const emConferencia = conferencia?.competencia === d.competencia && Boolean(conferencia.servicos[tipo]);
+      const emConferencia = conferencia && conferencia.competencia === d.competencia && Boolean(conferencia.servicos[tipo]);
       const pendentes = !emConferencia && Number.isSafeInteger(d.pdf?.pendentes) ? (d.pdf?.pendentes as number) : 0;
       const refeitos = Array.isArray(d.pdf?.refeitos) ? d.pdf.refeitos.length : 0;
       if (pendentes <= 0 && refeitos <= 0) continue;
