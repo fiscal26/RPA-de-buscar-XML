@@ -254,8 +254,12 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         topo = max(s.conhecidos) if s.conhecidos else None
         s.maior_numero = max(filter(None, [s.maior_numero, topo]), default=None)
         base = min(s.conhecidos) if s.conhecidos else 0
-        # vago é só o número sem nota no meio da faixa conhecida (depois do último é a numeração que ainda não chegou)
-        s.vagos = sorted(n for n in vagos if base < n < (s.maior_numero or 0))
+        # Vago é só o número sem nota no meio da faixa conhecida (depois do último é a numeração que ainda não chegou;
+        # antes da nota mais antiga é numeração anterior à série). Enquanto o histórico não terminou, a nota de baixo
+        # ainda pode aparecer: o número abaixo da menor nota achada até agora fica guardado, senão uma pausa o perderia.
+        historico_completo = s.menor_consultado is not None and s.menor_consultado <= max(1, ref - historico)
+        s.vagos = sorted(n for n in vagos
+                         if (not historico_completo or n > base) and n < (s.maior_numero or 0))
 
 
 # ====================================================================== resultado
