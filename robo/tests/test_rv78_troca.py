@@ -246,3 +246,27 @@ def test_originais_nao_mudam_em_nenhum_dos_fluxos_de_recuperacao(pasta, render):
     _rodar(pasta, [1, 2, 3, 4])
     _rodar(pasta, [1, 2, 3, 4], cancelar=[1, 2, 3, 4])
     assert all(_originais(pasta).get(n) == h for n, h in originais.items())
+
+
+def test_queda_ao_gravar_o_registro_proposto_mantem_o_conjunto_anterior_e_converge(pasta, render, quedas):
+    """RV78C-01: o registro do conjunto novo é gravado ANTES da troca da pasta. Se a execução cai nessa gravação, a pasta
+    ainda é a anterior (íntegra, sem falso aviso de dano); a rodada seguinte refaz o conjunto sem nada refeito."""
+    from test_rv78_integridade import _rodar, _coerente, _avisos
+    _rodar(pasta, [2, 3, 4])
+    with pytest.MonkeyPatch.context() as mp:
+        derrubar = {"vez": 0}
+        original = os.replace
+
+        def gancho(origem, destino, *a, **k):
+            if Path(destino).name == arquivos.PROXIMO_PDF:
+                derrubar["vez"] += 1
+                raise OSError("queda simulada no registro proposto")
+            return original(origem, destino, *a, **k)
+        mp.setattr(os, "replace", gancho)
+        with pytest.raises(OSError):
+            _rodar(pasta, [1, 2, 3, 4])
+    assert derrubar["vez"] == 1
+    _coerente(pasta, [[2, 3, 4]])
+    res = _rodar(pasta, [1, 2, 3, 4])
+    _coerente(pasta, [[1, 2, 3, 4]])
+    assert res["pdf_refeitos"] == [] and "danificados" not in _avisos(pasta)

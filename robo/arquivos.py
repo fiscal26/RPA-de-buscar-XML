@@ -66,6 +66,7 @@ _FUSO = timezone(timedelta(hours=-3))  # Brasília
 AVISO_DO_SISTEMA = "aviso do sistema.txt"
 CONJUNTO_PDF = "conjunto.json"  # a lista de notas do último conjunto de PDFs: é ela que diz o que chegou depois
 INDIVIDUAIS_PDF = "individuais.json"  # os PDFs avulsos (CT-e) que o robô gravou, com o hash de cada um
+PROXIMO_PDF = "conjunto.proximo.json"  # registro do conjunto que está sendo posto no lugar do atual
 PASTA_ESTADO = "_diagnostico"  # registros e rascunhos do robô dentro da pasta do tipo; o envio ao Drive não os leva
 _RASCUNHO, _ANTERIOR = "novo", "antigo"  # _diagnostico/novo/PDF e _diagnostico/antigo/PDF: a pasta de PDFs só é trocada inteira, já verificada
 MAX_REFEITOS = 10  # quantos "PDF refeito" o aviso do sistema lembra
@@ -511,7 +512,7 @@ def _partes_de_nfe(pasta: Path, nome_tipo: str) -> list[Path]:
     if not pasta.is_dir():
         return []
     padrao = re.compile(rf"{re.escape(nome_tipo)} - parte \d+ de \d+\.pdf")
-    return [a for a in _arquivos_salvos(pasta) if padrao.fullmatch(a.name)]
+    return [arquivo_validado(pasta, a.name) for a in sorted(pasta.iterdir()) if padrao.fullmatch(a.name)]
 
 
 def _partes_conferidas(partes: list[Path], registro: dict | None) -> bool:
@@ -527,13 +528,17 @@ def _isolar_partes_de_nfe(pasta_pdf: Path, nome_tipo: str, chaves: set[str], con
     registro = _ler_registro(pasta_pdf)
     if registro and not chaves.intersection(registro["chaves"]) and _partes_conferidas(partes, registro):
         return  # conjunto refeito neste fluxo e ainda igual ao que foi publicado
-    for parte in partes:
+    # Parte danificada não vai para a conferência (o escritório não deve receber arquivo ilegível): fica onde está, para
+    # _conjunto_de_nfe refazê-la ou retirá-la e avisar.
+    danificadas = set(_conferir_conjunto(pasta_pdf, nome_tipo, registro).danificadas) if registro else set()
+    levar = [p for p in partes if p.name not in danificadas and _paginas(p.read_bytes())]
+    for parte in levar:
         _destacar_versao(conferencia, "Lote", ".pdf", parte.read_bytes())
     aviso_tipo = arquivo_validado(pasta_pdf.parent, AVISO_DO_SISTEMA)
-    if aviso_tipo.exists():
+    if levar and aviso_tipo.exists():
         _destacar_versao(conferencia, "Aviso", ".txt", aviso_tipo.read_bytes())
     # Só retirar as partes ativas depois de preservar todo o conjunto anterior.
-    for parte in partes:
+    for parte in levar:
         parte.unlink()
 
 
@@ -543,6 +548,11 @@ def _registrar_divergencias(empresa: Path, pasta_mes: Path, nome_tipo: str,
     assinaturas = hashlib.sha256()
     copias_destacadas = True
     pastas_do_tipo = list(_pastas_do_tipo(pasta_mes, nome_tipo))
+    for pasta_tipo in pastas_do_tipo:  # uma troca de pasta interrompida é desfeita antes de procurar o que isolar
+        try:
+            _recuperar_troca(pasta_tipo / PASTA_PDF)
+        except (IdentidadeArmazenamentoInvalida, OSError):
+            copias_destacadas = False
     for chave, versoes in sorted(divergencias.items()):
         pastas = (PASTA_CONFERIR_XML, pasta_mes.name, chave)
         caminho = "/".join(pastas)
@@ -700,19 +710,23 @@ def gerar_pdfs(notas: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: str, 
     return novos
 
 
+def _registro_valido(m) -> bool:
+    return (isinstance(m, dict) and all(isinstance(m.get(k), list) for k in ("chaves", "sem_pdf", "depois"))
+            and all(isinstance(c, str) for c in m["chaves"] + m["sem_pdf"])
+            and all(isinstance(d, dict) and isinstance(d.get("chave"), str) and isinstance(d.get("em"), str)
+                    for d in m["depois"])
+            and isinstance(m.get("partes_sha256", {}), dict)
+            and all(isinstance(k, str) and isinstance(v, str) for k, v in m.get("partes_sha256", {}).items())
+            and isinstance(m.get("refeitos", []), list)
+            and all(isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("arquivo", "em", "motivo"))
+                    for r in m.get("refeitos", [])))
+
+
 def _ler_conjunto(caminho: Path) -> dict | None:
     """O registro do último conjunto de PDFs, ou None se faltar ou não for confiável (formato inesperado)."""
     try:
         m = json.loads(caminho.read_text(encoding="utf-8"))
-        ok = (isinstance(m, dict) and all(isinstance(m.get(k), list) for k in ("chaves", "sem_pdf", "depois"))
-              and all(isinstance(c, str) for c in m["chaves"] + m["sem_pdf"])
-              and all(isinstance(d, dict) and isinstance(d.get("chave"), str) and isinstance(d.get("em"), str)
-                      for d in m["depois"])
-              and isinstance(m.get("partes_sha256", {}), dict)
-              and all(isinstance(k, str) and isinstance(v, str) for k, v in m.get("partes_sha256", {}).items())
-              and isinstance(m.get("refeitos", []), list)
-              and all(isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("arquivo", "em", "motivo"))
-                      for r in m.get("refeitos", [])))
+        ok = _registro_valido(m)
     except (OSError, ValueError):
         return None
     if ok:
@@ -770,13 +784,46 @@ def _recuperar_troca(pasta: Path) -> None:
             shutil.rmtree(sobra, ignore_errors=True)
 
 
+def _proximo_vigente(pasta_pdf: Path, proximo: dict) -> bool:
+    """O conjunto da pasta é o do registro "proximo": a troca da pasta aconteceu e só faltou gravar o registro."""
+    hashes = proximo.get("partes_sha256") or {}
+    try:
+        return bool(hashes) and all(_hash(arquivo_validado(pasta_pdf, nome).read_bytes()) == h for nome, h in hashes.items())
+    except OSError:
+        return False
+
+
 def _ler_registro(pasta_pdf: Path, nome: str = CONJUNTO_PDF) -> dict | None:
-    """O registro do robô sobre os PDFs desta pasta (em _diagnostico/; as versões anteriores o guardavam em PDF/)."""
+    """O registro do robô sobre os PDFs desta pasta (em _diagnostico/; as versões anteriores o guardavam em PDF/).
+    Se a execução caiu depois de trocar a pasta e antes de gravar o registro, vale o registro do conjunto novo."""
     estado = _estado(pasta_pdf.parent)
+    if estado is not None and nome == CONJUNTO_PDF:
+        proximo = _ler_conjunto(arquivo_validado(estado, PROXIMO_PDF))
+        if proximo is not None and _proximo_vigente(pasta_pdf, proximo):
+            return proximo
     for caminho in ((arquivo_validado(estado, nome) if estado else None), arquivo_validado(pasta_pdf, nome)):
         if caminho is not None and (lido := _ler_conjunto(caminho)) is not None:
             return lido
     return None
+
+
+def _migrar_registro(pasta: Path, nome_tipo: str, registro: dict) -> dict:
+    """Registro de versão anterior (em PDF/) vai para _diagnostico/, fora da entrega, e ganha os hashes das partes que
+    conferem; assim a conferência das próximas rodadas não precisa reler o texto dos PDFs."""
+    legado = arquivo_validado(pasta, CONJUNTO_PDF)
+    sem_hash = not registro.get("partes_sha256")
+    if not legado.exists() and not sem_hash:
+        return registro
+    if sem_hash:
+        conferidas = _conferir_conjunto(pasta, nome_tipo, registro).validas
+        if conferidas:
+            registro = registro | {"partes_sha256": {n: _hash(arquivo_validado(pasta, n).read_bytes()) for n in conferidas}}
+    if legado.exists() and _ler_conjunto(legado) is not None:  # só apaga o que é, sem dúvida, o registro do robô
+        _gravar_registro(pasta.parent, CONJUNTO_PDF, registro)
+        legado.unlink()
+    elif sem_hash and registro.get("partes_sha256"):
+        _gravar_registro(pasta.parent, CONJUNTO_PDF, registro)
+    return registro
 
 
 def _gravar_registro(pasta_tipo: Path, nome: str, dados: dict) -> None:
@@ -851,23 +898,25 @@ def _conferir_conjunto(pasta: Path, nome_tipo: str, registro: dict) -> _Conferen
     return r
 
 
-def _apagar_avulsos(pasta: Path, manter: set[str]) -> None:
-    """PDFs avulsos de NF-e das versões anteriores: o conjunto os substitui (fica o de nota que não entrou nele)."""
+def _apagar_avulsos(pasta: Path, conhecidas: set[str], manter: set[str]) -> None:
+    """PDFs avulsos de NF-e das versões anteriores: o conjunto os substitui (fica o de nota que não entrou nele).
+    Só os de notas que o robô conhece: um PDF com nome de chave que o escritório guardou aqui não é tocado."""
     if pasta.is_dir():
         for p in sorted(pasta.iterdir()):
             achou = _PDF_AVULSO.fullmatch(p.name)
-            if achou and achou.group(1) not in manter and p.is_file():
+            if achou and achou.group(1) in conhecidas and achou.group(1) not in manter and p.is_file():
                 arquivo_validado(pasta, p.name).unlink()
 
 
-def _trocar_pasta(pasta: Path, rascunho: Path, nome_tipo: str, manter_avulsos: set[str]) -> None:
+def _trocar_pasta(pasta: Path, rascunho: Path, nome_tipo: str, conhecidas: set[str], manter_avulsos: set[str]) -> None:
     """Põe o rascunho no lugar da pasta de PDFs numa troca só: a pasta entregue nunca mistura dois conjuntos."""
     if pasta.is_dir():
         for entrada in sorted(pasta.iterdir()):
             nome = entrada.name
             achou = _PDF_AVULSO.fullmatch(nome)
-            if _padrao_parte(nome_tipo).fullmatch(nome) or nome.startswith(".v2-") or (achou and achou.group(1) not in manter_avulsos):
-                continue  # do robô e substituído por este conjunto
+            if (_padrao_parte(nome_tipo).fullmatch(nome) or nome.startswith(".v2-") or nome == CONJUNTO_PDF
+                    or (achou and achou.group(1) in conhecidas and achou.group(1) not in manter_avulsos)):
+                continue  # do robô e substituído por este conjunto (o registro de versões anteriores vai para _diagnostico)
             if entrada.is_dir():  # o que não é do robô passa para a pasta nova
                 shutil.copytree(subpasta_existente_validada(pasta.parent, pasta.name, nome), rascunho / nome)
             else:
@@ -923,14 +972,15 @@ def _refeito(arquivo: str, motivo: str, em: str) -> dict:
     return {"arquivo": arquivo, "em": em, "motivo": motivo}
 
 
-def _retirar_conjunto(pasta: Path, nome_tipo: str, aviso: Path) -> None:
+def _retirar_conjunto(pasta: Path, nome_tipo: str, aviso: Path, conhecidas: set[str]) -> None:
     """Nenhuma nota ativa: o PDF reunido e os avulsos do robô saem da entrega, com ou sem registro."""
     for parte in _partes_de_nfe(pasta, nome_tipo):
         arquivo_validado(pasta, parte.name).unlink()
-    _apagar_avulsos(pasta, set())
+    _apagar_avulsos(pasta, conhecidas, set())
     estado = _estado(pasta.parent)
     if estado is not None:
         arquivo_validado(estado, CONJUNTO_PDF).unlink(missing_ok=True)
+        arquivo_validado(estado, PROXIMO_PDF).unlink(missing_ok=True)
     arquivo_validado(pasta, CONJUNTO_PDF).unlink(missing_ok=True)  # versões anteriores
     if _aviso_e_do_robo(aviso):
         aviso.unlink(missing_ok=True)
@@ -948,10 +998,14 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
     agora = datetime.now(_FUSO).strftime("%d/%m/%Y %H:%M")
     _recuperar_troca(pasta)
     anterior = _ler_registro(pasta)  # None: sem histórico confiável (não se apaga o aviso que existir)
+    if anterior:
+        anterior = _migrar_registro(pasta, nome_tipo, anterior)
     antes = _conferir_conjunto(pasta, nome_tipo, anterior) if anterior else None
+    conhecidas = set(chaves) | set(anterior["chaves"] if anterior else ())  # notas cujo PDF avulso antigo é do robô
+    desatualizado = bool(antes is not None and antes.cobertas - set(chaves))  # a cópia anterior traz nota que saiu
 
     if not chaves:  # todas as notas do conjunto foram canceladas: o PDF reunido não vale mais
-        _retirar_conjunto(pasta, nome_tipo, aviso)
+        _retirar_conjunto(pasta, nome_tipo, aviso, conhecidas)
         relatorio["sem_pdf"] = []
         return 0
     refeitos = list(anterior["refeitos"]) if anterior else []
@@ -965,7 +1019,7 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
                 novos_refeitos.append(_refeito(parte.name, "o arquivo não abre", agora))
     if (anterior and antes.integro and anterior["chaves"] == chaves and not anterior["sem_pdf"]
             and (aviso.is_file() or not (anterior["depois"] or anterior["refeitos"]))):
-        _apagar_avulsos(pasta, set())
+        _apagar_avulsos(pasta, conhecidas, set())
         relatorio["sem_pdf"] = []
         return 0  # nada novo: o conjunto que está na pasta continua valendo
 
@@ -991,9 +1045,12 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
 
     if not pdfs:  # biblioteca ausente ou nenhum XML desenhável: a cópia válida fica; o resto sai da entrega e é avisado
         cobertas = antes.cobertas if antes is not None else set()
-        for nome in (antes.danificadas + antes.outras) if antes is not None else sem_registro_ilegiveis:
-            arquivo_validado(pasta, nome).unlink(missing_ok=True)  # PDF danificado não fica na entrega
-        _apagar_avulsos(pasta, {c for c in chaves if c not in cobertas})
+        retirar = (antes.danificadas + antes.outras) if antes is not None else sem_registro_ilegiveis
+        if desatualizado:  # a cópia válida ainda traz nota cancelada: o conjunto inteiro sai, e todas as notas são avisadas
+            retirar, cobertas = retirar + antes.validas, set()
+        for nome in retirar:
+            arquivo_validado(pasta, nome).unlink(missing_ok=True)  # PDF danificado ou de nota que saiu não fica na entrega
+        _apagar_avulsos(pasta, conhecidas, {c for c in chaves if c not in cobertas})
         falhas = [c for c in chaves if c not in cobertas]
         incluidas = [d for d in depois if d["chave"] not in falhas]
         _gravar_aviso(aviso, incluidas, todos_refeitos, falhas, limpar=False)
@@ -1001,7 +1058,7 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
             _gravar_registro(tipo, CONJUNTO_PDF, anterior | {"refeitos": todos_refeitos})
         relatorio["sem_pdf"] = falhas
         return 0
-    if conflito and falhas:
+    if conflito and falhas and not desatualizado:  # com nota cancelada no conjunto anterior, mantê-lo não é opção
         for nome in (antes.danificadas + antes.outras) if antes is not None else sem_registro_ilegiveis:
             arquivo_validado(pasta, nome).unlink(missing_ok=True)  # o conjunto não é substituído, mas o danificado sai
         relatorio["sem_pdf"] = falhas
@@ -1028,18 +1085,20 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
             if _paginas(dados) != sum(len(l.pages) for _, l in parte):
                 raise OSError(f"O PDF reunido {nome} não pôde ser conferido.")
             hashes[nome] = _hash(dados)
-        _trocar_pasta(pasta, rascunho, nome_tipo, set(falhas))
+        if anterior and anterior["chaves"]:  # já havia um conjunto: o que não estava nele chegou depois
+            ja_havia = set(anterior["chaves"])
+            depois += [{"chave": c, "em": agora} for c in chaves if c not in ja_havia]
+        novo = {"chaves": chaves, "sem_pdf": falhas, "depois": depois, "partes_sha256": hashes, "refeitos": todos_refeitos}
+        _gravar_registro(tipo, PROXIMO_PDF, novo)  # se a execução cair logo depois da troca, a próxima reconhece o conjunto novo
+        _trocar_pasta(pasta, rascunho, nome_tipo, conhecidas, set(falhas))
     except BaseException:
         shutil.rmtree(rascunho.parent, ignore_errors=True)
         raise
-    if anterior and anterior["chaves"]:  # já havia um conjunto: o que não estava nele chegou depois
-        conhecidas = set(anterior["chaves"])
-        depois += [{"chave": c, "em": agora} for c in chaves if c not in conhecidas]
     # o aviso é gravado antes do registro: se a execução cair entre os dois, a próxima refaz o aviso
     incluidas = [d for d in depois if d["chave"] not in falhas]
     _gravar_aviso(aviso, incluidas, todos_refeitos, falhas, limpar=anterior is not None)
-    _gravar_registro(tipo, CONJUNTO_PDF, {"chaves": chaves, "sem_pdf": falhas, "depois": depois,
-                                          "partes_sha256": hashes, "refeitos": todos_refeitos})
+    _gravar_registro(tipo, CONJUNTO_PDF, novo)
+    arquivo_validado(_estado(tipo), PROXIMO_PDF).unlink(missing_ok=True)
     relatorio["sem_pdf"] = falhas
     return len(nomes)
 
