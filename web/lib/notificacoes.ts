@@ -22,6 +22,7 @@ type ConferenciaXml = {
   competencia: string;
   servicos: Record<string, {
     quantidade: number; assinatura: string; aviso_gravado: boolean; copias_destacadas: boolean; pdf_incompleto?: boolean;
+    pdfs_danificados_retirados?: number;
   }>;
 };
 type TarefaComConferencia = {
@@ -54,9 +55,11 @@ function avisosConferenciaXml(tarefas: TarefaComConferencia[]): Notificacao[] {
         ? "Abra Aviso do Sistema.txt na raiz da empresa e confira os XMLs antes de importar."
         : "Parte dos arquivos de conferência ficou indisponível. Fale com a LotiVisse antes de importar.";
       const pdfIncompleto = dados.pdf_incompleto ? " O PDF das notas sem divergência ainda está incompleto." : "";
+      const pdfDanificado = dados.pdfs_danificados_retirados
+        ? " PDFs danificados anteriores foram retirados da pasta ativa." : "";
       avisos.push({ id: `xml-conferencia:${chave}:${dados.assinatura}`, tipo: "acao", gravidade: "erro",
         titulo: `XMLs divergentes em ${t.nome || "Empresa"}`,
-        texto: `${nomeTipo(tipo)} de ${competenciaBR(competencia)}. ${quantas} versões diferentes. ${comoConferir}${pdfIncompleto}`,
+        texto: `${nomeTipo(tipo)} de ${competenciaBR(competencia)}. ${quantas} versões diferentes. ${comoConferir}${pdfIncompleto}${pdfDanificado}`,
         link: `/painel/agendamentos/${encodeURIComponent(t.agendamento_id)}`, quando: t.concluido_em ?? t.criado_em });
     }
   }
@@ -67,17 +70,19 @@ type TarefaComPdf = TarefaComConferencia & { id: string; agendamento_id: string 
 type DetalhePdf = { competencia?: string; pdf?: { pendentes?: number; refeitos?: unknown[] } };
 
 /** PDF que o robô não conseguiu gerar ou refez por estar danificado. Vale a execução mais recente de cada
- *  empresa/competência/serviço: se ela saiu limpa, o aviso some. Os XML estão completos em todos os casos. */
+ *  empresa/competência/serviço. Se houver XML divergente, o aviso de conferência informa a falta de PDF. */
 function avisosPdf(tarefas: TarefaComPdf[]): Notificacao[] {
   const avisos: Notificacao[] = [];
   const vistos = new Set<string>();
   for (const t of tarefas) {
+    const conferencia = lerConferenciaXml(t.detalhes);
     for (const [tipo, d] of Object.entries((t.detalhes ?? {}) as Record<string, DetalhePdf | null>)) {
       if (tipo === "conferencia_xml" || !d || typeof d !== "object" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(d.competencia ?? "")) continue;
       const chave = JSON.stringify([t.org_id, t.ie, d.competencia, tipo]);
       if (vistos.has(chave)) continue;
       vistos.add(chave);
-      const pendentes = Number.isSafeInteger(d.pdf?.pendentes) ? (d.pdf?.pendentes as number) : 0;
+      const emConferencia = conferencia?.competencia === d.competencia && Boolean(conferencia.servicos[tipo]);
+      const pendentes = !emConferencia && Number.isSafeInteger(d.pdf?.pendentes) ? (d.pdf?.pendentes as number) : 0;
       const refeitos = Array.isArray(d.pdf?.refeitos) ? d.pdf.refeitos.length : 0;
       if (pendentes <= 0 && refeitos <= 0) continue;
       const partes = [`${nomeTipo(tipo)} de ${competenciaBR(d.competencia as string)}.`];

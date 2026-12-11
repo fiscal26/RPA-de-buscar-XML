@@ -666,11 +666,12 @@ class Executor:
                 continue
             resposta = recolha.respostas.get(chave)
             baixados = por_destino.get(chave, []) if resposta else []
-            r = self._salvar_originais(t, tipo, baixados) if baixados else None
-            conferencia_xml = r.get("conferencia_xml") if r else None
             incerta = chave in recolha.incertas
             # Na releitura ainda pode chegar um XML que contradiga uma ausência da caixa.
             sem = envio.ok and (envio.sem_notas or (resposta == [] and (final or not faltam)))
+            versoes = recolha.versoes_a_conferir.get(chave, [])
+            r = self._salvar_originais(t, tipo, baixados, versoes_a_conferir=versoes) if baixados or versoes or sem else None
+            conferencia_xml = r.get("conferencia_xml") if r else None
             ausencia_inconsistente = chave in recolha.ausencias_ambiguas
             detalhes[tipo] = {"arquivos": r["novos"] if r else 0, "repetidos": r["repetidos"] if r else 0,
                               "notas": r["notas"] if r else 0, "valor": r["valor"] if r else 0.0, "sem_notas": bool(sem)}
@@ -700,12 +701,10 @@ class Executor:
             if r:
                 detalhes[tipo]["competencia"] = f"{t.inicio:%Y-%m}"  # o sino confere a execução mais recente de cada competência
             if r and (r.get("pdf_pendente") or r.get("pdf_refeitos")):
-                # Os XML estão completos e entregues; o que falta ou foi refeito é o PDF. O escritório lê o "aviso do
-                # sistema.txt" da pasta e o sino do portal; a LotiVisse vê o registro no log do robô. O estado do tipo
-                # não vira erro: refazer a consulta no ATF não ajuda, o PDF é refeito dos XML já gravados na próxima rodada.
+                # Se houver divergência, a pendência dos PDFs restantes sai junto com o aviso de conferência.
                 pendente, refeitos = list(r.get("pdf_pendente") or []), list(r.get("pdf_refeitos") or [])
                 detalhes[tipo]["pdf"] = {"pendentes": len(pendente), "chaves": pendente[:20], "refeitos": refeitos[:10]}
-                if pendente:
+                if pendente and not conferencia_xml:
                     aviso = (f"PDF de {len(pendente)} nota(s) ainda não foi gerado; os XML estão completos. "
                              f"Veja o {arquivos.AVISO_DO_SISTEMA} na pasta do tipo.")
                     falhas.append(f"{nome}: {aviso}")
@@ -715,6 +714,8 @@ class Executor:
                     log.warning("   %s %s: PDF danificado refeito: %s", t.nome, nome, "; ".join(refeitos[:10]))
             if r:
                 total_notas += r["notas"]
+                if conferencia_xml and chave in faltam and not final:
+                    faltando.append(nome)
                 if not conferencia_xml:
                     partes.append(f"{nome}: {r['notas']} nota(s), {arquivos.reais(r['valor'])}")
                 log.info("   %s %s: %d arquivo(s) novo(s), %d nota(s), %s — %s", t.nome, nome, r["novos"], r["notas"],
@@ -726,7 +727,7 @@ class Executor:
                 log.info("   %s %s: sem notas", t.nome, nome)
             else:
                 faltando.append(nome)
-            if incerta:
+            if incerta and not conferencia_xml:
                 aviso = "Resposta do ATF ilegível ou sem confirmação de ausência de dados. Confira os anexos."
                 detalhes[tipo].update(situacao="erro", mensagem=aviso, sem_notas=False)
                 falhas.append(f"{nome}: {aviso}")
@@ -742,7 +743,9 @@ class Executor:
                     aviso += " Não foi possível gravar todos os arquivos de conferência. Fale com a LotiVisse antes de importar."
                 if conferencia_xml.get("pdf_incompleto"):
                     aviso += " O PDF das notas sem divergência ainda está incompleto."
-                if r["ilegiveis"] or incerta:
+                if conferencia_xml.get("pdfs_danificados_retirados"):
+                    aviso += " PDFs danificados anteriores foram retirados da pasta ativa."
+                if r["ilegiveis"]:
                     aviso += " " + detalhes[tipo]["mensagem"]
                 detalhes[tipo].update(situacao="erro", mensagem=aviso, sem_notas=False)
                 falhas.append(f"{nome}: {aviso}")
@@ -863,9 +866,10 @@ class Executor:
                 log.warning("   faturamento MEI não enviado ao portal: %s", erro)
 
 
-    def _salvar_originais(self, t: Trabalho, tipo: str, baixados):
+    def _salvar_originais(self, t: Trabalho, tipo: str, baixados, *, versoes_a_conferir=()):
         with self._pasta_empresa(t) as pasta:
-            return arquivos.salvar_originais(baixados, pasta, arquivos.Alvo(t.ie, t.cnpj, [tipo]), tipo, f"{t.inicio:%Y-%m}")
+            return arquivos.salvar_originais(baixados, pasta, arquivos.Alvo(t.ie, t.cnpj, [tipo]), tipo,
+                                             f"{t.inicio:%Y-%m}", versoes_a_conferir=versoes_a_conferir)
 
 
 FINAIS = ("concluido", "sem_movimento", "erro")

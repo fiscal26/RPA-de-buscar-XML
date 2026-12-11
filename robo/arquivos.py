@@ -21,7 +21,7 @@ import zipfile
 import zlib
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from armazenamento import (IdentidadeArmazenamentoInvalida, arquivo_validado, criar_subpasta_validada,
                            pasta_da_competencia, publicar_arquivo, renomear_subpasta_validada,
@@ -523,15 +523,14 @@ def _partes_conferidas(partes: list[Path], registro: dict | None) -> bool:
             and all(assinaturas[a.name] == hashlib.sha256(a.read_bytes()).hexdigest() for a in partes))
 
 
-def _isolar_partes_de_nfe(pasta_pdf: Path, nome_tipo: str, chaves: set[str], conferencia: Path) -> None:
+def _isolar_partes_de_nfe(pasta_pdf: Path, nome_tipo: str, chaves: set[str], conferencia: Path) -> list[Path]:
     partes = _partes_de_nfe(pasta_pdf, nome_tipo)
     if not partes:
-        return
+        return []
     registro = _ler_registro(pasta_pdf)
     if registro and not chaves.intersection(registro["chaves"]) and _partes_conferidas(partes, registro):
-        return  # conjunto refeito neste fluxo e ainda igual ao que foi publicado
-    # Parte danificada não vai para a conferência (o escritório não deve receber arquivo ilegível): fica onde está, para
-    # _conjunto_de_nfe refazê-la ou retirá-la e avisar.
+        return []  # conjunto refeito neste fluxo e ainda igual ao que foi publicado
+    # Partes ilegíveis ou comprovadamente danificadas não vão para a pasta do escritório.
     danificadas = set(_conferir_conjunto(pasta_pdf, nome_tipo, registro).danificadas) if registro else set()
     levar = [p for p in partes if p.name not in danificadas and _paginas(p.read_bytes())]
     for parte in levar:
@@ -539,9 +538,11 @@ def _isolar_partes_de_nfe(pasta_pdf: Path, nome_tipo: str, chaves: set[str], con
     aviso_tipo = arquivo_validado(pasta_pdf.parent, AVISO_DO_SISTEMA)
     if levar and aviso_tipo.exists():
         _destacar_versao(conferencia, "Aviso", ".txt", aviso_tipo.read_bytes())
-    # Só retirar as partes ativas depois de preservar todo o conjunto anterior.
-    for parte in levar:
+    # Só retirar as partes ativas depois de preservar todas as partes válidas. A pasta
+    # pode ser legada e nunca chegar ao gerador que limpa o conjunto atual.
+    for parte in partes:
         parte.unlink()
+    return [parte for parte in partes if parte not in levar]
 
 
 def _registrar_divergencias(empresa: Path, pasta_mes: Path, nome_tipo: str,
@@ -549,6 +550,7 @@ def _registrar_divergencias(empresa: Path, pasta_mes: Path, nome_tipo: str,
     blocos = []
     assinaturas = hashlib.sha256()
     copias_destacadas = True
+    pdfs_retirados = []
     pastas_do_tipo = list(_pastas_do_tipo(pasta_mes, nome_tipo))
     for pasta_tipo in pastas_do_tipo:  # uma troca de pasta interrompida é desfeita antes de procurar o que isolar
         try:
@@ -567,6 +569,11 @@ def _registrar_divergencias(empresa: Path, pasta_mes: Path, nome_tipo: str,
             pasta = criar_subpasta_validada(empresa, *pastas)
             for xml in versoes:
                 _destacar_versao(pasta, "Versão", ".xml", xml)
+            if len({_conteudo_fiscal(dados) for dados in versoes}) < 2:
+                copias_destacadas = False
+        except (IdentidadeArmazenamentoInvalida, OSError):
+            copias_destacadas = False
+        try:
             for pasta_tipo in pastas_do_tipo:
                 try:
                     pasta_pdf = subpasta_existente_validada(pasta_mes, pasta_tipo.name, PASTA_PDF)
@@ -574,27 +581,40 @@ def _registrar_divergencias(empresa: Path, pasta_mes: Path, nome_tipo: str,
                     continue
                 pdf = arquivo_validado(pasta_pdf, f"{chave}.pdf")
                 if pdf.exists():
-                    _destacar_versao(pasta, "PDF", ".pdf", pdf.read_bytes())
-                    pdf.unlink()  # só sai da pasta ativa após existir cópia íntegra para conferência
+                    dados = pdf.read_bytes()
+                    if _paginas(dados):
+                        pasta = criar_subpasta_validada(empresa, *pastas)
+                        _destacar_versao(pasta, "PDF", ".pdf", dados)
+                        pdf.unlink()
+                    else:
+                        pdf.unlink()
+                        pdfs_retirados.append(pdf)
         except (IdentidadeArmazenamentoInvalida, OSError):
             copias_destacadas = False
 
-    if copias_destacadas and nome_tipo in (TIPOS["nfe_saida"], TIPOS["nfe_entrada"]):
+    if nome_tipo in (TIPOS["nfe_saida"], TIPOS["nfe_entrada"]):
         try:
-            pasta = subpasta_existente_validada(empresa, PASTA_CONFERIR_XML, pasta_mes.name, min(divergencias))
+            pasta = criar_subpasta_validada(empresa, PASTA_CONFERIR_XML, pasta_mes.name, min(divergencias))
             for pasta_tipo in pastas_do_tipo:
                 try:
                     pasta_pdf = subpasta_existente_validada(pasta_mes, pasta_tipo.name, PASTA_PDF)
                 except FileNotFoundError:
                     continue
-                _isolar_partes_de_nfe(pasta_pdf, nome_tipo, set(divergencias), pasta)
+                pdfs_retirados += _isolar_partes_de_nfe(pasta_pdf, nome_tipo, set(divergencias), pasta)
         except (IdentidadeArmazenamentoInvalida, OSError):
             copias_destacadas = False
 
+    prefixo_pdf = f"PDF danificado retirado · {competencia} · {nome_tipo} · "
+    for pdf in pdfs_retirados:
+        log.warning("PDF danificado retirado da pasta ativa: %s", pdf)
+        blocos.append(f"\n{prefixo_pdf}{pdf.relative_to(empresa).as_posix()}\n"
+                      "Confira o PDF ativo antes de importar. Se faltar um documento, fale com a LotiVisse.\n")
+
     aviso_gravado = True
+    total_retirados = len(pdfs_retirados)
     try:
         aviso = arquivo_validado(empresa, AVISO_CONFERENCIA_XML)
-        anterior = aviso.read_text(encoding="utf-8") if aviso.exists() else ""
+        anterior = aviso.read_text(encoding="utf-8-sig") if aviso.exists() else ""
         cabecalho = ("Aviso do Sistema — XMLs divergentes\n\n"
                      "O ATF trouxe versões diferentes da mesma chave fiscal. As chaves abaixo ficaram fora do subtotal "
                      "e da geração de PDFs desta apuração. Os anexos originais foram preservados.\n\n"
@@ -603,28 +623,61 @@ def _registrar_divergencias(empresa: Path, pasta_mes: Path, nome_tipo: str,
                      "podem estar nas pastas de conferência. "
                      "Se não localizar as cópias para conferência ou tiver dúvida, fale com a LotiVisse.\n")
         novos = "".join(bloco for bloco in blocos if bloco not in anterior)
+        conteudo = anterior
         if novos:
             conteudo = anterior.rstrip() + "\n\n" if anterior else ""
             if cabecalho.rstrip() not in anterior:
                 conteudo += cabecalho
             conteudo += novos
             publicar_arquivo(aviso, lambda temporario: temporario.write_text(conteudo, encoding="utf-8"))
+        total_retirados = sum(linha.startswith(prefixo_pdf) for linha in conteudo.splitlines())
     except (IdentidadeArmazenamentoInvalida, OSError, UnicodeError):
         aviso_gravado = False
 
     return {"quantidade": len(divergencias), "assinatura": assinaturas.hexdigest(),
-            "aviso_gravado": aviso_gravado, "copias_destacadas": copias_destacadas}
+            "aviso_gravado": aviso_gravado, "copias_destacadas": copias_destacadas,
+            "pdfs_danificados_retirados": total_retirados}
+
+
+def _versoes_ja_destacadas(empresa: Path, pasta_mes: Path, nome_tipo: str, competencia: str):
+    """Mantém chaves confirmadas em conferência mesmo após falha na gravação das cópias."""
+    try:
+        aviso = arquivo_validado(empresa, AVISO_CONFERENCIA_XML).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return {}
+    linha = re.escape(f"Competência {competencia} · {nome_tipo} · chave ")
+    pendencias = {chave: {} for chave in re.findall(rf"^{linha}([0-9]{{44}})$", aviso, re.MULTILINE)}
+    for chave, versoes in pendencias.items():
+        try:
+            pasta = subpasta_existente_validada(empresa, PASTA_CONFERIR_XML, pasta_mes.name, chave)
+        except FileNotFoundError:
+            continue
+        for arquivo in _arquivos_salvos(pasta):
+            if not re.fullmatch(r"Versão [0-9]+\.xml", arquivo.name):
+                continue
+            dados = arquivo.read_bytes()
+            info = ler_xml(dados)
+            if info and not info.evento and info.chave == chave:
+                versoes[dados] = info
+    return pendencias
 
 
 def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo: Alvo, tipo: str,
-                     competencia: str) -> dict:
+                     competencia: str, *, versoes_a_conferir: Sequence[tuple[str, bytes]] = ()) -> dict | None:
     """Guarda os anexos atribuídos à empresa como vieram (ZIP continua ZIP) soltos na pasta da competência
     ("<MMAAAA>/NF-e Saida 2026-11.zip") e mantém ao lado a pasta "<tipo> - R$ total" com os PDFs.
     Os totais são calculados pelo conteúdo, só com as notas do alvo. Um original ilegível (ZIP truncado, por
-    exemplo) não é apagado nem conta no total: sai em "ilegiveis", e a competência não fica conciliada."""
+    exemplo) não é apagado nem conta no total: sai em "ilegiveis", e a competência não fica conciliada.
+    Respostas incompatíveis e cópias de conferência servem só como prova de divergência. Sem anexos novos,
+    retorna resultado apenas se já houver conflito nesta empresa, neste serviço e nesta competência."""
     nome_tipo = TIPOS.get(tipo, tipo)
+    if not brutos and not versoes_a_conferir and not any(
+        (pasta_validada / nome).exists() for nome in (competencia, pasta_competencia(competencia))
+    ):
+        return None
     pasta_mes = pasta_da_competencia(pasta_validada, competencia)
-    _mover_antigos(_pasta_do_tipo(pasta_mes, nome_tipo), pasta_mes)
+    if brutos:
+        _mover_antigos(_pasta_do_tipo(pasta_mes, nome_tipo), pasta_mes)
     existentes = {hashlib.sha1(a.read_bytes()).hexdigest() for a in _originais_do_tipo(pasta_mes, nome_tipo, competencia)}
     novos = repetidos = 0
     for _, dados in brutos:
@@ -650,8 +703,28 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
             continue
         todos.extend(lidos)
     todos = distribuir(todos, [alvo])[0].get((alvo.ie, tipo), [])
+    pendencias = _versoes_ja_destacadas(pasta_validada, pasta_mes, nome_tipo, competencia)
+    suspeitos = []
+    for nome, dados in versoes_a_conferir:
+        lidos, _ = inspecionar_anexo(dados, nome)
+        suspeitos.extend(lidos)
+    suspeitos = distribuir(suspeitos, [alvo])[0].get((alvo.ie, tipo), []) if suspeitos else []
     canceladas: set[str] = set()
-    conciliadas, divergencias = _apurar_notas(todos, _versoes_legadas(pasta_mes, nome_tipo, alvo, tipo), canceladas)
+    legado = _versoes_legadas(pasta_mes, nome_tipo, alvo, tipo)
+    # As respostas conflitantes confirmam chaves em conferência. Suas outras notas
+    # só entram na apuração se também constarem do acervo atribuído da empresa.
+    _, conflitos_de_resposta = _apurar_notas(suspeitos)
+    for chave, grupo in conflitos_de_resposta.items():
+        pendencias.setdefault(chave, {}).update(grupo)
+    conciliadas, divergencias = _apurar_notas(todos, legado, canceladas)
+    for info, dados in conciliadas:
+        if info.chave in pendencias:
+            pendencias[info.chave][dados] = info
+    for chave, grupo in pendencias.items():
+        divergencias.setdefault(chave, {}).update(grupo)
+    conciliadas = [(info, dados) for info, dados in conciliadas if info.chave not in divergencias]
+    if not brutos and not divergencias:
+        return None
     notas, valor = _total_conciliado(conciliadas)
     pasta_atual = _pasta_do_tipo(pasta_mes, nome_tipo)
     conferencia = (_registrar_divergencias(pasta_validada, pasta_mes, nome_tipo, competencia, divergencias)

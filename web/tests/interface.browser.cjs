@@ -603,6 +603,10 @@ async function acessivel(page, seletor = 'main') {
       await aviso.waitFor();
       assert.equal(await aviso.count(), 1);
       assert.match(await aviso.innerText(), /09\/2026.*Aviso do Sistema\.txt/s);
+      assert.match(await aviso.innerText(), /PDF das notas sem divergência ainda está incompleto.*PDFs danificados/s);
+      const pdf = p.getByRole('link', { name: /PDF das notas de Ateliê Ponto Fino precisa de atenção/ });
+      assert.equal(await pdf.count(), 1);
+      assert.match(await pdf.innerText(), /Entrada.*Os XML estão completos/s);
       assert.equal(await aviso.getAttribute('href'), '/painel/agendamentos/xml-conferencia');
       await aviso.click();
       await p.waitForURL(`${url}/painel/agendamentos/xml-conferencia`);

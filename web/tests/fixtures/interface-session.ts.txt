@@ -251,12 +251,14 @@ function cenarioConferenciaXml(): Record<string, any[]> {
   const repeticao = { ...antiga, id: "xml-conferencia", criado_em: "2026-11-17T12:00:00Z" };
   const recentes = Array.from({ length: 51 }, (_, i) => ({ ...ags[0], id: `xml-recente-${i}` }));
   const mensagem = "XMLs divergentes em 1 chave(s). Subtotal parcial de R$ 89,21. Confira Aviso do Sistema.txt.";
-  const detalhe = { situacao: "erro", mensagem };
+  const detalhe = { situacao: "erro", mensagem, competencia: "2026-09", pdf: { pendentes: 1 } };
   const conferencia_xml = { competencia: "2026-09", servicos: { nfe_saida: {
     quantidade: 1, assinatura: "a".repeat(64), aviso_gravado: true, copias_destacadas: true,
+    pdf_incompleto: true, pdfs_danificados_retirados: 1,
   } } };
-  const t = { ...tarefas[0], tipos: ["nfe_saida"], status: "erro", mensagem,
-    detalhes: { nfe_saida: detalhe, conferencia_xml } };
+  const t = { ...tarefas[0], tipos: ["nfe_saida", "nfe_entrada"], status: "erro", mensagem,
+    detalhes: { nfe_saida: detalhe, conferencia_xml,
+      nfe_entrada: { situacao: "concluido", competencia: "2026-09", pdf: { pendentes: 1 } } } };
   return { xml_agendamentos: [...recentes, repeticao, antiga], xml_tarefas: [
     { ...t, id: "xml-ok", agendamento_id: recentes[0].id, status: "concluido", mensagem: "",
       detalhes: { nfe_saida: { situacao: "concluido" } } },

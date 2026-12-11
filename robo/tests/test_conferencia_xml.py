@@ -1,11 +1,12 @@
 from datetime import date
 from io import BytesIO
 from pathlib import Path
+from shutil import copytree
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pytest
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 import arquivos
 import pdf_fiscal
@@ -35,7 +36,7 @@ def _rodada(raiz: Path, anexos: list[tuple[str, bytes]], tipo="nfe_saida", org=O
     executor = Executor({"pastas": {"destino": str(raiz)}, "atf": {"leituras_mensagens": 1}})
     k = (t.ie, tipo)
     recolha = Recolha(respostas={k: anexos})
-    destinos = executor._salvar_recolha([t], [arquivos.Alvo(t.ie, CNPJ, t.tipos)], recolha)
+    destinos = executor._salvar_recolha([t], [arquivos.Alvo(t.ie, CNPJ, t.tipos)], recolha, salvar_empresas=False)
     r = executor._resultado(t, {k: Envio(*k)}, destinos, recolha, set())
     return r, raiz / r.pasta
 
@@ -151,6 +152,57 @@ def test_falha_ao_gravar_txt_mantem_pendencia_e_os_xmls(tmp_path_factory, monkey
     assert {p.read_bytes() for p in (empresa / "Conferir XML").rglob("*.xml")} == {a, b}
 
 
+def test_conflito_permanece_sem_novos_anexos_mesmo_com_copia_indisponivel(tmp_path_factory):
+    raiz = tmp_path_factory.mktemp("xml")
+    a, b = nfe(numero=1, valor=100, itens=1), nfe(numero=1, valor=150, itens=1)
+    outra = nfe(numero=2, valor=89, itens=1)
+    _, empresa = _rodada(raiz, _lote(a, b, outra))
+    mes = empresa / "112026"
+    (mes / "NF-e Saida 2026-11.zip").write_bytes(_lote(a, outra)[0][1])
+    (empresa / "Conferir XML" / "112026" / chave("55", 1) / "Versão 2.xml").unlink()
+    aviso = empresa / "Aviso do Sistema.txt"
+    antes = aviso.read_bytes()
+    for anexos in ([], _lote(a), _lote(b)):
+        r, _ = _rodada(raiz, anexos)
+        assert r.status == "erro" and r.qtd_xml == 1
+        assert r.detalhes["nfe_saida"]["sem_notas"] is False and r.detalhes["nfe_saida"]["valor"] == 89
+        assert aviso.read_bytes() == antes
+    (pdf,) = mes.rglob("*.pdf")
+    assert len(PdfReader(pdf).pages) == 1
+    assert {p.read_bytes() for p in (empresa / "Conferir XML").rglob("*.xml")} == {a, b}
+    limpo, _ = _rodada(raiz, [], tipo="nfe_entrada")
+    assert limpo.status == "sem_notas" and "conferencia_xml" not in limpo.detalhes
+
+
+@pytest.mark.parametrize("legivel", [False, True])
+def test_conflito_retira_pdf_danificado_da_pasta_legada_e_mantem_aviso(tmp_path_factory, legivel):
+    raiz = tmp_path_factory.mktemp("xml")
+    a, b = nfe(numero=1, valor=100, itens=1), nfe(numero=1, valor=150, itens=1)
+    outra = nfe(numero=2, valor=89, itens=1)
+    _, empresa = _rodada(raiz, _lote(a, outra))
+    mes = empresa / "112026"
+    (pdf,) = mes.rglob("*.pdf")
+    legado = mes / "NF-e Saida"
+    copytree(pdf.parent.parent, legado)
+    parte = legado / "PDF" / pdf.name
+    if legivel:
+        escritor = PdfWriter(clone_from=parte)
+        escritor.add_metadata({"/Title": "Conteúdo modificado"})
+        escritor.write(parte)
+    else:
+        parte.write_bytes(b"%PDF-1.7\ntruncado")
+    danificado = parte.read_bytes()
+    for anexos in (_lote(b), []):
+        r, _ = _rodada(raiz, anexos)
+        marcador = r.detalhes["conferencia_xml"]["servicos"]["nfe_saida"]
+        assert r.status == "erro" and r.qtd_xml == 1 and marcador["pdfs_danificados_retirados"] == 1
+        assert danificado not in {p.read_bytes() for p in empresa.rglob("*.pdf")}
+        (novo,) = mes.rglob("*.pdf")
+        assert len(PdfReader(novo).pages) == 1
+        aviso = (empresa / "Aviso do Sistema.txt").read_text(encoding="utf-8")
+        assert aviso.count("PDF danificado retirado · 2026-11 · NF-e Saida") == 1
+
+
 @pytest.mark.parametrize("registro", ["integro", "ausente", "invalido"])
 def test_todas_as_chaves_divergentes_retiraram_o_lote_anterior(tmp_path_factory, registro):
     raiz = tmp_path_factory.mktemp("xml")
@@ -184,6 +236,7 @@ def test_falha_parcial_de_renderizacao_durante_conferencia_nao_publica_grupo(tmp
         falha.setattr(pdf_fiscal, "gerar", lambda xml, modelo: None if xml == d else gerar(xml, modelo))
         r, _ = _rodada(raiz, _lote(b))
     assert r.status == "erro" and r.qtd_xml == 2
+    assert "os XML estão completos" not in r.mensagem
     assert "PDF das notas sem divergência ainda está incompleto" in r.detalhes["nfe_saida"]["mensagem"]
     assert not list((empresa / "112026").rglob("*.pdf"))
     conferencia = empresa / "Conferir XML" / "112026" / chave("55", 1)
