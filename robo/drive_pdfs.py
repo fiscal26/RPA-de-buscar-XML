@@ -48,6 +48,8 @@ def _ler(plano: Path, tipo: str) -> dict:
     if not isinstance(chaves, list) or not all(re.fullmatch(r"[0-9]{44}", chave) for chave in chaves):
         raise ValueError("Chaves do conjunto anterior inválidas.")
     cancelamentos = dados.setdefault("cancelamentos", {})
+    if not isinstance(dados.setdefault("cancelamentos_confirmados", False), bool):
+        raise ValueError("Confirmação fiscal de cancelamento inválida.")
     for nome, assinatura in cancelamentos.items():
         if not re.fullmatch(re.escape(tipo) + r" [0-9]{4}-[0-9]{2}( \([0-9]+\))?\.(xml|zip|gz)", nome):
             raise ValueError("Nome do anexo de cancelamento inválido.")
@@ -93,6 +95,7 @@ def preparar(pasta_pdf: Path, tipo: str, hashes: dict[str, str], chaves: list[st
     pendencia["ativos"] = {}
     pendencia["chaves_anteriores"] = sorted(set(pendencia["chaves_anteriores"]) | set(chaves))
     pendencia["cancelamentos"] = {}
+    pendencia["cancelamentos_confirmados"] = False
     pendencia["divergencias"] = {}
     gravar_json_atomico(caminho, pendencia)
     return caminho
@@ -121,6 +124,7 @@ def confirmar(plano: Path, pasta_pdf: Path, tipo: str, hashes: dict[str, str], *
         dados["ativos"] = ativos
         dados["chaves_anteriores"] = sorted(canceladas)
         dados["cancelamentos"] = dict(provas_cancelamento[chave] for chave in sorted(canceladas))
+        dados["cancelamentos_confirmados"] = bool(canceladas)
         gravar_json_atomico(plano, dados)
     else:
         plano.unlink()
@@ -131,6 +135,7 @@ def confirmar_cancelamento(plano: Path, tipo: str, origens: dict[str, tuple[str,
     chaves = set(dados["chaves_anteriores"])
     if chaves and chaves <= origens.keys():
         dados["cancelamentos"] = dict(origens[chave] for chave in sorted(chaves))
+        dados["cancelamentos_confirmados"] = True
         gravar_json_atomico(plano, dados)
 
 
@@ -288,6 +293,9 @@ def _confirmados_no_drive(raiz: str, arquivos: dict[str, str]) -> bool:
 def _retirar(plano: Path, tipo: str, destino_mes: str, reserva: str) -> None:
     dados = _ler(plano, tipo)
     if not (dados["ativos"] or dados["cancelamentos"] or dados["divergencias"]):
+        return
+    if dados["cancelamentos"] and not dados["cancelamentos_confirmados"]:
+        log.warning("A retirada por cancelamento precisa de nova apuração fiscal: %s", plano)
         return
     destino_empresa = destino_mes.rsplit("/", 1)[0]
 

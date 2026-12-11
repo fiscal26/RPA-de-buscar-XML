@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import time
@@ -183,3 +184,29 @@ def test_copia_periodica_preserva_colisao_fora_da_janela_de_idade(tmp_path, driv
         drive_local(origem, destino, *flags)
     assert erro.value.returncode == 6
     assert conflito.read_bytes() == b"xml b"
+
+
+def test_plano_antigo_de_cancelamento_precisa_ser_revalidado(tmp_path_factory, drive_local):
+    raiz = tmp_path_factory.mktemp("old78")
+    destino = tmp_path_factory.mktemp("dr78")
+    with abrir_empresa(raiz, CTX) as empresa:
+        _rodar(empresa, [1])
+        anterior = destino / next(_pdfs(empresa).glob("*.pdf")).relative_to(raiz)
+    drive_local(raiz, destino)
+    bytes_anteriores = anterior.read_bytes()
+
+    with abrir_empresa(raiz, CTX) as empresa:
+        _rodar(empresa, [1], cancelar=[1], cstat_cancelamento="135")
+    (plano,) = raiz.rglob("drive-saida.json")
+    dados = json.loads(plano.read_text(encoding="utf-8"))
+    dados.pop("cancelamentos_confirmados")
+    (nome_evento,) = dados["cancelamentos"]
+    evento = plano.parents[1] / nome_evento
+    evento.write_bytes(evento.read_bytes().replace(b"<cStat>135</cStat>", b"<cStat>215</cStat>"))
+    dados["cancelamentos"][nome_evento] = entrega_drive.assinatura(evento)
+    plano.write_text(json.dumps(dados), encoding="utf-8")
+    drive_local(raiz, destino)
+
+    assert drive_pdfs.reconciliar(raiz, str(destino)) == 0
+    assert anterior.read_bytes() == bytes_anteriores
+    assert plano.exists()
