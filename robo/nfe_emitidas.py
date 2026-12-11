@@ -172,6 +172,8 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
             nota.situacao_consultada = True
         else:
             exigir_conclusiva(r, f"a situação da chave {chave}")
+            if r.cstat not in nfce.SEM_NOTA:
+                log.warning("   NF-e %s: a SVRS respondeu %s %s", chave, r.cstat, r.motivo[:80])
             if pendente:
                 res.notas.setdefault(chave, NotaEmitida(chave)).situacao_consultada = True
 

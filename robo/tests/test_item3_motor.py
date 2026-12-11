@@ -28,7 +28,7 @@ def _serie(numero_referencia=2583):
     return nfce.EstadoSerie("001", chave(numero_referencia, "2611"))
 
 
-@pytest.mark.parametrize("cstat", ["108", "109", "999", ""])
+@pytest.mark.parametrize("cstat", ["108", "109", ""])
 def test_resposta_inconclusiva_nao_vira_numero_vago_nem_avanca_o_cursor(cstat):
     svrs = SvrsForaDoAr(_novembro(), a_partir_de=4, cstat=cstat)
     s = _serie()
@@ -71,14 +71,17 @@ def test_situacao_inconclusiva_de_nota_pedida_nao_fica_como_consultada(tmp_path)
     assert not r.notas.get(alvo) or not r.notas[alvo].situacao_consultada
 
 
-def test_rodizio_da_fila_percorre_todos_sem_repetir_antes_de_completar_o_ciclo():
-    fila = [f"c{n}" for n in range(70)]
-    vistos = []
-    for rodada in range(3):
-        janela = nfce.janela_rodizio(fila, 30, rodada)
-        assert len(janela) == 30
-        vistos += janela
-    assert set(vistos) == set(fila), "algum item da fila nunca foi tentado"
+def test_rodizio_da_fila_alcanca_todos_mesmo_com_rodadas_puladas_e_fila_que_muda():
+    fila = [f"c{n}" for n in range(60)]
+    for passo in (1, 2, 3):  # relógio que pula rodadas não pode deixar metade da fila de fora
+        vistos = set()
+        for k in range(30):
+            janela = nfce.janela_rodizio(fila, 30, k * passo)
+            assert len(janela) == 30 and len(set(janela)) == 30
+            vistos |= set(janela)
+        assert vistos == set(fila), f"passo {passo}: itens nunca tentados"
+    menor = fila[:45]
+    assert set(nfce.janela_rodizio(menor, 30, 7)) <= set(menor)
     assert nfce.janela_rodizio(fila[:10], 30, 5) == fila[:10]
     assert nfce.janela_rodizio([], 30, 1) == [] and nfce.janela_rodizio(fila, 0, 1) == []
 
@@ -93,8 +96,31 @@ def test_rodizio_nota_que_falha_nao_prende_as_outras(tmp_path, monkeypatch):
         return "falha" if int(nota.chave[25:34]) <= 30 else ""
     monkeypatch.setattr(nfce, "baixar_documentos", baixar)
     import nfce_xml_importacao  # noqa: F401
-    for rodada in range(2):
+    for rodada in range(12):  # cada rodada sorteia outra janela: em poucas rodadas todas as notas boas são tentadas
         empresa = {"org_id": ORG, "cnpj": "11222333000181", "series": [], "danfe": True,
                    "documentos": [{"chave": n["chave"]} for n in notas.values()]}
         nfce.monitorar(_cliente(SvrsFalsa(notas)), empresa, tmp_path, {"rodizio": rodada}, captcha=object())
     assert {int(c[25:34]) for c in tentadas} == set(range(1, 61))
+
+
+@pytest.mark.parametrize("cstat", ["526", "236", "614", "225", "252", "999"])
+def test_chave_pendente_com_rejeicao_fixa_nao_trava_a_empresa(tmp_path, cstat):
+    """Rejeição fixa de UMA chave não é falha do serviço: a rodada segue, a chave sai da fila de pendentes e a descoberta roda."""
+    notas = _novembro()
+    ruim = chave(1, "2501")
+
+    class Svrs(SvrsFalsa):
+        def post(self, url, data, headers, timeout):
+            enviada = re.search(r"<chNFe>(\d{44})</chNFe>", data.decode()).group(1)
+            if enviada == ruim:
+                self.pedidos.append(enviada)
+                return Resposta(_ret(cstat, "Rejeicao fixa", enviada))
+            return super().post(url, data, headers, timeout)
+    svrs = Svrs(notas)
+    empresa = {"org_id": ORG, "cnpj": "11222333000181", "danfe": False,
+               "series": [{"serie": "001", "chave_referencia": chave(2583, "2611")}],
+               "situacao": [{"chave": ruim, "pendente": True}]}
+    r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 10})
+    assert r.status == "ok", r.mensagem
+    assert r.notas[ruim].situacao_consultada, "a chave ruim voltaria primeiro em toda rodada"
+    assert any(int(c[25:34]) == 2583 for c in svrs.pedidos) and r.series[0].achadas, "a descoberta não rodou"

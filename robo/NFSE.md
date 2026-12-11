@@ -43,7 +43,7 @@ O robô terá implementação própria; aqui ficam só os endereços e as regras
 | Cliente da API (mTLS, lotes por NSU, espera e repetição, DANFSe) | `robo/nfse.py` (`ClienteADN`, `contexto_tls`, `sessao_com_certificado`) |
 | Leitura do XML e das retenções | `robo/nfse.py` (`ler_nfse`, `NotaServico`) |
 | Pastas, cache por escritório/CNPJ e relatório de retenções | `robo/nfse.py` e `robo/armazenamento.py` |
-| Tarefa vinda do portal | `robo/robo_xml.py` (`executar_nfse`, `Robo.processar_nfse`, `Portal.pegar_lote_nfse`) |
+| Tarefa vinda do portal | `robo/robo_xml.py` (`executar_nfse`, o processamento da fila de NFS-e (`_uma_nfse`), `Portal.pegar_lote_nfse`) |
 | Teste com um .pfx do PC | `robo/testar_nfse.bat` → `robo_xml.py --nfse-teste` (`testar_nfse`) |
 | Certificado cifrado (v2) | `web/lib/cripto.ts` (`cifrarArquivo`) e `robo/cripto.py` (`decifrar_arquivo`) |
 | Envio e conferência do .pfx | `web/lib/certificado.ts`, `web/app/painel/certificados/`, `web/app/painel/actions-nfse.ts` |

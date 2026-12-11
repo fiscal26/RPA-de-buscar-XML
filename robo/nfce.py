@@ -19,6 +19,7 @@ seguinte continua de onde parou. Endereços e regras: veja NFCE.md.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import random
 import re
@@ -41,7 +42,8 @@ UFS_ATENDIDAS = {"24": "RN"}  # descoberta pela SVRS e documentos pela consulta 
 PASTA_EMITIDAS = "NFC-e Emitidas"
 AUTORIZADA = {"100", "150"}
 CANCELADA = {"101", "151", "155"}
-SEM_NOTA = {"217", "613", "562"}  # a SVRS respondeu que não há nota com este número/chave (resposta conclusiva)
+SEM_NOTA = {"217", "613", "562"}  # 217: não consta; 613/562: existe com outra chave (sem a chave legível, o número fica vago e é reconsultado)
+TRANSITORIAS = {"", "108", "109"}  # resposta vazia/ilegível (5xx, HTML, SOAP fault) e serviço paralisado: falha do serviço, não da chave
 _FUSO = timezone(timedelta(hours=-3))
 
 
@@ -69,22 +71,25 @@ class Inconclusiva(Pausa):
         super().__init__(motivo, esperar=True)
 
 
-def exigir_conclusiva(r, o_que: str, extra: frozenset | set = frozenset()) -> None:
-    if not r.chave and r.cstat not in SEM_NOTA | AUTORIZADA | CANCELADA | set(extra):
+def exigir_conclusiva(r, o_que: str) -> None:
+    """Só falha TRANSITÓRIA do serviço interrompe a rodada. Uma rejeição fixa da chave (DV, ambiente, UF, chave antiga)
+    é resposta da SEFAZ sobre aquela chave: ela não pode travar a empresa inteira."""
+    if not r.chave and r.cstat in TRANSITORIAS:
         raise Inconclusiva(f"a SVRS não respondeu {o_que} (cStat {r.cstat or 'vazio'}: {r.motivo[:80]}); "
                            "nada foi dado como inexistente e a consulta recomeça deste ponto")
 
 
 def janela_rodizio(fila: list, limite: int, passo: int | None = None) -> list:
-    """Os `limite` itens da fila desta rodada. A janela anda a cada rodada (a cada 15 min), então um item que falha não
-    prende os demais: todos são tentados, em ciclos. `passo` fixa a rodada (testes); o padrão vem do relógio."""
+    """Os `limite` itens da fila desta rodada. Cada rodada sorteia, de forma estável para a rodada, um subconjunto diferente
+    (ordem por hash do item com o número da rodada): um item que falha não prende os demais, não depende de a fila crescer
+    ou encolher entre rodadas nem de a rodada pular números. `passo` fixa a rodada (testes); o padrão vem do relógio."""
     if limite <= 0 or not fila:
         return []
     if len(fila) <= limite:
         return list(fila)
     rodada = int(time.time() // 900) if passo is None else passo
-    inicio = (rodada * limite) % len(fila)
-    return [fila[(inicio + i) % len(fila)] for i in range(limite)]
+    ordem = sorted(range(len(fila)), key=lambda i: hashlib.sha256(f"{rodada}:{fila[i]!r}".encode()).digest())
+    return [fila[i] for i in ordem[:limite]]
 
 
 # ====================================================================== chave
@@ -411,6 +416,8 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
             nota.situacao_consultada = True
         else:
             exigir_conclusiva(r, f"a situação da chave {chave}")
+            if r.cstat not in SEM_NOTA:
+                log.warning("   NFC-e %s: a SVRS respondeu %s %s", chave, r.cstat, r.motivo[:80])
             if pendente:
                 res.notas.setdefault(chave, NotaNfce(chave)).situacao_consultada = True
 
