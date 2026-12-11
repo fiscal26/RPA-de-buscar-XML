@@ -71,12 +71,22 @@ class Inconclusiva(Pausa):
         super().__init__(motivo, esperar=True)
 
 
-def exigir_conclusiva(r, o_que: str) -> None:
-    """Só falha TRANSITÓRIA do serviço interrompe a rodada. Uma rejeição fixa da chave (DV, ambiente, UF, chave antiga)
-    é resposta da SEFAZ sobre aquela chave: ela não pode travar a empresa inteira."""
-    if not r.chave and r.cstat in TRANSITORIAS:
-        raise Inconclusiva(f"a SVRS não respondeu {o_que} (cStat {r.cstat or 'vazio'}: {r.motivo[:80]}); "
-                           "nada foi dado como inexistente e a consulta recomeça deste ponto")
+LIMITE_INCONCLUSIVAS = 3  # respostas inconclusivas SEGUIDAS (de números ou chaves diferentes) = serviço fora do ar
+
+
+def exigir_conclusiva(r, o_que: str, cliente) -> bool:
+    """True quando a resposta é inconclusiva e a consulta deve ser PULADA; zera a contagem quando a SVRS responde de verdade.
+    Só falha TRANSITÓRIA do serviço (vazio, 108, 109, 999) conta. Uma rejeição fixa da chave (DV, ambiente, UF, chave antiga) é
+    resposta da SEFAZ sobre aquela chave. Um número ou uma chave isolada que a SVRS nunca responde é pulado, para não travar
+    a empresa; `LIMITE_INCONCLUSIVAS` seguidas indicam serviço fora do ar e param a rodada (`Inconclusiva`)."""
+    if r.chave or r.cstat not in TRANSITORIAS:
+        cliente.inconclusivas = 0
+        return False
+    cliente.inconclusivas = getattr(cliente, "inconclusivas", 0) + 1
+    if cliente.inconclusivas >= LIMITE_INCONCLUSIVAS:
+        raise Inconclusiva(f"a SVRS não respondeu {o_que} (cStat {r.cstat or 'vazio'}: {r.motivo[:80]}) em "
+                           f"{LIMITE_INCONCLUSIVAS} consultas seguidas; nada foi dado como inexistente e a consulta recomeça deste ponto")
+    return True
 
 
 def janela_rodizio(fila: list, limite: int, passo: int | None = None) -> list:
@@ -138,6 +148,7 @@ class ClienteSvrs:
         self.limite = limite
         self.dormir = dormir
         self.consultas = 0
+        self.inconclusivas = 0  # respostas inconclusivas seguidas (ver exigir_conclusiva)
 
     def consultar(self, chave: str) -> Resposta:
         if self.consultas >= self.limite:
@@ -249,10 +260,28 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
     a_reconsultar = vagos_a_reconsultar(s, hoje)
     estado = s.vagos_estado
 
+    provisorios: list[tuple[int, bool, dict | None]] = []  # números pulados por resposta inconclusiva (desfeitos se o serviço caiu)
+    menor_seguro: list[int | None] = []
+
+    def desfazer_provisorios():
+        for n, era_vago, antes in reversed(provisorios):
+            if not era_vago:
+                vagos.discard(n)
+            if antes is None:
+                estado.pop(str(n), None)
+            else:
+                estado[str(n)] = antes
+        if menor_seguro:
+            s.menor_consultado = menor_seguro[0]
+        provisorios.clear()
+
     def provar(numero: int) -> bool:
         r = cliente.achar(s.referencia, s.serie, numero)
         consultados.add(numero)
         if r.chave:
+            cliente.inconclusivas = 0
+            provisorios.clear()
+            menor_seguro.clear()
             s.achadas[numero] = r.chave
             s.conhecidos.add(numero)
             vagos.discard(numero)
@@ -260,12 +289,24 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             if numero in antigos:
                 s.reaproveitadas.add(numero)  # o emissor usou um número que estava vago
             return True
-        exigir_conclusiva(r, f"se o número {numero} da série {s.serie} existe")
+        try:
+            inconclusiva = exigir_conclusiva(r, f"se o número {numero} da série {s.serie} existe", cliente)
+        except Inconclusiva:
+            desfazer_provisorios()
+            raise
+        if inconclusiva:
+            if not provisorios:
+                menor_seguro[:] = [s.menor_consultado]
+            provisorios.append((numero, numero in vagos, dict(estado[str(numero)]) if str(numero) in estado else None))
+        else:
+            provisorios.clear()
+            menor_seguro.clear()
         if r.cstat != "217":
             log.info("   NFC-e série %s nº %d: resposta %s %s", s.serie, numero, r.cstat, r.motivo[:80])
         vagos.add(numero)
         e = estado.setdefault(str(numero), {"visto": hoje.isoformat()})
-        e["ultima"] = hoje.isoformat()
+        if not inconclusiva:
+            e["ultima"] = hoje.isoformat()  # resposta de verdade: só volta amanhã. Inconclusiva: volta já na próxima rodada
         return False
 
     try:
@@ -467,8 +508,10 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
             nota.protocolo, nota.autorizacao = r.protocolo, r.recebimento
             nota.emissao = emissao_pela_chave(chave, r.recebimento)
             nota.situacao_consultada = True
+            cliente.inconclusivas = 0
         else:
-            exigir_conclusiva(r, f"a situação da chave {chave}")
+            if exigir_conclusiva(r, f"a situação da chave {chave}", cliente):
+                return  # inconclusiva isolada: a chave continua pendente e volta na próxima rodada
             if r.cstat not in SEM_NOTA:
                 log.warning("   NFC-e %s: a SVRS respondeu %s %s", chave, r.cstat, r.motivo[:80])
             if pendente:

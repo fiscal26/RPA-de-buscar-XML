@@ -61,14 +61,42 @@ def test_monitorar_com_a_svrs_fora_do_ar_marca_erro_e_nao_conta_nota_vista(tmp_p
 
 
 def test_situacao_inconclusiva_de_nota_pedida_nao_fica_como_consultada(tmp_path):
+    """Uma chave isolada sem resposta fica pendente e a empresa segue; só 3 respostas inconclusivas seguidas = serviço fora."""
     notas = _novembro()
     alvo = notas[2575]["chave"]
     svrs = SvrsForaDoAr(notas, a_partir_de=1)
     empresa = {"org_id": ORG, "cnpj": "11222333000181", "series": [], "danfe": False,
                "situacao": [{"chave": alvo, "pendente": True}]}
     r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {})
-    assert r.status == "erro"
+    assert r.status == "ok", "uma chave isolada não derruba a rodada"
     assert not r.notas.get(alvo) or not r.notas[alvo].situacao_consultada
+    tres = [{"chave": notas[n]["chave"], "pendente": True} for n in (2575, 2576, 2577)]
+    r = nfce.monitorar(_cliente(SvrsForaDoAr(notas, a_partir_de=1)), {**empresa, "situacao": tres}, tmp_path, {})
+    assert r.status == "erro" and r.espera_minutos == 61, "3 seguidas: o serviço está fora do ar"
+    assert not any(n.situacao_consultada for n in r.notas.values())
+
+
+def test_numero_do_historico_que_a_svrs_nunca_responde_nao_trava_a_descoberta_para_a_frente():
+    """Antes: um número com 999 fixo travava a empresa para sempre. Agora é pulado (vago pendente, volta na próxima rodada)."""
+    notas = _novembro()
+    ruim = 2570
+    svrs = SvrsForaDoAr(notas, a_partir_de=10**6)
+    original = svrs.post
+
+    def post(url, data, headers, timeout):
+        import re
+        enviada = re.search(r"<chNFe>(\d{44})</chNFe>", data.decode()).group(1)
+        if int(enviada[25:34]) == ruim:
+            from test_nfce import Resposta, _ret
+            return Resposta(_ret("999", "Erro nao catalogado", enviada))
+        return original(url, data, headers, timeout)
+    svrs.post = post
+    s = _serie()
+    nfce.descobrir(_cliente(svrs), s, historico=30, tolerancia=3)
+    assert s.maior_numero >= 2583 and ruim in s.vagos and ruim not in s.conhecidos
+    assert "ultima" not in s.vagos_estado[str(ruim)], "inconclusiva não gasta a reconsulta do dia"
+    nfce.descobrir(_cliente(svrs), s, historico=30, tolerancia=3)   # próxima rodada: tenta de novo e continua
+    assert ruim in s.vagos and s.maior_numero >= 2583
 
 
 def test_rodizio_da_fila_alcanca_todos_mesmo_com_rodadas_puladas_e_fila_que_muda():

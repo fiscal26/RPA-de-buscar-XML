@@ -155,7 +155,7 @@ TOTAL_CONSULTAS = 14   # consultas da rodada limpa acima (conferido no teste ant
 
 
 @pytest.mark.parametrize("cstat", ["108", ""])
-@pytest.mark.parametrize("k", range(1, TOTAL_CONSULTAS + 1))
+@pytest.mark.parametrize("k", range(1, TOTAL_CONSULTAS - 1))  # a queda precisa de 3 consultas seguidas para parar a rodada
 def test_queda_na_consulta_k_para_na_hora_nao_marca_nada_e_a_retomada_reproduz_a_rodada_limpa(k, cstat):
     """I1+I2+I3+I4 para QUALQUER ponto da rodada (histórico, reconsulta de vagos, avanço para a frente)."""
     notas = _notas_com_vago_usado()
@@ -166,7 +166,7 @@ def test_queda_na_consulta_k_para_na_hora_nao_marca_nada_e_a_retomada_reproduz_a
     s1 = _estado_anterior()
     with pytest.raises(nfce.Inconclusiva):
         nfce.descobrir(tn._cliente(svrs), s1, historico=20, tolerancia=3)
-    assert len(svrs.pedidos) == k, "a rodada tinha de parar na própria consulta inconclusiva (cota previsível)"
+    assert len(svrs.pedidos) == k + nfce.LIMITE_INCONCLUSIVAS - 1, "a rodada para na 3ª resposta inconclusiva seguida (cota previsível)"
     falhou = int(svrs.pedidos[-1][25:34])
     assert falhou not in s1.conhecidos and falhou not in s1.achadas
     assert falhou in s1.vagos or falhou not in inicial.vagos, "vago antigo sumiu"          # vago antigo é preservado
@@ -186,8 +186,7 @@ def test_vago_antigo_com_resposta_inconclusiva_continua_vago_e_nao_vira_achado()
     notas = _notas_com_vago_usado()
     svrs = SvrsRoteirizada(notas, lambda n, numero, e: "109" if numero == 2579 else None)
     s = _estado_anterior()
-    with pytest.raises(nfce.Inconclusiva):
-        nfce.descobrir(tn._cliente(svrs), s, historico=20, tolerancia=3)
+    nfce.descobrir(tn._cliente(svrs), s, historico=20, tolerancia=3)  # número isolado sem resposta: pulado, a rodada segue
     assert 2579 in s.vagos and 2579 not in s.conhecidos and not s.reaproveitadas
 
 
@@ -198,9 +197,9 @@ def test_avanco_para_a_frente_com_resposta_inconclusiva_nao_move_o_maior_numero(
     s.vagos = []
     notas[2579] = {"chave": tn.chave(2579)}
     s.conhecidos.add(2579)
-    with pytest.raises(nfce.Inconclusiva):
-        nfce.descobrir(tn._cliente(svrs), s, historico=20, tolerancia=3)
-    assert s.maior_numero == 2583 and 2584 not in s.conhecidos and 2584 not in s.vagos
+    nfce.descobrir(tn._cliente(svrs), s, historico=20, tolerancia=3)
+    assert 2584 not in s.conhecidos and 2584 in s.vagos, "o número sem resposta fica vago pendente (volta na próxima rodada)"
+    assert "ultima" not in s.vagos_estado["2584"]
 
 
 
@@ -277,8 +276,10 @@ def test_queda_em_qualquer_consulta_da_rodada_e_a_retomada_chega_ao_mesmo_estado
     for k in range(1, total + 1):
         estado = _novo_estado(ad)
         r1, p1, svrs = _rodar(ad, notas, lambda n, *_: cstat if n >= k else None, estado, tmp_path_factory.mktemp("r1"))
+        if k > total - nfce.LIMITE_INCONCLUSIVAS + 1:
+            continue  # menos de 3 consultas restantes: a rodada acaba sozinha, sem declarar o serviço fora do ar
         assert p1["status"] == "erro" and p1["espera_minutos"] == 61, f"k={k}"
-        assert len(svrs.pedidos) == k, f"k={k}: a rodada seguiu consultando depois da resposta inconclusiva"
+        assert len(svrs.pedidos) == k + nfce.LIMITE_INCONCLUSIVAS - 1, f"k={k}: a rodada seguiu depois de 3 respostas inconclusivas"
         assert all(not n["situacao_consultada"] or n["protocolo"] or n["situacao"] == "denegada" for n in p1["notas"])
         antes = {c: dict(v) for c, v in estado["consultadas"].items()}
         r2, p2, _ = _rodar(ad, notas, None, estado, tmp_path_factory.mktemp("r2"))
@@ -308,8 +309,8 @@ def test_chuva_de_falhas_misturadas_nunca_perde_progresso_e_converge_para_a_roda
                 regra, k = None, None
             conhecidos_antes = {s: set(v) for s, v in estado["conhecidos"].items()}
             r, p, svrs = _rodar(ad, notas, regra, estado, tmp_path_factory.mktemp("c"))
-            if k is not None and len(svrs.pedidos) >= k:
-                assert p["status"] == "erro" and p["espera_minutos"] == 61 and len(svrs.pedidos) == k
+            if k is not None and cstat != "656" and len(svrs.pedidos) >= k + nfce.LIMITE_INCONCLUSIVAS - 1:
+                assert p["status"] == "erro" and p["espera_minutos"] == 61 and len(svrs.pedidos) == k + nfce.LIMITE_INCONCLUSIVAS - 1
             for s in p["series"]:
                 assert (s["maior_numero"] or 0) >= topo_anterior.get(s["serie"], 0), "maior_numero recuou"
                 assert (s["menor_consultado"] or 10**9) <= base_anterior.get(s["serie"], 10**9), "menor_consultado recuou"
@@ -323,10 +324,10 @@ def test_chuva_de_falhas_misturadas_nunca_perde_progresso_e_converge_para_a_roda
 
 
 @pytest.mark.parametrize("ad", ADAPT)
-def test_total_fora_do_ar_gasta_uma_consulta_por_rodada(ad, tmp_path):
+def test_total_fora_do_ar_gasta_so_tres_consultas_por_rodada(ad, tmp_path):
     svrs = SvrsRoteirizada(notas_do_mes(ad), lambda *_: "108")
     r = ad.rodar(svrs, ad.empresa(series_iniciais(ad)), tmp_path, {"historico": 50})
-    assert len(svrs.pedidos) == 1 and r.status == "erro" and r.espera_minutos == 61
+    assert len(svrs.pedidos) == nfce.LIMITE_INCONCLUSIVAS and r.status == "erro" and r.espera_minutos == 61
     assert not any(n.situacao_consultada for n in r.notas.values()) and all(not s.vagos for s in r.series)
 
 
@@ -347,13 +348,10 @@ def test_situacao_pedida_com_resposta_inconclusiva_nao_vira_consultada(ad, cstat
     svrs = SvrsRoteirizada(notas, lambda n, numero, enviada: cstat if enviada == alvo else None)
     empresa = ad.empresa(series_iniciais(ad), {"001": [2575, 2583], "002": [9104]}, [{"chave": alvo, "pendente": pendente}])
     r = ad.rodar(svrs, empresa, tmp_path, {"historico": 3, "tolerancia": 2})
-    assert r.status == "erro" and r.espera_minutos == 61
+    assert r.status == "ok", "uma chave isolada sem resposta não derruba a rodada"
     nota = r.notas.get(alvo)
     assert nota is None or (not nota.situacao_consultada and nota.situacao == "pendente" and not nota.protocolo)
-    if pendente:
-        assert len(svrs.pedidos) == 1, "pendentes vêm antes e uma falha poupa a cota da descoberta"
-    else:
-        assert any(s.achadas for s in r.series), "a descoberta feita antes da falha foi perdida"
+    assert any(s.achadas for s in r.series), "a descoberta segue depois da chave sem resposta"
 
 
 @pytest.mark.parametrize("ad", ADAPT)
@@ -471,7 +469,7 @@ def test_vago_achado_no_historico_sobrevive_a_queda_antes_de_achar_a_nota_de_bai
     os vagos com base=min(conhecidos)=2580: a 2579 fica ABAIXO da base e é descartada, e como menor_consultado já passou dela
     nenhuma rodada seguinte a reconsulta (a nº 2566 do caso real só foi achada porque o vago era reconsultado)."""
     notas = tn._novembro()
-    svrs = SvrsRoteirizada(notas, lambda n, numero, e: cstat if numero == 2578 else None)
+    svrs = SvrsRoteirizada(notas, lambda n, numero, e: cstat if numero <= 2578 else None)
     s = nfce.EstadoSerie("001", tn.chave(2583))
     with pytest.raises(nfce.Pausa):
         nfce.descobrir(tn._cliente(svrs), s, historico=30)

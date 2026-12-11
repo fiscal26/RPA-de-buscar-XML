@@ -171,8 +171,10 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
             nota.protocolo, nota.autorizacao = r.protocolo, r.recebimento
             nota.emissao = nota.emissao or nfce.emissao_pela_chave(chave, r.recebimento)
             nota.situacao_consultada = True
+            cliente.inconclusivas = 0
         else:
-            exigir_conclusiva(r, f"a situação da chave {chave}")
+            if exigir_conclusiva(r, f"a situação da chave {chave}", cliente):
+                return  # inconclusiva isolada: a chave continua pendente e volta na próxima rodada
             if r.cstat not in nfce.SEM_NOTA:
                 log.warning("   NF-e %s: a SVRS respondeu %s %s", chave, r.cstat, r.motivo[:80])
             if pendente:
