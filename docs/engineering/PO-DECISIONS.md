@@ -34,15 +34,17 @@ pergunta prévia; **PENDENTE** = pergunta feita, sem resposta.
 | PO-78-20 | 11/12/2026 | Item 3, decisão 6: código morto. | "como a API da SVRS procura as chaves e a API do meu Danf me entrega o XML e o PDF, eu não preciso do ambiente de API da AutoXML, da SerPro, da NFE.io e nem a consulta nacional. Então, pode retirar tudo aquilo que não usamos." | CONFIRMADA | Retirados `nfe_autxml`, `serpro_nfe`, `nfeio`, `nfe_an_consulta`, seus testes e scripts de teste manual, `Robo.processar_nfse` e `Robo.processar_monitor`; `marcar_fora_da_sequencia` unificada. Lista e provas no documento de correções do item 3. |
 
 | PO-78-21 | 11/12/2026 | Parecer consolidado, registrado na conversa com Codex. | "quero que atualize com base no que ele disse e vamos ver se conseguimos terminar o impeditivo 1 hoje" | ORIENTAÇÃO | Codex aplica o mandato ampliado de C ao item 1. Claude responde pelos itens 2 e 3. A decisão sobre homologação segue com JaozinDoTI. [Parecer](https://github.com/fiscal26/RPA-de-buscar-XML/pull/78#pullrequestreview-6291370558) |
+| PO-78-22 | 11/12/2026 | PO-78-P1, na conversa com Codex. Destino do DANFE gerado pelo robô quando muda o XML de referência. | "o que devemos fazer é a copia fiel dos xml, então se o xml mudou devemos fazer um novo com a copia fiel do novo. logo, o ultimo não serve, pode ser excluido ou substituido" | CONFIRMADA | Gerar novo DANFE fiel ao XML vigente e substituir ou retirar o PDF gerado que ficou superado. A autorização se refere ao PDF derivado identificado como superado. Preservar os XMLs originais e os arquivos do escritório. Se dois XMLs disputarem a mesma chave e a versão vigente estiver indefinida, manter a conferência e os avisos. |
 
 ## Perguntas pendentes
 
 | ID | Pergunta | Opções e recomendação |
 |---|---|---|
-| PO-78-P1 | Apagar no Drive do escritório o conjunto de PDFs superado (pasta com o total antigo, partes "de N" antigas, PDF de nota cancelada)? `rclone copy` só acrescenta. | A: não apagar (aceitar o risco e manter a nota no aviso); B: o robô registra o que retirou e a unidade do Drive apaga só esses arquivos depois de conferir que o novo chegou. Recomendação: B, atrás de autorização expressa e de ensaio no Drive real (gate V1-B05). |
 | PO-78-P2 | Como avisar a LotiVisse (a empresa) de PDF danificado refeito? Hoje: log do robô e registro em `detalhes`; não há canal ativo. | Recomendação: e-mail ao suporte da LotiVisse pelo portal, no mesmo padrão do alerta de MEI. Precisa do endereço e da autorização. |
 | PO-78-P3 | Item 3: resta o desenho do estado por número vago (PO-78-17). As demais foram respondidas (PO-78-15 a 20). | A PO respondeu que as demais perguntas serão respondidas por ela em seguida. |
 | PO-78-P4 | Link simbólico (ou entrada que não é arquivo comum) dentro da pasta da empresa: hoje a camada de armazenamento recusa e o tipo acusa erro a cada rodada (regra de segurança anterior ao PR 78). Afrouxar para ignorar/avisar? | Recomendação: manter a recusa (no Windows o escritório não cria link simbólico; o `.lnk` é arquivo comum e passa). Teste `test_H2` fica como xfail estrito até a decisão. |
 
 Um trecho da mensagem de PO-78-09/10 sem relação com o
 projeto (frase sobre uma comissão de segurança de outro país, aparentemente resto de ditado) foi desconsiderado.
+
+PO-78-P1 foi respondida em PO-78-22. A implementação e o ensaio da reconciliação no destino permanecem em RV78-11 e V1-B05.
