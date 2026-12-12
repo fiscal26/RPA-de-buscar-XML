@@ -19,6 +19,10 @@ depois de 3 números seguidos sem nota. Uma consulta por segundo.
     py testar_chave_nfce.py --pfx empresa.pfx --chave <chave> --varrer 30
 Resultado de 30/11/2026: o mês da chave NÃO importa (a SVRS acha a nota pela série e pelo número).
 
+Um número só (--numero N): procura a nota com esse número na mesma série da chave informada, antes ou depois
+dela (ex.: tenho a 14792 e preciso da 14871). São 2 consultas: a chave verdadeira e a situação.
+    py testar_chave_nfce.py --pfx empresa.pfx --chave <chave> --numero 14871
+
 Competência (--competencia MM/AAAA): levanta todas as NFC-e da série naquele mês e grava competencia_<AAAAMM>.csv.
 Guarda o que acha em indice_nfce/<CNPJ>_<série>.json: número já achado não é procurado de novo; número vago é
 conferido de novo em toda rodada, porque o emissor pode reaproveitá-lo (a nº 2566 foi emitida em 12/11/2026, no
@@ -250,6 +254,28 @@ def situacao(s, chave: str, amb: str, pasta: Path, contar=None) -> tuple[str, st
             receb[-1] if len(receb) > 1 else "")
 
 
+def procurar_numero(s, p: dict, amb: str, numero: int, pasta: Path) -> int:
+    """Procura UMA nota da série pelo número (antes ou depois da referência): 1 consulta para achar a chave
+    verdadeira e, se achar, mais 1 para a situação. Grava a chave em chaves.txt."""
+    if not 1 <= numero <= 999_999_999:
+        print("O número da nota precisa estar entre 1 e 999999999.")
+        return 1
+    print(f"\nUF {p['cUF']} | CNPJ {p['CNPJ']} | série {p['serie']} | procurando o número {numero}\n")
+    cstat, motivo, dev = achar(s, p, numero, p["AAMM"], amb, pasta)
+    if not dev:
+        print(f"Nº {numero}: sem nota na SVRS (cStat {cstat}: {motivo[:90]}).")
+        print("Confira se o número é da mesma série da chave informada, ou se foi inutilizado.")
+        return 4
+    cstat, sit, prot, quando = situacao(s, dev, amb, pasta)
+    print(f"Nº {numero}: ACHADA")
+    print(f"  chave      {dev}")
+    print(f"  emitida em {dev[4:6]}/20{dev[2:4]}")
+    print(f"  situação   {sit} (cStat {cstat}) protocolo {prot or '-'} {quando}")
+    (pasta / "chaves.txt").write_text(dev + "\n", encoding="utf-8")
+    print(f"\nChave gravada em {pasta / 'chaves.txt'}")
+    return 0
+
+
 INDICE = AQUI / "indice_nfce"  # o que já foi achado, por CNPJ e série (no portal, isso fica no banco)
 
 
@@ -419,6 +445,8 @@ def main() -> int:
     ap.add_argument("--proxima", action="store_true", help="testa também o número seguinte (descoberta)")
     ap.add_argument("--varrer", type=int, default=0, metavar="N",
                     help="percorre até N números depois da referência (descoberta de uma competência)")
+    ap.add_argument("--numero", type=int, metavar="N",
+                    help="procura só a nota com esse número, na mesma série da chave (antes ou depois dela)")
     ap.add_argument("--competencia", metavar="MM/AAAA", help="levanta todas as notas da série nesse mês")
     ap.add_argument("--tolerancia", type=int, default=5, metavar="N",
                     help="números seguidos sem nota antes de parar (padrão 5: cobre inutilizações)")
@@ -456,6 +484,12 @@ def main() -> int:
     pasta = AQUI / f"respostas_{datetime.now():%Y%m%d_%H%M%S}"
     pasta.mkdir()
     INTERVALO, LIMITE = max(1.0, a.intervalo), max(10, a.limite)
+    if a.numero is not None:
+        try:
+            return procurar_numero(s, p, amb, a.numero, pasta)
+        except Pausa as e:
+            print(f"PAROU: {e}.")
+            return 3
     if a.competencia:
         return competencia(s, p, chave, amb, a.competencia, a.tolerancia, a.historico, a.reconsultar, pasta)
     if a.varrer:
