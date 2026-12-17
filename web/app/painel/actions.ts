@@ -135,7 +135,7 @@ export async function confirmarAgendamento(previa: Previa): Promise<Previa> {
     if("erro" in selecao)return {erro:selecao.erro};
     // Relê os cadastros na confirmação; não recria empresas removidas nem altera acessos.
     const r=await db.rpc("xml_agendar_periodo",{p_org:orgId,p_criado_por:user.id,p_inicio:`${competencia}-01`,p_fim:`${competenciaFinal}-01`,p_executar:executarEm,p_origem:"sefaz",p_nome:"Empresas cadastradas",p_empresas:selecao.empresas.map((e)=>({id:e.id,tipos:e.tipos})),p_certificado:null});
-    if(r.error)return {erro:"Não foi possível agendar as empresas selecionadas. Confira os cadastros e tente novamente."};
+    if(r.error)return {erro:/Pedido repetido/.test(r.error.message)?r.error.message.replace(/^.*Pedido repetido/,"Pedido repetido"):"Não foi possível agendar as empresas selecionadas. Confira os cadastros e tente novamente."};
     const ids=(r.data??[]) as string[];
     revalidatePath("/painel/agendamentos");
     return {ok:`${ids.length} competências agendadas para ${selecao.empresas.length} empresas.`,agendamentoId:ids[0],agendamentoIds:ids,competenciasAgendadas:competenciasPeriodo(competencia,competenciaFinal)};
