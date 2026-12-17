@@ -16,7 +16,9 @@ import base64
 import gzip
 import hashlib
 import logging
+import os
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -395,6 +397,25 @@ def ler_certificados(dados: bytes) -> list:
         return pkcs7.load_der_pkcs7_certificates(dados)
 
 
+def _baixar_ac(url: str, limite: int = 256 * 1024) -> bytes:
+    """Baixa o certificado da AC. O endereço vem de um certificado não verificado: não segue redirecionamento,
+    recusa destino interno (IP privado, loopback, link-local) e limita o tamanho."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+    host = urlparse(url).hostname or ""
+    for info in socket.getaddrinfo(host, None):
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise ValueError(f"destino interno recusado: {host}")
+    with requests.get(url, timeout=30, allow_redirects=False, stream=True) as r:
+        r.raise_for_status()
+        dados = r.raw.read(limite + 1, decode_content=True)
+    if len(dados) > limite:
+        raise ValueError("certificado da AC grande demais")
+    return dados
+
+
 def _endereco_do_emissor(cert) -> str:
     """URL http(s) da AC que emitiu `cert`, do campo AIA (caIssuers). Vazio se não houver."""
     from cryptography import x509
@@ -405,7 +426,8 @@ def _endereco_do_emissor(cert) -> str:
     except x509.ExtensionNotFound:
         return ""
     for d in ext:
-        if d.access_method == AuthorityInformationAccessOID.CA_ISSUERS and d.access_location.value.startswith(("http://", "https://")):
+        if d.access_method == AuthorityInformationAccessOID.CA_ISSUERS and isinstance(d.access_location, x509.UniformResourceIdentifier) \
+                and d.access_location.value.startswith(("http://", "https://")):
             return d.access_location.value
     return ""
 
@@ -467,7 +489,7 @@ def cadeia_do_site(host: str, pasta: Path, icp: Path | None, dias: int = 30, bai
             ler_cert = lambda h: ssl.get_server_certificate((h, 443), timeout=30).encode()  # noqa: E731 (só lê o certificado público)
         if baixar is None:
             import requests
-            baixar = lambda url: requests.get(url, timeout=30).content  # noqa: E731
+            baixar = _baixar_ac
         folha = ler_certificados(ler_cert(host))[0]
         extras, avisos = subir_cadeia(folha, baixar)
         for aviso in avisos:
@@ -475,15 +497,15 @@ def cadeia_do_site(host: str, pasta: Path, icp: Path | None, dias: int = 30, bai
         if not extras:
             return None
         arquivo.parent.mkdir(parents=True, exist_ok=True)
-        candidato = arquivo.with_suffix(".tmp")
+        candidato = arquivo.with_name(f"{arquivo.stem}.{os.getpid()}.{threading.get_ident()}.tmp")  # único: monitores em paralelo
         base = Path(icp).read_bytes() if icp and Path(icp).exists() else b""
         candidato.write_bytes(base + b"".join(c.public_bytes(Encoding.PEM) for c in extras))
         if not (conferir or _conferir_no_servidor)(host, candidato):
             candidato.unlink(missing_ok=True)
             log.warning("Cadeia de %s: a cadeia achada pelo AIA não fechou numa raiz confiável; não foi usada.", host)
             return None
-        arquivo.write_bytes(b"".join(c.public_bytes(Encoding.PEM) for c in extras))  # só as intermediárias
-        candidato.unlink(missing_ok=True)
+        candidato.write_bytes(b"".join(c.public_bytes(Encoding.PEM) for c in extras))  # só as intermediárias
+        os.replace(candidato, arquivo)  # troca atômica: ninguém lê um arquivo pela metade
         return arquivo
     except Exception as e:
         log.warning("Cadeia de %s não completada pelo AIA (%s).", host, e)

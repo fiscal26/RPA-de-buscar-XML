@@ -549,3 +549,29 @@ def test_erro_9_aia_em_pkcs7_tambem_funciona(tmp_path):
     arq = nfe.cadeia_do_site("www.exemplo.test", tmp_path, None, baixar=lambda url: p7c,
                              ler_cert=lambda h: site.public_bytes(Encoding.PEM), conferir=lambda h, a: True)
     assert arq is not None and len(nfe.ler_certificados(arq.read_bytes())) == 1
+
+
+def test_erro_9_nao_baixa_ac_de_destino_interno():
+    import pytest
+    for url in ("http://127.0.0.1/ac.crt", "http://169.254.169.254/latest/meta-data/", "http://10.0.0.5/ac.crt"):
+        with pytest.raises(ValueError):
+            nfe._baixar_ac(url)
+
+
+def test_erro_9_aia_que_nao_e_endereco_nao_derruba_a_busca():
+    import datetime as dt
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import AuthorityInformationAccessOID, NameOID
+    chave = rsa.generate_private_key(65537, 2048)
+    nome = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "x")])
+    agora = dt.datetime.now(dt.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(nome).issuer_name(nome).public_key(chave.public_key())
+            .serial_number(1).not_valid_before(agora).not_valid_after(agora + dt.timedelta(days=1))
+            .add_extension(x509.AuthorityInformationAccess([
+                x509.AccessDescription(AuthorityInformationAccessOID.CA_ISSUERS, x509.DirectoryName(nome)),
+                x509.AccessDescription(AuthorityInformationAccessOID.CA_ISSUERS, x509.UniformResourceIdentifier("http://ac.exemplo.test/ac.crt"))]), critical=False)
+            .sign(chave, hashes.SHA256()))
+    assert nfe._endereco_do_emissor(cert) == "http://ac.exemplo.test/ac.crt"
