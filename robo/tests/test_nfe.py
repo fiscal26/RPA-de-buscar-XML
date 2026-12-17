@@ -229,17 +229,20 @@ def test_robo_grava_o_resultado_do_monitor_no_portal(monkeypatch):
     class PortalFalso:
         def __init__(self):
             self.concluidos = []
+            self.tentativas = []
 
-        def concluir_monitor(self, mid, r):
+        def concluir_monitor(self, mid, r, tentativa=None):
             self.concluidos.append((mid, r))
+            self.tentativas.append(tentativa)
             return 2
 
     robo = robo_xml.Robo.__new__(robo_xml.Robo)
     robo.cfg, robo.privada, robo.parar, robo.portal = {}, None, False, PortalFalso()
     robo._sinal = lambda: None
     monkeypatch.setattr(robo_xml, "executar_monitor", lambda cfg, m, privada: {"status": "ok", "mensagem": "1 nota", "notas": [{"chave": "1"}]})
-    robo._um_monitor({"id": "m1", "nome": "Padaria"})
+    robo._um_monitor({"id": "m1", "nome": "Padaria", "tentativa_id": "t-1"})
     assert robo.portal.concluidos == [("m1", {"status": "ok", "mensagem": "1 nota", "notas": [{"chave": "1"}]})]
+    assert robo.portal.tentativas == ["t-1"], "o robô devolve a tentativa que recebeu (R28)"
 
     def quebra(cfg, m, privada):
         raise RuntimeError("x")

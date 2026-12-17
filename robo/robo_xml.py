@@ -1122,13 +1122,13 @@ class Portal:
 
     def devolver_monitor(self, mid: str):
         self._r("PATCH", f"/rest/v1/xml_nfe_monitor?id=eq.{mid}&status=eq.processando",
-                json={"status": "fila", "iniciado_em": None, "robo": None}, headers={"Prefer": "return=minimal"})
+                json={"status": "fila", "iniciado_em": None, "robo": None, "tentativa_id": None}, headers={"Prefer": "return=minimal"})
 
-    def concluir_monitor(self, mid: str, r: dict) -> int:
+    def concluir_monitor(self, mid: str, r: dict, tentativa: str | None = None) -> int:
         return self._r("POST", "/rest/v1/rpc/xml_nfe_concluir", json={
             "p_id": mid, "p_ultimo_nsu": r.get("ultimo_nsu") or 0, "p_max_nsu": r.get("max_nsu") or 0,
             "p_notas": r.get("notas") or [], "p_status": r["status"], "p_mensagem": r.get("mensagem", "")[:500],
-            "p_espera_minutos": r.get("espera_minutos") or 0}).json() or 0
+            "p_espera_minutos": r.get("espera_minutos") or 0, "p_tentativa": tentativa}).json() or 0
 
     def pegar_nfce(self, robo: str, maximo: int) -> list[dict]:
         """Monitor NFC-e: empresas cuja consulta venceu, com o A1 cifrado, as séries e o que falta em cada nota."""
@@ -1527,7 +1527,7 @@ class Robo:
             r = {"status": "erro", "mensagem": "Falha inesperada na consulta; o robô tenta de novo em 1 hora.",
                  "ultimo_nsu": m.get("ultimo_nsu") or 0, "notas": [], "espera_minutos": 61}
         try:
-            novas = self.portal.concluir_monitor(m["id"], r)
+            novas = self.portal.concluir_monitor(m["id"], r, m.get("tentativa_id"))
         except Exception as e:  # os arquivos já estão salvos; a próxima consulta continua do NSU antigo
             log.warning("   Monitor Fiscal de %s não gravado no portal: %s", m["nome"], e)
             novas = 0
