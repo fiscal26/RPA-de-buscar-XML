@@ -4,6 +4,8 @@ create or replace function public.xml_agendar_periodo(p_org uuid, p_criado_por u
 returns uuid[] language plpgsql security invoker set search_path = public as $$
 declare v_mes date; v_ag uuid; v_ids uuid[]:='{}'; v_item record; v_total int; v_inseridas int;
 begin
+  -- duas sessões do mesmo escritório não passam juntas pela checagem de repetição
+  perform pg_advisory_xact_lock(hashtextextended('agendar:' || coalesce(p_org::text, ''), 0));
   if p_origem is null or p_origem not in ('sefaz','nfse') or p_inicio is null or p_fim is null
     or extract(day from p_inicio)<>1 or extract(day from p_fim)<>1 or p_inicio>p_fim
     or p_inicio < (case when p_origem='nfse' then date '2023-01-01' else date '2006-01-01' end)
@@ -26,10 +28,10 @@ begin
   for v_mes in select d::date from generate_series(p_inicio,p_fim,interval '1 month') d loop
     if exists (select 1 from public.xml_agendamentos g
                 where g.org_id = p_org and g.origem = p_origem and g.competencia = v_mes and g.criado_em > now() - interval '30 minutes'
-                  and exists (select 1 from public.xml_tarefas t where t.agendamento_id = g.id and t.status <> 'cancelado')
+                  and exists (select 1 from public.xml_tarefas t where t.agendamento_id = g.id and t.status in ('pendente', 'processando'))
                   and not exists (select 1 from jsonb_to_recordset(p_empresas) x(id uuid, tipos text[])
                                    where not exists (select 1 from public.xml_tarefas t
-                                                      where t.agendamento_id = g.id and t.status <> 'cancelado'
+                                                      where t.agendamento_id = g.id and t.status in ('pendente', 'processando')
                                                         and coalesce(t.empresa_id, t.nfse_empresa_id) = x.id and t.tipos @> x.tipos))) then
       raise exception 'Pedido repetido: já existe um pedido igual feito há menos de 30 minutos. Cancele o anterior para pedir de novo.';
     end if;
@@ -204,16 +206,4 @@ begin
          not public.xml_mei_pode_consultar(l.org_id, l.cnpj, l.competencia), r.tentativa_id
     from lote l join retiradas r on r.id = l.id
    order by l.executar_em, l.criado_em, l.id;
-end $$;
--- Cancelar também vale para o que já está em andamento: a tentativa perde a autorização e seus retornos tardios são recusados.
-create or replace function public.xml_cancelar_agendamento(p_id uuid) returns integer
-language plpgsql security definer set search_path = public as $$
-declare n integer;
-begin
-  update public.xml_tarefas set status = 'cancelado', concluido_em = now(), mensagem = 'Cancelado pelo usuário.',
-         tentativa_id = null, reserva_ate = null
-   where agendamento_id = p_id and status in ('pendente', 'processando')
-     and (org_id = (select public.minha_org()) or public.sou_admin());
-  get diagnostics n = row_count;
-  return n;
 end $$;

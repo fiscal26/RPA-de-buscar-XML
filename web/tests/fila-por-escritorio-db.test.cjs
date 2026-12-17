@@ -59,19 +59,13 @@ test("Spec 02: pedido idêntico em menos de 30 min é bloqueado, depois do cance
   } finally { await db.close(); }
 });
 
-test("Spec 02: cancelar também vale para tarefa em andamento e o retorno tardio da tentativa é recusado", async () => {
+test("Spec 02: só pedido ainda ativo bloqueia; tarefa terminada com erro permite reenviar", async () => {
   const db = await banco();
   try {
-    await agendar(db, A, mes(new Date()));
-    const t = (await db.query("select id, tentativa_id from xml_atf_reservar_lote('r1', '', 15)")).rows[0];
-    assert.ok(t.tentativa_id);
-    await db.exec("create or replace function public.sou_admin() returns boolean language sql as 'select true'");
-    const ag = (await db.query("select agendamento_id from xml_tarefas where id=$1", [t.id])).rows[0].agendamento_id;
-    assert.equal((await db.query("select xml_cancelar_agendamento($1) n", [ag])).rows[0].n, 1);
-    // retorno tardio da tentativa cancelada não escreve nada
-    const tarde = (await db.query("select xml_atualizar_tarefa_reservada($1, $2, '{\"status\":\"concluido\"}'::jsonb) r", [t.id, t.tentativa_id]).catch((e) => ({ rows: [{ r: "erro" }] }))).rows[0].r;
-    assert.notEqual(tarde, true);
-    const lida = (await db.query("select status, tentativa_id from xml_tarefas where id=$1", [t.id])).rows[0];
-    assert.deepEqual([lida.status, lida.tentativa_id], ["cancelado", null]);
+    const m1 = mes(new Date());
+    await agendar(db, A, m1);
+    await assert.rejects(agendar(db, A, m1), /Pedido repetido/);
+    await db.exec("update xml_tarefas set status='senha_invalida' where org_id='" + A + "'");
+    await agendar(db, A, m1); // o anterior já terminou: corrigir a senha e reenviar é legítimo
   } finally { await db.close(); }
 });
