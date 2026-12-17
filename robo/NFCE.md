@@ -27,7 +27,7 @@ quando a consulta de protocolo e a consulta pública delas forem testadas (`nfce
 - **Primeira vez:** olha `historico` números (padrão 300) para trás da nota de referência. Depois, só para a
   frente, do maior número conhecido até `tolerancia` números seguidos sem nota (padrão 5).
 - **Situação:** cada nota nova, as dos últimos 2 dias (prazo de cancelamento) e, quando o cliente pede
-  "Reconsultar", as autorizadas dos últimos 120 dias. 100/150 = autorizada; 101/151/155 = cancelada.
+  "Reconsultar", as autorizadas da competência atual e das duas anteriores (em dezembro: dezembro, novembro e outubro). 100/150 = autorizada; 101/151/155 = cancelada.
   Cancelada vale mais que autorizada no banco. Se a rodada parar antes de consultar a situação, o banco
   grava a chave como pendente na mesma transação do avanço da série. A próxima rodada tenta essas pendências
   antes de procurar novos números. A reserva identifica cada tentativa e é conferida antes de publicar

@@ -7,6 +7,7 @@ import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
 import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce } from "@/lib/nfce-dados";
 import { SITUACAO_EMPRESA_NFCE, competenciaBR, limitesMes, mesAnterior, mesDe, reais, resumir } from "@/lib/nfce";
+import { classificarVagos, hojeBR, parcialAteNumero, rotuloVagos } from "@/lib/vagos";
 import { consultarAgoraNfce, reconsultarNfce, removerNfce } from "../actions";
 import AdicionarNfce from "../AdicionarNfce";
 import TabelaNotasNfce from "./TabelaNotasNfce";
@@ -138,16 +139,26 @@ export default async function NotasNfce({ params, searchParams }: {
           <span key={x.serie} className="cobertura-serie">
             Série <strong>{x.serie}</strong>
             {x.maior_numero ? <> até o nº <strong>{x.maior_numero}</strong></> : " aguardando a primeira consulta"}
-            {x.vagos.length > 0 && (
-              <details className="detalhe-vago">
-                <summary className="status st-alerta">{x.vagos.length === 1 ? `nº ${x.vagos[0]} vago` : `${x.vagos.length} números vagos`}</summary>
-                <div className="menu-suspenso texto-vago">
-                  <p><strong>Série {x.serie}:</strong> {x.vagos.slice(0, 30).join(", ")}{x.vagos.length > 30 ? "…" : ""}</p>
-                  <p className="suave">A SEFAZ respondeu que estes números não existem. Costuma ser nota rejeitada e número pulado: o emitente deve
-                    inutilizar o número (confira no emissor ou na EFD, C100 com COD_SIT 05). O robô confere de novo a cada consulta.</p>
-                </div>
-              </details>
-            )}
+            {mesmoMes && (() => {
+              const ate_ = parcialAteNumero(x.menor_consultado, todas.filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero));
+              return ate_ ? <span className="status st-alerta" title="A leitura da numeração ainda não chegou ao começo da competência. Só avisa: o robô continua de onde parou.">
+                competência parcial até o nº {ate_}</span> : null;
+            })()}
+            {x.vagos.length > 0 && (() => {
+              const { pendentes, encerrados } = classificarVagos(x.vagos, x.vagos_estado, hojeBR());
+              return (
+                <details className="detalhe-vago">
+                  <summary className="status st-alerta">{rotuloVagos(pendentes, encerrados)}</summary>
+                  <div className="menu-suspenso texto-vago">
+                    {pendentes.length > 0 && <p><strong>Série {x.serie}, pendentes de reconsulta:</strong> {pendentes.slice(0, 30).join(", ")}{pendentes.length > 30 ? "…" : ""}</p>}
+                    {encerrados.length > 0 && <p><strong>Série {x.serie}, encerrados:</strong> {encerrados.slice(0, 30).join(", ")}{encerrados.length > 30 ? "…" : ""}</p>}
+                    <p className="suave">A SEFAZ respondeu que estes números não existem. Costuma ser nota rejeitada e número pulado: o emitente deve
+                      inutilizar o número (confira no emissor ou na EFD, C100 com COD_SIT 05). O robô confere uma vez por dia até o fim da competência
+                      (visto nos dias 29 a 31, até o dia 2 do mês seguinte); depois o número fica encerrado.</p>
+                  </div>
+                </details>
+              );
+            })()}
           </span>
         )) : <span className="suave">As séries aparecem depois da primeira consulta.</span>}
         {reaproveitadas.length > 0 && (

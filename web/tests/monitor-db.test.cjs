@@ -6,6 +6,7 @@ const { PGlite } = require("@electric-sql/pglite");
 const { pgcrypto } = require("@electric-sql/pglite/contrib/pgcrypto");
 
 const mig = fs.readFileSync(path.join(__dirname, "../supabase/migrations/20261119143808_monitor_fiscal_resumo.sql"), "utf8");
+const migTentativa = fs.readFileSync(path.join(__dirname, "../supabase/migrations/20261217130000_monitor_recebidas_tentativa_vigente.sql"), "utf8");
 const migFila = fs.readFileSync(path.join(__dirname, "../supabase/migrations/20261120033056_monitor_fiscal_fila_xml.sql"), "utf8");
 const schema = fs.readFileSync(path.join(__dirname, "../supabase/schema.sql"), "utf8").split("-- Cadastro MEI por CNPJ, integração NFS-e e reprocessamento")[0];
 const org = "00000000-0000-4000-8000-000000000001";
@@ -54,13 +55,14 @@ test("resumo do Monitor Fiscal cobre histórico, mês, valor, volume e isolament
 test("fila de XML exclui 632 e coloca as tentativas temporárias depois das chaves nunca consultadas", async () => {
   const db = new PGlite({ extensions: { pgcrypto } });
   const chave = (i) => String(i).padStart(44, '0');
-  const pegar = async () => (await db.query("select id, pendentes from xml_nfe_pegar_monitor('teste', 1)")).rows[0];
-  const concluir = (id, notas) => db.query("select xml_nfe_concluir($1, 0, 0, $2, 'ok', '')", [id, JSON.stringify(notas)]);
+  const pegar = async () => (await db.query("select id, pendentes, tentativa_id from xml_nfe_pegar_monitor('teste', 1)")).rows[0];
+  const concluir = (id, notas, tentativa) => db.query("select xml_nfe_concluir($1, 0, 0, $2, 'ok', '', 0, $3)", [id, JSON.stringify(notas), tentativa]);
   try {
     await db.exec(auth);
     await db.exec(schema);
     await db.exec(migFila);
     await db.exec(migFila);
+    await db.exec(migTentativa); // a migração antiga acima redefine as funções; a de tentativa vigente vem por último
     await db.exec(`insert into organizacoes(id,nome) values('${org}','A');
       insert into xml_nfe_monitor(org_id,cnpj) values('${org}','${empresa}');
       insert into xml_nfse_certificados(org_id,cnpj,pfx_cifrado,senha_cifrada) values('${org}','${empresa}','v2:teste','v1:teste');
@@ -69,13 +71,14 @@ test("fila de XML exclui 632 e coloca as tentativas temporárias depois das chav
       set role service_role;`);
     const primeira = await pegar();
     assert.deepEqual(primeira.pendentes.map((n) => n.chave), Array.from({length: 21}, (_, i) => chave(i + 1)));
-    await concluir(primeira.id, primeira.pendentes.slice(0, 20).map((n, i) => ({ chave: n.chave, xml_consultado: true, xml_fora_prazo: i < 10 })));
-    await concluir(primeira.id, [{ chave: chave(1), numero: '1' }]);
+    await concluir(primeira.id, primeira.pendentes.slice(0, 20).map((n, i) => ({ chave: n.chave, xml_consultado: true, xml_fora_prazo: i < 10 })), primeira.tentativa_id);
+    // a tentativa já concluída não pode escrever de novo (R28)
+    assert.equal((await concluir(primeira.id, [{ chave: chave(1), numero: '1' }], primeira.tentativa_id)).rows[0].xml_nfe_concluir, 0);
     await db.exec('reset role; update xml_nfe_monitor set proxima_consulta=now(); set role service_role;');
 
     const segunda = await pegar();
     assert.deepEqual(segunda.pendentes.map((n) => n.chave), [chave(21), ...Array.from({length: 10}, (_, i) => chave(i + 11))]);
-    await concluir(segunda.id, [{ chave: chave(21), completa: true, xml_consultado: true }]);
+    await concluir(segunda.id, [{ chave: chave(21), completa: true, xml_consultado: true }], segunda.tentativa_id);
     await db.exec('reset role;');
     const dados = (await db.query("select completa, xml_fora_prazo, xml_consultado_em is not null as tentou from xml_nfe_notas where chave=any($1) order by chave", [[chave(1), chave(21)]])).rows;
     assert.deepEqual(dados, [{ completa: false, xml_fora_prazo: true, tentou: true }, { completa: true, xml_fora_prazo: false, tentou: true }]);

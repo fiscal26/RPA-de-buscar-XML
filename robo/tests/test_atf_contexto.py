@@ -248,6 +248,38 @@ def robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes):
     return robo
 
 
+def test_mensagens_distintas_da_mesma_consulta_mantem_conferencia_na_repesca(cfg, monkeypatch):
+    caixa = CaixaSimulada(cfg)
+    atualizacoes = {}
+    robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
+    t = linha("A", ORG_A, tipos=["nfe_saida"])
+    a, b, c = [nfe(DONO, CLIENTE, ie_emit=IE_EMPRESA, valor=valor) for valor in (100, 150, 175)]
+    outra = nfe(DONO, CLIENTE, numero=2, ie_emit=IE_EMPRESA, valor=80)
+    lote = zip_notas(b, outra)
+
+    def primeiras_mensagens():
+        caixa.publicar("resposta-A", [("nota.xml", a)])
+        caixa.publicar("resposta-B", [("lote.zip", lote)])
+
+    caixa.ao_consultar = primeiras_mensagens
+    robo.processar([t])
+    assert robo.aguardando and "status" not in atualizacoes["A"]
+    caixa.publicar("resposta-C", [("nota.xml", c)])
+    with pytest.raises(SystemExit, match="o ATF não entregou todos os XML"):
+        robo._repescar()
+
+    resultado = atualizacoes["A"]
+    assert resultado["status"] == "erro"
+    detalhe = resultado["detalhes"]["nfe_saida"]
+    assert detalhe["valor"] == 0 and detalhe["sem_notas"] is False
+    destino = Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS
+    (aviso,) = (destino / "portal").rglob("Aviso do Sistema.txt")
+    empresa = aviso.parent
+    assert {p.read_bytes() for p in (empresa / "Conferir XML").rglob("*.xml")} == {a, b, c}
+    assert not list((empresa / "092026").rglob("*.pdf"))
+    assert {p.read_bytes() for p in (destino / "_nao_identificados").rglob("*") if p.is_file()} >= {a, lote, c}
+
+
 @pytest.mark.parametrize("na_ultima_leitura", [False, True])
 def test_resposta_atf_de_tentativa_expirada_fica_para_conferencia(cfg, monkeypatch, na_ultima_leitura):
     caixa = CaixaSimulada(cfg)
@@ -617,7 +649,9 @@ def test_respostas_excedentes_da_mesma_consulta_ficam_para_conferencia(cfg, monk
     robo._repescar(ler=False)
     destino = Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS
     assert atualizacoes["A"]["status"] == "erro"
-    assert not list((destino / "portal").rglob("*.xml"))
+    (aviso,) = (destino / "portal").rglob("Aviso do Sistema.txt")
+    assert not list((aviso.parent / "092026").rglob("*.xml"))
+    assert {p.read_bytes() for p in (aviso.parent / "Conferir XML").rglob("*.xml")} == {dados for _, dados in anexos}
     salvos = list((destino / "_nao_identificados").rglob("*.xml"))
     assert {arq.read_bytes() for arq in salvos} == {dados for _, dados in anexos}
 
@@ -940,8 +974,12 @@ def test_destino_legado_copiado_da_nfse_no_limite(cfg, monkeypatch, pdf, folga, 
     import pdf_fiscal
 
     monkeypatch.setattr(arquivos, "GERAR_PDF", pdf)
-    danfe_ficticio = b"%PDF-1.4 teste"
-    monkeypatch.setattr(pdf_fiscal, "gerar", lambda *args: danfe_ficticio)
+    from pypdf import PdfReader, PdfWriter
+    escritor, danfe_ficticio = PdfWriter(), io.BytesIO()
+    escritor.add_blank_page(100, 100)
+    escritor.write(danfe_ficticio)
+    danfe_ficticio = danfe_ficticio.getvalue()
+    monkeypatch.setattr(pdf_fiscal, "gerar", lambda *args, **kwargs: danfe_ficticio)
     tarefa = linha("A", ORG_A, tipos=["nfe_saida"])
     origem = ContextoArmazenamento("portal", ORG_A, "nfse_nacional", "cnpj", DONO, "", "", "Escritório")
     with TemporaryDirectory(prefix="a63-") as temp:
@@ -981,8 +1019,9 @@ def test_destino_legado_copiado_da_nfse_no_limite(cfg, monkeypatch, pdf, folga, 
         pasta_atf = destino / escritorio / "sefaz_pb"
         if espera == "concluido":
             assert [p.read_bytes() for p in pasta_atf.rglob("*.xml")] == [nota]
-        assert [p.read_bytes() for p in pasta_atf.rglob("*.pdf")] == (
-            [danfe_ficticio] if pdf and espera == "concluido" else []
+        # as DANFEs saem num PDF reunido: uma nota, uma página, no arquivo "parte 1 de 1"
+        assert [(p.name, len(PdfReader(str(p)).pages)) for p in pasta_atf.rglob("*.pdf")] == (
+            [("NF-e Saida - parte 1 de 1.pdf", 1)] if pdf and espera == "concluido" else []
         )
 
 

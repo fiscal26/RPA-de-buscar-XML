@@ -25,7 +25,8 @@ from armazenamento import (
     ContextoArmazenamento, abrir_empresa, arquivo_validado, criar_subpasta_validada,
     pasta_da_competencia, publicar_arquivo,
 )
-from nfce import AUTORIZADA, CANCELADA, EstadoSerie, Pausa, ErroNfce, ReservaNfcePerdida, descobrir
+from nfce import (AUTORIZADA, CANCELADA, EstadoSerie, ErroNfce, Pausa, ReservaNfcePerdida, descobrir, exigir_conclusiva,
+                  janela_rodizio)
 
 log = logging.getLogger("robo_xml")
 
@@ -150,20 +151,6 @@ class ResultadoEmitidas:
                 "reconsultado": self.reconsultado}
 
 
-def _marcar_fora_da_sequencia(notas: list[NotaEmitida]) -> None:
-    por_serie: dict[str, list[NotaEmitida]] = {}
-    for n in notas:
-        if n.autorizacao:
-            por_serie.setdefault(n.serie, []).append(n)
-    for lista in por_serie.values():
-        lista.sort(key=lambda n: n.autorizacao)
-        maior = 0
-        for n in lista:
-            if n.numero < maior:
-                n.reaproveitada = True
-            maior = max(maior, n.numero)
-
-
 def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, portal=None, *,
               confirmar_reserva=None) -> ResultadoEmitidas:
     """Uma rodada da empresa. `portal(chave) -> nfe_svrs_portal.Resultado` baixa o XML (None = não baixar)."""
@@ -171,7 +158,8 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
     conhecidos = empresa.get("conhecidos") or {}
     for s in empresa.get("series") or []:
         res.series.append(EstadoSerie(s["serie"], s["chave_referencia"], s.get("maior_numero"), s.get("menor_consultado"),
-                                      list(s.get("vagos") or []), set(int(n) for n in conhecidos.get(s["serie"], []))))
+                                      list(s.get("vagos") or []), set(int(n) for n in conhecidos.get(s["serie"], [])),
+                                      vagos_estado=dict(s.get("vagos_estado") or {})))
     partes: list[str] = []
     pedidas = {d["chave"]: d.get("pendente", False) for d in (empresa.get("situacao") or [])}
 
@@ -183,8 +171,14 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
             nota.protocolo, nota.autorizacao = r.protocolo, r.recebimento
             nota.emissao = nota.emissao or nfce.emissao_pela_chave(chave, r.recebimento)
             nota.situacao_consultada = True
-        elif pendente:
-            res.notas.setdefault(chave, NotaEmitida(chave)).situacao_consultada = True
+            cliente.inconclusivas = 0
+        else:
+            if exigir_conclusiva(r, f"a situação da chave {chave}", cliente):
+                return  # inconclusiva isolada: a chave continua pendente e volta na próxima rodada
+            if r.cstat not in nfce.SEM_NOTA:
+                log.warning("   NF-e %s: a SVRS respondeu %s %s", chave, r.cstat, r.motivo[:80])
+            if pendente:
+                res.notas.setdefault(chave, NotaEmitida(chave)).situacao_consultada = True
 
     try:
         for chave, pendente in pedidas.items():
@@ -210,7 +204,7 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
     except ErroNfce as e:
         partes.append(str(e))
         res.status, res.espera_minutos = "erro", 61
-    _marcar_fora_da_sequencia(list(res.notas.values()))
+    nfce.marcar_fora_da_sequencia(list(res.notas.values()))
     partes.insert(0, f"{sum(len(s.achadas) for s in res.series)} NF-e nova(s)")
 
     # XML: primeiro os que o portal já tem (enviados pelo escritório) e falta salvar; depois baixar do portal da SVRS
@@ -224,10 +218,10 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
         limite = int(opcoes.get("xml_por_rodada", 30))
         feitos, problemas, fila = 0, [], list(pendentes.items())
         baixar = bool(empresa.get("baixar_xml", True)) and portal is not None
-        for chave, xml_texto in fila[:limite]:
-            nota = res.notas.setdefault(chave, NotaEmitida(chave, situacao="autorizada"))
+        for chave, xml_texto in janela_rodizio(fila, limite, opcoes.get("rodizio")):
             if chave[6:20] != empresa["cnpj"]:
-                continue
+                continue  # chave de outro CNPJ na fila: não vira nota da empresa
+            nota = res.notas.setdefault(chave, NotaEmitida(chave, situacao="autorizada"))
             try:
                 if xml_texto:
                     conteudo = xml_texto.encode("utf-8")

@@ -355,6 +355,9 @@ class Recolha:
     conferencia: list[tuple[str, bytes]] = field(default_factory=list)
     ausencias_ambiguas: set[ConsultaATF] = field(default_factory=set)
     incertas: set[ConsultaATF] = field(default_factory=set)
+    # Respostas individualmente atribuídas à mesma consulta, mas incompatíveis entre si.
+    # Servem só para apontar divergência de chave, nunca como resposta conclusiva.
+    versoes_a_conferir: dict[ConsultaATF, list[tuple[str, bytes]]] = field(default_factory=dict)
 
     def pendentes(self, consultas: dict[str, set[ConsultaATF]]) -> set[ConsultaATF]:
         return {chave for chaves in consultas.values() for chave in chaves if chave not in self.respostas}
@@ -1626,6 +1629,7 @@ class AtfPB:
         pendentes_iniciais = recolha.pendentes(consultas)
         codigos = {codigo for codigo, chaves in consultas.items() if chaves & pendentes_iniciais}
         respostas_anteriores = recolha.respostas.copy()
+        versoes_anteriores = recolha.versoes_a_conferir.copy()
         capt = CapturadorArquivos(self.contexto, self.cfg["chrome"]["pasta_downloads"], log=self.aviso)
         limite = time.time() + minutos * 60
         lidas = 0
@@ -1676,6 +1680,11 @@ class AtfPB:
                                 continue
                             if conteudo(anterior) == conteudo(anexos):
                                 continue  # outra mensagem trouxe os mesmos documentos
+                            guardadas = recolha.versoes_a_conferir.get(chave, [])
+                            recolha.versoes_a_conferir[chave] = list(dict.fromkeys([*guardadas, *anterior, *anexos]))
+                        elif classe is RespostaATF.DOCUMENTOS and chave in recolha.versoes_a_conferir:
+                            anteriores_da_consulta = recolha.versoes_a_conferir[chave]
+                            recolha.versoes_a_conferir[chave] = list(dict.fromkeys([*anteriores_da_consulta, *anexos]))
 
                     # Um conflito só invalida evidência nova da consulta identificada. Uma
                     # mensagem sem dono não invalida entregas válidas de outras consultas.
@@ -1709,6 +1718,7 @@ class AtfPB:
                     if respostas_anteriores.get(chave) is not anexos:
                         recolha.conferencia.extend(anexos)
                 recolha.respostas = respostas_anteriores
+                recolha.versoes_a_conferir = versoes_anteriores
                 recolha.incertas.update(pendentes_iniciais)
         return recolha
 

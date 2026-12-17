@@ -74,7 +74,9 @@ def test_rodada_completa_descobre_consulta_e_salva_xml_e_danfe(tmp_path):
     assert por[6999]["situacao"] == "cancelada" and chave(6999) not in portal.pedidos
     assert por[6998]["valor"] == 3257.74 and por[6998]["destinatario_doc"] == "78592532002015"
     assert por[6998]["natureza"] == "VENDA DE MERCADORIA" and por[6998]["arquivos"] and "<nfeProc" in por[6998]["xml"]
+    estado = p["series"][0].pop("vagos_estado")
     assert p["series"] == [{"serie": "001", "maior_numero": 6999, "menor_consultado": 6995, "vagos": [6997]}]
+    assert list(estado) == ["6997"] and estado["6997"]["visto"] == estado["6997"]["ultima"]
     contexto = ContextoArmazenamento("portal", ORG, "nfe_emitidas", "cnpj", CNPJ, "Empresa Exemplo", "7")
     with abrir_empresa(tmp_path, contexto, somente_leitura=True) as raiz:
         pasta = raiz / "112026" / ne.PASTA_EMITIDAS
