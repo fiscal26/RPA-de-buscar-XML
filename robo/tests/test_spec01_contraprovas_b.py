@@ -492,3 +492,41 @@ def test_trava_ocupada_no_c4_de_uma_empresa_nao_derruba_a_outra_empresa_da_rodad
         assert not ("XMLs já estão salvos" in (r.mensagem or "") and not salvos), \
             f"mensagem diz que os XMLs estão salvos, mas a pasta não tem XML: {r.status} {r.mensagem}"
     assert rb.status == "concluido" and salvos_b, f"empresa B derrubada pela trava do C4 de A: {rb.status} {rb.mensagem}"
+
+
+def _pasta_com_agrupado_duvidoso(raiz):
+    pasta = raiz / "NF-e Saida"
+    pasta.mkdir(parents=True)
+    parte = pasta / "DANFE agrupado NF-e Saida 2026-11.pdf"
+    parte.write_bytes(b"%PDF-1.4 ficticio")
+    return pasta, parte
+
+
+def test_aviso_do_agrupado_mantido_nao_e_regravado_a_cada_rodada(tmp_path, monkeypatch):
+    """B9-04 (idempotência). Mata o mutante N14: com o mesmo texto, a segunda rodada não publica o aviso de novo
+    (regravar a cada rodada geraria nova versão no Drive e conflito com --immutable)."""
+    import arquivos
+    pasta, parte = _pasta_com_agrupado_duvidoso(tmp_path)
+    publicados = []
+    original = arquivos.publicar_arquivo
+    monkeypatch.setattr(arquivos, "publicar_arquivo", lambda alvo, f: (publicados.append(alvo.name), original(alvo, f))[1])
+    arquivos._guardar_agrupado_superado(pasta, [], [parte])
+    aviso = pasta / arquivos.AVISO_DO_SISTEMA
+    antes = (aviso.read_bytes(), aviso.stat().st_mtime_ns, aviso.stat().st_ino)
+    assert arquivos.AVISO_AGRUPADO_MANTIDO in aviso.read_text(encoding="utf-8")
+    arquivos._guardar_agrupado_superado(pasta, [], [parte])
+    assert publicados == [arquivos.AVISO_DO_SISTEMA], f"aviso publicado de novo sem mudança: {publicados}"
+    assert (aviso.read_bytes(), aviso.stat().st_mtime_ns, aviso.stat().st_ino) == antes
+    assert parte.exists(), "a parte duvidosa tem de ficar na pasta"
+
+
+def test_aviso_escrito_pelo_escritorio_nao_e_sobrescrito_pelo_aviso_do_agrupado(tmp_path):
+    """B9-04. Mata o mutante N15: um arquivo de aviso que não é do robô (não começa com 'AVISO DO SISTEMA')
+    fica byte a byte como o escritório deixou."""
+    import arquivos
+    pasta, parte = _pasta_com_agrupado_duvidoso(tmp_path)
+    aviso = pasta / arquivos.AVISO_DO_SISTEMA
+    texto_do_escritorio = "Anotação do escritório: conferir a nota 12 com o cliente.\n".encode("utf-8")
+    aviso.write_bytes(texto_do_escritorio)
+    arquivos._guardar_agrupado_superado(pasta, [], [parte])
+    assert aviso.read_bytes() == texto_do_escritorio
