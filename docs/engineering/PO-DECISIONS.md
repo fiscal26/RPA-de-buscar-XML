@@ -39,6 +39,7 @@ pergunta prévia; **PENDENTE** = pergunta feita, sem resposta.
 | PO-78-24 | 17/12/2026 | N8/X08/S01/P06: marco dos 60 dias de retenção na VPS. | Escolheu "Da entrega confirmada" (opção recomendada) | CONFIRMADA | O prazo de 60 dias conta a partir da confirmação da entrega no Drive. |
 | PO-78-25 | 17/12/2026 | N8: arquivo ainda não entregue no 60º dia (única cópia). | Escolheu "Mantém até entregar" (opção recomendada) | CONFIRMADA | Não apagar cópia não entregue; mantém pendência com aviso ao escritório e à LotiVisse até entregar ou resolver. |
 | PO-78-26 | 17/12/2026 | Spec 02 x 04: fila do escritório quando a coleta terminou e a entrega no Drive está pendente. | Escolheu "Pode começar" (opção recomendada) | CONFIRMADA | A fila do escritório espera só a coleta. A entrega pendente continua sendo tentada em paralelo, com aviso, sem travar o escritório. |
+| PO-78-27 | 18/12/2026 | Spec 01-B (achado B5 do revisor C): escritório suspenso com XMLs já coletados na VPS e ainda não entregues — a cópia periódica (~10 min) continua enviando ao Drive. O que fazer? Opções: "Segurar até reativar" (recomendado) ou "Entregar o já coletado". | Escolheu "Segurar até reativar (Recomendado)" | CONFIRMADA | Enquanto o escritório estiver suspenso, nada novo vai ao Drive dele, por nenhum caminho (tarefa, retomada ou cópia periódica). Os arquivos ficam guardados na VPS, sem apagar (coerente com PO-78-25), e seguem para o Drive quando o escritório for reativado. |
 
 ## Perguntas pendentes
 
