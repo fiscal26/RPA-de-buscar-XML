@@ -39,6 +39,7 @@ def _aviso_tipo(pasta, nome=NOME) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ A. aviso verdadeiro
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_A1_queda_ao_gravar_o_registro_nao_gera_falso_aviso_de_pdf_danificado(pasta, render, quedas):
     """DEFEITO esperado: a queda entre a troca da pasta de PDFs e a gravação do registro (RV78-02) deixa o registro ANTIGO
     com hash antigo e as partes NOVAS na pasta. Na retomada, a conferência por hash vê as partes novas como 'danificadas'
@@ -57,6 +58,7 @@ def test_A1_queda_ao_gravar_o_registro_nao_gera_falso_aviso_de_pdf_danificado(pa
     assert "danificados" not in _aviso_tipo(pasta), _aviso_tipo(pasta)
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_A2_kill_real_apos_a_troca_antes_do_registro_nao_gera_falso_aviso(raiz, render, tmp_path):
     """DEFEITO esperado (mesmo mecanismo de A1, com SIGKILL real num subprocesso logo ANTES de gravar o registro)."""
     with abrir_empresa(raiz, CTX) as p:
@@ -73,6 +75,7 @@ def test_A2_kill_real_apos_a_troca_antes_do_registro_nao_gera_falso_aviso(raiz, 
 _FILHO = """
 import os, signal, sys
 from pathlib import Path
+import drive_pdfs; drive_pdfs.AGRUPADO_NFE_ATF = True  # PO-78-23: ramo condicional no processo filho
 import test_rv78_integridade as t
 import test_rv78_refutacao as u
 u.filho(Path(sys.argv[1]), [int(x) for x in sys.argv[2].split(',')], sys.argv[3])
@@ -121,6 +124,7 @@ def _filho(raiz, tmp_path, numeros, onde):
                           cwd=tmp_path, capture_output=True, text=True, timeout=180)
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("onde", ["entre_renomeacoes", "apos_troca", "antes_do_aviso", "depois_do_aviso", "registro"])
 def test_A3_kill_em_cada_ponto_da_sequencia_estado_visivel_coerente_e_retomada_sem_falso_aviso(raiz, render, tmp_path, onde):
     """Cobre a linha de ataque (a) com SIGKILL real em cada ponto. Oráculo: (1) o visível nunca mistura/duplica/ilegível
@@ -176,6 +180,7 @@ def _instalar_registro_legado(pasta):
     estado.unlink()
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_C1_registro_legado_em_pdf_nao_fica_na_entrega_apos_atualizar_o_conjunto(pasta, render, monkeypatch):
     """DEFEITO esperado: em pasta criada pela versão anterior, PDF/conjunto.json é cópia como 'arquivo alheio' na troca e
     continua sendo entregue ao Drive (RV78-08: registro interno não é entregável). Depois de uma troca completa, o
@@ -189,6 +194,7 @@ def test_C1_registro_legado_em_pdf_nao_fica_na_entrega_apos_atualizar_o_conjunto
     assert arquivos.CONJUNTO_PDF not in entregue, f"registro interno continua na entrega: {entregue}"
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_C2_registro_legado_em_pdf_nao_fica_na_entrega_com_rodada_sem_novidade(tmp_path_factory, monkeypatch):
     """DEFEITO esperado: com DANFE real e registro legado (sem hash) íntegro, a rodada sem novidade cai em 'nada novo' e
     retorna sem migrar o registro nem retirar PDF/conjunto.json: o auxiliar legado fica entregue indefinidamente e a
@@ -206,6 +212,7 @@ def test_C2_registro_legado_em_pdf_nao_fica_na_entrega_com_rodada_sem_novidade(t
 
 
 # ------------------------------------------------------------------------------------------------ D. caminho longo (Windows)
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_D1_caminho_no_limite_da_reserva_com_total_grande_e_101_notas(tmp_path_factory, render):
     """GUARDA (estático convertido em teste): a empresa em caminho de exatamente 259-104 caracteres (o limite que
     validar_espaco_atf aceita) e a pasta do tipo com o maior total plausível: nenhum caminho do rascunho/antigo/
@@ -257,6 +264,7 @@ def _brutos_diverge(numeros_limpos, chave_div=1):
     return [("a.xml", a), ("b.xml", b)] + [(f"{n}.xml", nfe_xml(n)) for n in numeros_limpos]
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_E1_parte_danificada_e_divergencia_na_mesma_rodada_nao_leva_pdf_ilegivel_para_conferir_xml(pasta, render):
     """DEFEITO esperado: um lote do robô corrompido NÃO pode ficar na entrega (decisão da PO). Mas _isolar_partes_de_nfe
     copia as partes para 'Conferir XML/<mês>/<chave>/Lote N.pdf' sem verificar se abrem (esta pasta também é entregue)."""
@@ -269,6 +277,7 @@ def test_E1_parte_danificada_e_divergencia_na_mesma_rodada_nao_leva_pdf_ilegivel
     assert not ruins, f"PDF vazio/danificado entregue em Conferir XML: {ruins}"
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_E2_queda_entre_renomeacoes_seguida_de_divergencia_e_falha_de_renderizacao_nao_deixa_danfe_divergente(pasta, render):
     """DEFEITO esperado (borda): a pasta de PDFs está em _diagnostico/antigo (queda entre as renomeações). Na rodada
     seguinte chega uma divergência na nota 1 e a nota 3 falha na renderização. _registrar_divergencias roda ANTES da
@@ -315,6 +324,7 @@ def _texto_partes(pdfs_dir: Path) -> dict[str, str]:
     return saida
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("quantas, itens", [(49, 1), (50, 1), (51, 1), (100, 1), (101, 1), (50, 45)])
 def test_G1_fronteiras_com_danfe_real_cada_parte_cita_so_as_suas_chaves(tmp_path_factory, quantas, itens):
     """GUARDA: DANFE REAL (pdf_fiscal), não sintético; (50, 45) = 50 notas de 45 itens (DANFE multipágina). Cada parte cita
@@ -344,6 +354,7 @@ def test_G1_fronteiras_com_danfe_real_cada_parte_cita_so_as_suas_chaves(tmp_path
         assert not list(Path(p).rglob(".v2-*"))
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_G2_registro_legado_sem_hash_custa_extracao_de_texto_a_cada_rodada_e_nunca_migra(tmp_path_factory):
     """MEDIÇÃO + DEFEITO MENOR esperado: com registro legado (sem hash) o 'nada novo' não regrava o registro; assim a
     conferência por texto (PdfReader.extract_text de todas as páginas) se repete em TODAS as rodadas seguintes. Falha se a
@@ -371,6 +382,7 @@ def test_G2_registro_legado_sem_hash_custa_extracao_de_texto_a_cada_rodada_e_nun
 
 
 # ------------------------------------------------------------------------------------------------ H. arquivos alheios, concorrência
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_H1_pdf_avulso_com_nome_de_chave_colocado_pelo_escritorio_em_PDF_nao_e_apagado_na_rodada_sem_novidade(pasta, render):
     """DEFEITO esperado (P3, política): o escritório salva em PDF/ o DANFE baixado da SEFAZ de OUTRA nota (nome =
     chave, 44 dígitos). Na rodada sem novidade o robô chama _apagar_avulsos(pasta, set()) e apaga QUALQUER <44 dígitos>.pdf,
@@ -395,13 +407,16 @@ def test_H2_link_simbolico_em_PDF_nao_impede_para_sempre_a_atualizacao_do_conjun
     _coerente(pasta, [[1, 2, 3]])
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("quem", ["a_ocupa", "dois_simultaneos"])
 def test_H3_duas_execucoes_na_mesma_empresa_nao_misturam_conjuntos(raiz, render, tmp_path, quem):
     """Linha (b): a trava exclusiva da empresa (abrir_empresa, LOCK_NB) serializa os escritores: o segundo falha rápido com
     ArmazenamentoOcupado em vez de escrever. Oráculo: o estado final é um conjunto coerente, sem resíduo."""
     roteiro = tmp_path / "par.py"
     roteiro.write_text(
-        "import sys, time\nfrom pathlib import Path\nimport pdf_fiscal\nimport test_rv78_integridade as t\n"
+        "import sys, time\nfrom pathlib import Path\nimport pdf_fiscal\n"
+        "import drive_pdfs; drive_pdfs.AGRUPADO_NFE_ATF = True  # PO-78-23: ramo condicional no processo filho\n"
+        "import test_rv78_integridade as t\n"
         "from armazenamento import abrir_empresa, ArmazenamentoOcupado\n"
         "r = t.Renderizador(); orig = r.__call__\n"
         "class Lento(t.Renderizador):\n"
@@ -428,6 +443,7 @@ def test_H3_duas_execucoes_na_mesma_empresa_nao_misturam_conjuntos(raiz, render,
 
 
 # ------------------------------------------------------------------------------------------------ E (cont.) divergência combinada
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_E3_divergencia_tardia_e_cancelamento_juntos_convergem_e_sao_idempotentes(pasta, render):
     """GUARDA: conjunto [1..5]; depois a chave 1 diverge (2 XML), a 2 é cancelada e chega a 6. Entrega = {3,4,5,6}; a 1 só
     em Conferir XML; aviso cita a 6 uma vez e não cita 1/2; a repetição não muda um byte nem renderiza."""
@@ -445,6 +461,7 @@ def test_E3_divergencia_tardia_e_cancelamento_juntos_convergem_e_sao_idempotente
     assert _snapshot(Path(pasta)) == foto and render.chamadas == []
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_E4_falha_total_de_renderizacao_durante_divergencia_nao_deixa_danfe_divergente_nem_mistura(pasta, render):
     """GUARDA: conjunto [1,2,3] íntegro; chega divergência na 1 e a renderização cai por inteiro. A 1 não pode ficar na
     entrega (o isolamento a retira antes) e o resultado informa PDF incompleto."""
@@ -458,6 +475,7 @@ def test_E4_falha_total_de_renderizacao_durante_divergencia_nao_deixa_danfe_dive
 
 
 # ------------------------------------------------------------------------------------------------ I. resultado da rodada (consumidor do portal)
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_I1_resultado_da_rodada_com_pdf_pendente_e_refeito_e_serializavel_e_consistente(tmp_path_factory, monkeypatch):
     from test_rv78_integridade import _lote, _rodada
     r = Renderizador()

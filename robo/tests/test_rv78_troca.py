@@ -27,6 +27,7 @@ def _estado(pasta) -> Path:
     return _pasta_tipo(pasta) / arquivos.PASTA_ESTADO
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_registro_rascunho_e_pasta_anterior_ficam_fora_da_entrega(pasta, render):
     _rodar(pasta, [1, 2, 3])
     assert (_estado(pasta) / arquivos.CONJUNTO_PDF).is_file()
@@ -36,6 +37,7 @@ def test_registro_rascunho_e_pasta_anterior_ficam_fora_da_entrega(pasta, render)
     assert not (_estado(pasta) / "novo").exists() and not (_estado(pasta) / "antigo").exists()
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_queda_na_segunda_troca_devolve_o_conjunto_anterior(pasta, render, monkeypatch):
     """Falha ao pôr a pasta nova no lugar: a anterior volta inteira e nenhuma sobra fica."""
     _rodar(pasta, [1, 2, 3])
@@ -60,6 +62,7 @@ def test_queda_na_segunda_troca_devolve_o_conjunto_anterior(pasta, render, monke
     _coerente(pasta, [[1, 2, 3, 4]])
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_queda_dura_entre_as_duas_trocas_e_recolhida_na_proxima_execucao(pasta, render):
     """O processo morreu depois de tirar a pasta de PDFs do lugar e antes de pôr a nova: a próxima devolve a anterior
     sem renderizar de novo e o escritório não fica sem PDF."""
@@ -76,6 +79,7 @@ def test_queda_dura_entre_as_duas_trocas_e_recolhida_na_proxima_execucao(pasta, 
     assert not (_estado(pasta) / "novo").exists() and not (_estado(pasta) / "antigo").exists()
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_arquivo_alheio_na_pasta_de_pdfs_atravessa_a_troca(pasta, render):
     _rodar(pasta, [1, 2])
     (_pdfs(pasta) / "anotacao do escritorio.txt").write_text("minha", encoding="utf-8")
@@ -87,6 +91,7 @@ def test_arquivo_alheio_na_pasta_de_pdfs_atravessa_a_troca(pasta, render):
     _coerente(pasta, [[1, 2, 3]])
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_avulso_legado_de_nota_sem_pdf_fica_e_o_das_demais_sai(pasta, render):
     """O conjunto substitui os PDFs avulsos das versões anteriores, menos o de nota que não conseguiu entrar nele."""
     _rodar(pasta, [1, 2])
@@ -99,6 +104,7 @@ def test_avulso_legado_de_nota_sem_pdf_fica_e_o_das_demais_sai(pasta, render):
     assert _chave(2) in _avisos(pasta)
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_temporarios_orfaos_sao_recolhidos(pasta, render):
     _rodar(pasta, [1, 2])
     (_pdfs(pasta) / ".v2-a.pdf").write_bytes(b"%PDF-parcial")
@@ -109,6 +115,7 @@ def test_temporarios_orfaos_sao_recolhidos(pasta, render):
     assert not list(Path(pasta).rglob(".v2-*"))
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("dano", ["zero", "outra_nota"])
 def test_parte_danificada_e_refeita_avisada_e_informada_na_rodada(pasta, render, dano):
     _rodar(pasta, list(range(1, 52)), valores={51: 0.0})  # 51 notas: duas partes
@@ -125,6 +132,7 @@ def test_parte_danificada_e_refeita_avisada_e_informada_na_rodada(pasta, render,
     assert r["pdfs"] == 0 and r["pdf_refeitos"] == [] and "parte 2 de 2.pdf" in _avisos(pasta)
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_as_duas_partes_danificadas_e_uma_nota_tardia_viram_um_conjunto_so(pasta, render):
     antigo = list(range(2, 62))
     _rodar(pasta, antigo, valores={1: 0.0})
@@ -138,11 +146,13 @@ def test_as_duas_partes_danificadas_e_uma_nota_tardia_viram_um_conjunto_so(pasta
     assert aviso.count(_chave(1)) == 1  # a nota tardia continua listada uma vez
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_registro_sem_hash_das_versoes_anteriores_confere_pelas_chaves_no_texto(raiz, tmp_path_factory, monkeypatch):
     """Registro gravado antes desta correção (em PDF/, sem partes_sha256): vale se as partes abrem e citam as chaves."""
     from test_conferencia_xml import _lote, _rodada
     from xml_completo import nfe  # DANFE real: o renderizador sintético do módulo do revisor não entra aqui
     monkeypatch.undo()
+    monkeypatch.setattr(arquivos.drive_pdfs, "AGRUPADO_NFE_ATF", True)  # PO-78-23: o undo também desfaria o ramo condicional
     raiz = tmp_path_factory.mktemp("legado")
     _, empresa = _rodada(raiz, _lote(nfe(numero=1, valor=10, itens=1), nfe(numero=2, valor=20, itens=1)))
     (parte,) = (empresa / "112026").rglob("*parte 1 de 1.pdf")
@@ -206,6 +216,7 @@ def test_cte_danificado_que_nao_da_para_refazer_sai_da_entrega_e_e_avisado(pasta
 
 
 # --------------------------------------------------------------------------------------------- condições combinadas
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_queda_na_troca_nao_chega_misturada_ao_destino(raiz, pasta, render, quedas, tmp_path):
     """Queda ao publicar o conjunto novo e cópia ao Drive no meio: o destino tem o conjunto anterior inteiro; depois da
     retomada, o novo inteiro (o total não muda, então a pasta e os nomes das partes são os mesmos)."""
@@ -226,6 +237,7 @@ def test_queda_na_troca_nao_chega_misturada_ao_destino(raiz, pasta, render, qued
     assert not [p for p in destino.rglob("*") if p.is_file() and (p.name.startswith(".v2-") or p.name == arquivos.CONJUNTO_PDF)]
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_cancelamento_com_parte_danificada_e_registro_perdido(pasta, render):
     """Condições juntas: nota cancelada, parte danificada e registro apagado. Fica só o conjunto das ativas, legível."""
     _rodar(pasta, [1, 2, 3, 4])
@@ -236,6 +248,7 @@ def test_cancelamento_com_parte_danificada_e_registro_perdido(pasta, render):
     assert r["pdf_refeitos"]
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_originais_nao_mudam_em_nenhum_dos_fluxos_de_recuperacao(pasta, render):
     _rodar(pasta, [1, 2, 3])
     originais = _originais(pasta)
@@ -248,6 +261,7 @@ def test_originais_nao_mudam_em_nenhum_dos_fluxos_de_recuperacao(pasta, render):
     assert all(_originais(pasta).get(n) == h for n, h in originais.items())
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_queda_ao_gravar_o_registro_proposto_mantem_o_conjunto_anterior_e_converge(pasta, render, quedas):
     """RV78C-01: o registro do conjunto novo é gravado ANTES da troca da pasta. Se a execução cai nessa gravação, a pasta
     ainda é a anterior (íntegra, sem falso aviso de dano); a rodada seguinte refaz o conjunto sem nada refeito."""

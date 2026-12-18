@@ -253,6 +253,7 @@ def quedas():
 
 
 # =============================================================================================== RV78-01
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("dano", ["zero_bytes", "truncado", "lixo", "de_outra_nota"])
 def test_rv78_01_parte_existente_corrompida_ou_de_outra_nota_e_refeita(pasta, render, dano):
     """RV78-01 (P1): hoje a existência do arquivo basta (completo() só checa is_file). Oráculo: depois de rodar de novo,
@@ -268,6 +269,7 @@ def test_rv78_01_parte_existente_corrompida_ou_de_outra_nota_e_refeita(pasta, re
     assert _originais(pasta) == originais
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_rv78_01_parte_corrompida_sem_como_refazer_sai_da_entrega_e_avisa(raiz, pasta, render):
     """RV78-01 + decisão da PO: arquivo do robô corrompido não fica na entrega; se não dá para refazer, avisa o escritório
     e a LotiVisse (aviso com as chaves + rodada não concluída com motivo de PDF)."""
@@ -303,6 +305,7 @@ def _cenario_boundary_mesmas_partes():
     return list(range(2, 62)), list(range(1, 62))
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_rv78_02_queda_na_segunda_parte_nao_deixa_conjunto_misto(pasta, render, quedas):
     """RV78-02 (P1): entre a parte 1 nova e a parte 2 (ainda antiga) falta/duplica nota e nada avisa."""
     antigo, novo = _cenario_boundary_mesmas_partes()
@@ -314,6 +317,7 @@ def test_rv78_02_queda_na_segunda_parte_nao_deixa_conjunto_misto(pasta, render, 
     _coerente(pasta, [antigo, novo], vazio_com_aviso=True)
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_rv78_02_queda_ao_mudar_o_numero_de_partes_nao_duplica_notas(pasta, render, quedas):
     """RV78-02 (P1): 100 -> 101 notas troca '... de 2' por '... de 3'; com queda na 2ª parte nova, as partes antigas e a
     nova 1 coexistem (nota repetida no que o escritório abre)."""
@@ -326,6 +330,7 @@ def test_rv78_02_queda_ao_mudar_o_numero_de_partes_nao_duplica_notas(pasta, rend
     _coerente(pasta, [antigo, novo], vazio_com_aviso=True)
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_rv78_02_queda_na_gravacao_do_registro_deixa_conjunto_novo_coerente_e_retoma(pasta, render, quedas):
     """RV78-02: partes já publicadas, registro (conjunto.json) não gravado: o visível é o conjunto novo completo e a
     reexecução converge sem aviso duplicado. Guarda de regressão: passa no HEAD."""
@@ -344,6 +349,7 @@ def test_rv78_02_queda_na_gravacao_do_registro_deixa_conjunto_novo_coerente_e_re
     assert all(n in _originais(pasta) and _originais(pasta)[n] == h for n, h in originais.items())
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("onde", [{"parte": 2}, {"registro": True}])
 def test_rv78_02_retomada_converge_e_repeticao_e_idempotente(pasta, render, quedas, onde):
     """RV78-02/§5: depois da queda, a reexecução entrega o conjunto novo exato e uma terceira rodada não muda nenhum byte
@@ -368,6 +374,7 @@ def test_rv78_02_retomada_converge_e_repeticao_e_idempotente(pasta, render, qued
 _FILHO = """
 import os, signal, sys
 from pathlib import Path
+import drive_pdfs; drive_pdfs.AGRUPADO_NFE_ATF = True  # PO-78-23: ramo condicional no processo filho
 import test_rv78_integridade as t
 t.filho_com_kill(Path(sys.argv[1]), [int(x) for x in sys.argv[2].split(',')])
 """
@@ -381,6 +388,7 @@ def filho_com_kill(raiz: Path, numeros: list[int]):
         _rodar(p, numeros)
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_rv78_02_kill_entre_partes_nao_deixa_conjunto_misto_nem_residuo_e_retoma(raiz, render, tmp_path):
     """RV78-02 (P1) com SIGKILL real (nenhum finally roda): estado visível coerente (sem misto/duplicado) e, na retomada,
     o conjunto novo exato sem arquivo temporário '.v2-*.pdf' (parcial) sobrando na entrega."""
@@ -401,6 +409,7 @@ def test_rv78_02_kill_entre_partes_nao_deixa_conjunto_misto_nem_residuo_e_retoma
 
 
 # =============================================================================================== RV78-03
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_rv78_03_falha_total_de_renderizacao_com_pdf_antigo_avisa_a_nota_sem_pdf(raiz, pasta, render):
     """RV78-03 (P1): chega a nota 3, o renderizador falha em tudo; o PDF antigo (notas 1-2) fica, mas nada avisa que a
     3 não tem PDF. Oráculo: cópia válida preservada E nota faltante citada no aviso."""
@@ -413,6 +422,7 @@ def test_rv78_03_falha_total_de_renderizacao_com_pdf_antigo_avisa_a_nota_sem_pdf
     assert obs == _esperado([1, 2]) or obs == _esperado([1, 2, 3])
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_rv78_03_falha_total_vira_rodada_nao_concluida_com_motivo_de_pdf(tmp_path_factory, monkeypatch):
     """RV78-03 (P1, consumidor robo_xml): hoje só o fluxo de divergência propaga 'pdf_incompleto'. Aqui a falha de PDF
     obrigatório (nota nova, renderizador fora) não pode fechar como 'concluido' sem menção ao PDF."""
@@ -426,6 +436,7 @@ def test_rv78_03_falha_total_vira_rodada_nao_concluida_com_motivo_de_pdf(tmp_pat
     assert resultado.status != "concluido" or "pdf" in texto, "rodada concluída sem sinal de PDF faltando"
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_rv78_03_falha_parcial_por_nota_nao_descarta_o_pdf_ja_entregue_e_a_recuperacao_limpa_o_aviso(pasta, render):
     """RV78-03 (P2, oráculo forte): nota 2 já tinha DANFE válido; uma falha transitória só nela não pode tirar o PDF da
     nota 2 da entrega sem que ela seja citada no aviso; ao recuperar, aviso falso some e conjunto fecha com as 3."""
@@ -441,6 +452,7 @@ def test_rv78_03_falha_parcial_por_nota_nao_descarta_o_pdf_ja_entregue_e_a_recup
     assert "Não foi possível gerar" not in _avisos(Path(pasta)), "aviso falso permaneceu após recuperação"
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_rv78_03_pdf_ilegivel_gerado_pelo_renderizador_nao_entra_e_e_avisado(pasta, render):
     """RV78-03: o renderizador devolve bytes que não são PDF para a nota 2 (nem a biblioteca reabre). A nota 2 fica fora
     do conjunto, é citada no aviso, e as válidas seguem."""
@@ -455,6 +467,7 @@ def test_rv78_03_pdf_ilegivel_gerado_pelo_renderizador_nao_entra_e_e_avisado(pas
 
 
 # =============================================================================================== RV78-05
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("registro", ["apagado", "ilegivel", "vazio"])
 def test_rv78_05_sem_notas_ativas_e_registro_perdido_nao_oferece_pdf_antigo(pasta, render, registro):
     """RV78-05 (P1): todas as notas canceladas + conjunto.json ausente/ilegível: o PDF reunido antigo não pode continuar
@@ -480,6 +493,7 @@ def test_rv78_05_cancelamento_com_registro_integro_continua_limpando(pasta, rend
     assert _observado(pasta) == (Counter(), [])
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_rv78_05_pdf_avulso_legado_de_nota_cancelada_nao_fica_na_entrega(pasta, render):
     """RV78-05/§contrato legado: versão anterior gravava <chave>.pdf por nota. Nota 3 foi cancelada e as outras seguem
     ativas: o PDF avulso da cancelada não pode ficar na pasta entregue."""
@@ -493,6 +507,7 @@ def test_rv78_05_pdf_avulso_legado_de_nota_cancelada_nao_fica_na_entrega(pasta, 
 
 
 # =============================================================================================== fronteiras, tardia, cancelamento, repetição
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("quantas", [49, 50, 51, 100, 101])
 def test_fronteiras_ordem_e_identidade_por_parte(pasta, render, quantas):
     """§5 (49/50/51/100/101): cada parte tem exatamente as notas esperadas, na ordem (emissão, nº), sem sobra de
@@ -509,6 +524,7 @@ def test_fronteiras_ordem_e_identidade_por_parte(pasta, render, quantas):
     assert not list(Path(r["pasta"]).rglob(".v2-*"))
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_fronteiras_transicoes_50_51_50_101(pasta, render):
     """§5: a nota tardia que cruza 50 refaz tudo; o cancelamento que volta a 50 apaga a 2ª parte; o aviso só cita a tardia
     viva; nada de parte 'de 2' sobrando junto de 'de 1'."""
@@ -529,6 +545,7 @@ def test_fronteiras_transicoes_50_51_50_101(pasta, render):
     assert all(_originais(pasta).get(n) == h for n, h in originais.items())
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_nota_tardia_e_cancelamento_no_mesmo_lote(pasta, render):
     """§5 condições combinadas: tardia (6) e cancelamento (2) chegam juntos; conjunto = {1,3,4,5,6}; aviso cita só a 6."""
     _rodar(pasta, [1, 2, 3, 4, 5])
@@ -550,6 +567,7 @@ def test_repeticao_identica_nao_renderiza_nem_muda_um_byte(pasta, render):
     assert _snapshot(Path(pasta)) == foto and render.chamadas == []
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_condicoes_combinadas_tardia_cancelamento_falha_parcial_e_queda_no_registro(pasta, render, quedas):
     """Matriz de condições combinadas (guarda): chega a 6 (tardia), a 2 é cancelada, a renderização da 4 falha e o processo
     cai ao gravar o registro. Visível: nunca a 2; nunca ilegível. Retomada: 4 citada como sem PDF, 6 como tardia (uma vez);
@@ -576,6 +594,7 @@ def test_condicoes_combinadas_tardia_cancelamento_falha_parcial_e_queda_no_regis
 
 
 # =============================================================================================== RV78-04 (só revisão do que o Codex fez)
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_rv78_04_conflito_de_xml_mais_queda_ao_publicar_o_conjunto_limpo(pasta, render, quedas):
     """Condição combinada com RV78-04 (revisão do que o Codex fez): chave 1 diverge (2 XMLs), 2 e 3 são limpas; queda na
     publicação do conjunto limpo. Nunca o DANFE da chave divergente na entrega; XMLs de conflito preservados; pendência
@@ -780,6 +799,7 @@ def _copiar_com_rclone(raiz, destino):
     subprocess.run(comando, check=True, capture_output=True, timeout=30)
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.skipif(not Path("/usr/bin/rclone").is_file(), reason="rclone indisponível")
 @pytest.mark.parametrize("nome_ocupado", [False, True])
 def test_retirada_preserva_pdf_substituido_pelo_escritorio_durante_movimento(
@@ -816,6 +836,7 @@ def test_retirada_preserva_pdf_substituido_pelo_escritorio_durante_movimento(
     assert list(raiz.rglob("drive-saida.json"))
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.skipif(not Path("/usr/bin/rclone").is_file(), reason="rclone indisponível")
 @pytest.mark.parametrize("mudanca", ["nota tardia", "cancelamento", "renumeracao"])
 def test_rv78_07_reconciliacao_retira_apenas_o_danfe_superado(raiz, render, tmp_path, mudanca):
@@ -870,6 +891,7 @@ def test_rv78_07_reconciliacao_retira_apenas_o_danfe_superado(raiz, render, tmp_
     "mesmo nome", "todos cancelados", "arquivo do escritório", "falha antes de copiar", "confirmação perdida",
     "falha na segunda parte", "nome ainda livre",
 ])
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_reconciliacao_danfe_do_atf(raiz, render, tmp_path, monkeypatch, mudanca):
     destino = tmp_path / "drive"
     multipartes = mudanca == "falha na segunda parte"
@@ -973,6 +995,7 @@ def test_reconciliacao_danfe_do_atf(raiz, render, tmp_path, monkeypatch, mudanca
     assert not list((destino / "_diagnostico").rglob("*.pdf"))
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_rv78_08_estado_auxiliar_e_temporarios_nao_chegam_ao_destino_mas_o_aviso_chega(raiz, pasta, render, tmp_path):
     """RV78-08 (P2): conjunto.json (registro interno) não é documento fiscal nem entregável; '.v2-*' também não. O
     'aviso do sistema.txt' É entregável e precisa chegar (controle contra 'excluir todo .txt')."""

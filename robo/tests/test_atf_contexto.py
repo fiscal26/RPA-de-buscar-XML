@@ -974,6 +974,7 @@ def test_destino_legado_copiado_da_nfse_no_limite(cfg, monkeypatch, pdf, folga, 
     import pdf_fiscal
 
     monkeypatch.setattr(arquivos, "GERAR_PDF", pdf)
+    monkeypatch.setattr(arquivos.drive_pdfs, "AGRUPADO_NFE_ATF", pdf)  # PO-78-23: ramo condicional
     from pypdf import PdfReader, PdfWriter
     escritor, danfe_ficticio = PdfWriter(), io.BytesIO()
     escritor.add_blank_page(100, 100)

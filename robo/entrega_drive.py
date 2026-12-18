@@ -6,7 +6,10 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
+import time
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -17,6 +20,7 @@ from uuid import UUID
 import arquivos
 from armazenamento import (ArmazenamentoOcupado, abrir_empresa, arquivo_validado, criar_subpasta_validada,
                            gravar_json_atomico, subpasta_existente_validada, trava_exclusiva)
+import drive_pdfs
 from drive_pdfs import reconciliacao_pendente, substituicao_pendente
 from drive_pdfs import _listar_pdfs as listar_arquivos_remotos, _rclone as rclone
 
@@ -27,6 +31,40 @@ CONFLITO = 'Entrega pendente: há um arquivo diferente no destino. Confira o con
 AGUARDANDO_DANFE = 'Entrega pendente: o Drive ainda precisa reconciliar o conjunto de DANFEs.'
 SUPERADO = 'O conjunto de DANFEs desta execução foi substituído. Consulte a entrega mais recente da competência.'
 TIPOS_NFE = {'nfe_saida': 'NF-e Saida', 'nfe_entrada': 'NF-e Entrada'}
+
+
+TRAVA_PUBLICACAO = 'publicacao-drive.lock'
+ESPERA_TRAVA_SEGUNDOS = 60  # a mesma do timer (flock -w 60 em servidor/drive.sh)
+
+
+@contextmanager
+def trava_publicacao(raiz, espera: float = ESPERA_TRAVA_SEGUNDOS, dormir=time.sleep, relogio=time.monotonic):
+    """A trava da publicação no Drive, esperando até `espera` segundos; depois disso, ArmazenamentoOcupado (transitório)."""
+    diagnostico = criar_subpasta_validada(Path(raiz).resolve(), '_diagnostico')
+    limite = relogio() + espera
+    while True:
+        try:
+            trava = trava_exclusiva(diagnostico / TRAVA_PUBLICACAO)
+            trava.__enter__()
+        except ArmazenamentoOcupado:
+            if relogio() >= limite:
+                raise
+            dormir(1)
+            continue
+        try:
+            yield
+        finally:
+            trava.__exit__(None, None, None)
+        return
+
+
+def _parte_do_agrupado_fora(relativo: str, tipo_nfe: str | None) -> bool:
+    """Parte do DANFE agrupado da NF-e do ATF ("PDF/<tipo> - parte N de M.pdf") com o agrupado desligado (PO-78-23)."""
+    if drive_pdfs.AGRUPADO_NFE_ATF or not tipo_nfe:
+        return False
+    partes = PurePosixPath(relativo).parts
+    return (len(partes) >= 2 and partes[-2] == arquivos.PASTA_PDF
+            and re.fullmatch(rf"{re.escape(tipo_nfe)} - parte \d+ de \d+\.pdf", partes[-1]) is not None)
 
 
 class ConflitoDrive(Exception):
@@ -160,7 +198,7 @@ class EntregaDrive:
     def _processar_pedido(self, caminho: Path, atualizar) -> None:
         # A cópia periódica e o envio por tarefa não podem criar o mesmo nome simultaneamente.
         try:
-            with trava_exclusiva(self.diagnostico / 'publicacao-drive.lock'):
+            with trava_exclusiva(self.diagnostico / TRAVA_PUBLICACAO):
                 pedido = json.loads(caminho.read_text(encoding='utf-8'))
                 self._enviar(pedido, caminho, atualizar)
         except (ArmazenamentoOcupado, FileNotFoundError):
@@ -191,6 +229,8 @@ class EntregaDrive:
             for tipo, lote in arquivos.items():
                 try:
                     for relativo, hash_esperado in lote.items():
+                        if _parte_do_agrupado_fora(relativo, TIPOS_NFE.get(tipo)):
+                            continue  # pedido antigo com o DANFE agrupado: o XML não espera por ele (01-D)
                         if not atualizar(tarefa, {}):
                             self._suspender(caminho)
                             return
@@ -228,7 +268,8 @@ class EntregaDrive:
 
     def _publicar(self, relativo: str, esperado: str, tipo_nfe: str | None) -> None:
         partes = PurePosixPath(relativo).parts
-        if tipo_nfe and len(partes) >= 4 and partes[-1].endswith('.pdf') and partes[-2] == 'PDF':
+        if (tipo_nfe and drive_pdfs.AGRUPADO_NFE_ATF and len(partes) >= 4 and partes[-1].endswith('.pdf')
+                and partes[-2] == 'PDF'):
             self._verificar_geracao(partes, esperado, tipo_nfe)
         pasta = subpasta_existente_validada(self.raiz, *partes[:-1])
         origem = arquivo_validado(pasta, partes[-1])

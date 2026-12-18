@@ -887,7 +887,11 @@ class Executor:
         with self._pasta_empresa(t) as pasta:
             return arquivos.salvar_originais(baixados, pasta, arquivos.Alvo(t.ie, t.cnpj, [tipo]), tipo,
                                              f"{t.inicio:%Y-%m}", versoes_a_conferir=versoes_a_conferir,
-                                             periodo=(t.inicio, t.fim))
+                                             periodo=(t.inicio, t.fim), trava_publicacao=self._trava_publicacao)
+
+    def _trava_publicacao(self):
+        """01-D (C4): a trava da publicação no Drive (timer e entrega por tarefa), com a espera do timer (flock -w 60)."""
+        return entrega_drive.trava_publicacao(self.cfg["pastas"]["destino"])
 
     def _arquivos_entrega(self, t: Trabalho, tipo: str, baixados, resultado: dict) -> tuple[dict, dict]:
         raiz = Path(self.cfg["pastas"]["destino"]).resolve()
@@ -930,7 +934,8 @@ class Executor:
                 raise ValueError("XMLs selecionados para importação ausentes da entrega.")
             pasta_pdf = Path(resultado["pasta"]) / arquivos.PASTA_PDF
             pasta_pdf.relative_to(mes)
-            if tipo in ("nfe_entrada", "nfe_saida") and arquivos.GERAR_PDF and resultado["notas"]:
+            if (tipo in ("nfe_entrada", "nfe_saida") and arquivos.GERAR_PDF and arquivos.drive_pdfs.AGRUPADO_NFE_ATF
+                    and resultado["notas"]):
                 registro = arquivos._ler_registro(pasta_pdf)
                 partes = arquivos._partes_de_nfe(pasta_pdf, nome)
                 if not registro or not partes or registro["sem_pdf"] or not arquivos._partes_conferidas(partes, registro):

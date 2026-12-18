@@ -28,6 +28,7 @@ PROXIMO = arquivos.PROXIMO_PDF
 _FILHO2 = """
 import sys
 from pathlib import Path
+import drive_pdfs; drive_pdfs.AGRUPADO_NFE_ATF = True  # PO-78-23: ramo condicional no processo filho
 import test_rv78_refutacao2 as u
 u.filho2(Path(sys.argv[1]), [int(x) for x in sys.argv[2].split(',')], sys.argv[3])
 """
@@ -68,6 +69,7 @@ def _matar(raiz, tmp_path, numeros, onde):
     assert r.returncode == -signal.SIGKILL, f"gancho {onde} não disparou: rc={r.returncode} {r.stderr[-400:]}"
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R1_kill_antes_do_aviso_com_aviso_antigo_existente_nao_perde_a_nota_tardia(raiz, render, tmp_path):
     """DEFEITO esperado (P2): já existe 'aviso do sistema.txt' (nota tardia 9 de rodada anterior). Chega a nota tardia 1; o
     processo morre depois da troca e ANTES de gravar o aviso. Na retomada o registro proximo é vigente (conjunto novo),
@@ -84,6 +86,7 @@ def test_R1_kill_antes_do_aviso_com_aviso_antigo_existente_nao_perde_a_nota_tard
         assert _chave(1) in aviso, "a nota 1 chegou depois e o aviso não a cita:\n" + aviso
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R2_kill_antes_do_aviso_com_parte_danificada_e_aviso_antigo_nao_perde_o_refeito(raiz, render, tmp_path):
     """DEFEITO esperado (mesmo mecanismo): parte danificada + nota tardia, aviso antigo já existente, kill antes do aviso:
     o 'Refeito em …' e a nota tardia somem do aviso (e da rodada, que só relata o refeito da execução que caiu)."""
@@ -98,6 +101,7 @@ def test_R2_kill_antes_do_aviso_com_parte_danificada_e_aviso_antigo_nao_perde_o_
         assert _chave(1) in aviso and "Refeito em" in aviso, aviso
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("onde", ["antes_da_troca", "antes_do_aviso", "antes_do_registro"])
 def test_R3_kill_nos_pontos_novos_converge_sem_falso_aviso_e_idempotente(raiz, render, tmp_path, onde):
     """GUARDA para o caso sem aviso anterior (a nota tardia 1 força o aviso): coerência visível, retomada, sem falso
@@ -120,6 +124,7 @@ def test_R3_kill_nos_pontos_novos_converge_sem_falso_aviso_e_idempotente(raiz, r
         assert all(_originais(p).get(n) == h for n, h in originais.items())
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R4_proximo_vigente_depois_de_queda_nao_vira_registro_antigo_quando_uma_parte_e_danificada(raiz, render, tmp_path):
     """Promoção/regressão do registro: queda após a troca (proximo vigente, conjunto.json ainda ANTIGO). Depois o escritório
     estraga a parte. O proximo deixa de ser vigente e _ler_registro volta ao conjunto.json antigo: a nota tardia 1 não
@@ -136,6 +141,7 @@ def test_R4_proximo_vigente_depois_de_queda_nao_vira_registro_antigo_quando_uma_
         assert not (_tipo_estado(p) / PROXIMO).exists() or True
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R5_proximo_obsoleto_de_queda_antes_da_troca_nao_e_tomado_como_vigente(raiz, render, tmp_path):
     """GUARDA: queda DEPOIS de gravar o proximo e ANTES de mexer nas pastas. A pasta ainda é a anterior; os hashes do
     proximo não conferem; o registro vigente é o conjunto.json anterior. Retomada converge, sem falso aviso."""
@@ -151,6 +157,7 @@ def test_R5_proximo_obsoleto_de_queda_antes_da_troca_nao_e_tomado_como_vigente(r
         assert not (_tipo_estado(p) / PROXIMO).exists(), "proximo obsoleto sobrou depois da troca concluída"
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R6_proximo_com_mesmos_bytes_e_registro_diferente_nao_pula_o_aviso_ausente(pasta, render, quedas):
     """Queda antes da troca com hashes IGUAIS: o escritório apaga o aviso; a rodada refaria o mesmo conjunto (bytes
     iguais) e cai antes da troca. O proximo (hashes iguais ao da pasta) é tomado por vigente; sem aviso, o aviso deve ser
@@ -183,6 +190,7 @@ def _legado(pasta, conteudo=None):
     estado.unlink()
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R7_conjunto_json_alheio_no_pdf_nao_e_destruido_pela_troca(pasta, render):
     """DEFEITO esperado (P3): _trocar_pasta passa a NÃO copiar nenhum arquivo chamado conjunto.json, mesmo que não seja
     um registro do robô (JSON de outro esquema, texto do escritório). Como _migrar_registro só apaga o que é registro
@@ -195,6 +203,7 @@ def test_R7_conjunto_json_alheio_no_pdf_nao_e_destruido_pela_troca(pasta, render
     assert alheio.exists() and "escritorio" in alheio.read_text(encoding="utf-8"), "conjunto.json alheio apagado"
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R8_migracao_legado_sem_hash_move_apaga_e_depois_nada_novo_nao_mexe_em_nada(pasta, render):
     """GUARDA: registro legado válido em PDF/ vai para _diagnostico (com hash quando as partes conferem) e o legado é
     apagado. Com o renderizador sintético (sem chave no texto) a conferência por texto falha e a parte é refeita:
@@ -211,6 +220,7 @@ def test_R8_migracao_legado_sem_hash_move_apaga_e_depois_nada_novo_nao_mexe_em_n
     assert _snapshot(pasta) == foto and render.chamadas == []
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R9_migracao_com_danfe_real_nao_refaz_nem_avisa_e_grava_hash(tmp_path_factory):
     """GUARDA: DANFE real, registro legado sem hash, partes íntegras: nada refeito, sem aviso, legado sai de PDF/ e o
     registro novo em _diagnostico traz partes_sha256."""
@@ -230,6 +240,7 @@ def test_R9_migracao_com_danfe_real_nao_refaz_nem_avisa_e_grava_hash(tmp_path_fa
         assert _aviso_tipo(p) == ""
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R10_avulso_legado_de_nota_cancelada_antes_da_atualizacao_e_sem_registro_sai_da_entrega(pasta, render):
     """DEFEITO esperado (P3): pasta da versão anterior ao conjunto: só PDFs avulsos <chave>.pdf, sem registro. A nota 3 já
     estava cancelada antes da atualização (evento nos originais). Como a chave 3 não está em 'chaves' nem em registro,
@@ -242,6 +253,7 @@ def test_R10_avulso_legado_de_nota_cancelada_antes_da_atualizacao_e_sem_registro
     assert not avulso.exists(), "PDF avulso de nota cancelada continua na entrega"
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R11_avulso_com_chave_estranha_do_escritorio_sobrevive_em_todos_os_ramos(pasta, render):
     """GUARDA (RV78C-06): <44 dígitos>.pdf de nota desconhecida sobrevive a: nada novo, troca por nota tardia (a pasta do tipo
     é renomeada com o novo total), falha total e cancelamento de todas as notas."""
@@ -260,6 +272,7 @@ def test_R11_avulso_com_chave_estranha_do_escritorio_sobrevive_em_todos_os_ramos
     assert (_pdfs(pasta) / nome).exists()
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R12_avulso_legado_de_nota_ativa_e_substituido_e_o_de_nota_com_falha_fica(pasta, render):
     """GUARDA: o conjunto substitui o avulso legado das notas ativas; o de nota que não entrou no conjunto fica."""
     _rodar(pasta, [1, 2])
@@ -272,6 +285,7 @@ def test_R12_avulso_legado_de_nota_ativa_e_substituido_e_o_de_nota_com_falha_fic
 
 
 # ---------------------------------------------------------------------------------------------- desatualizado
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R13_falha_total_com_cancelamento_retira_o_conjunto_e_avisa_todas_depois_recupera(pasta, render):
     """GUARDA (RV78C-02): conjunto [1,2,3]; cancela a 3 com renderização fora: nada fica na entrega e o aviso cita 1 e 2;
     ao voltar o renderizador, o conjunto [1,2] volta e o aviso falso some."""
@@ -288,6 +302,7 @@ def test_R13_falha_total_com_cancelamento_retira_o_conjunto_e_avisa_todas_depois
     assert "Não foi possível gerar" not in _aviso_tipo(pasta)
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R14_so_uma_nota_falha_com_cancelamento_nunca_deixa_a_cancelada_e_informa_pendente(pasta, render):
     """GUARDA: conjunto [1,2,3]; cancela a 3 e a 2 falha na renderização (parcial): o novo conjunto é [1] e a 2 é avisada."""
     _rodar(pasta, [1, 2, 3])
@@ -298,6 +313,7 @@ def test_R14_so_uma_nota_falha_com_cancelamento_nunca_deixa_a_cancelada_e_inform
     assert _chave(2) in _aviso_tipo(pasta) and len(r["pdf_pendente"]) == 1
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R15_conflito_com_falha_e_conjunto_anterior_desatualizado_substitui_sem_divergente_nem_cancelada(pasta, render):
     """Combinação: conjunto [1..4]; chave 1 diverge, 4 cancelada e a 3 falha. A entrega nunca contém 1, nem 4; o resultado
     informa PDF incompleto; XML originais intactos."""
@@ -314,6 +330,7 @@ def test_R15_conflito_com_falha_e_conjunto_anterior_desatualizado_substitui_sem_
 
 
 # ---------------------------------------------------------------------------------------------- isolamento
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R16_parte_danificada_e_divergencia_nao_entrega_lote_ilegivel_e_converge(pasta, render):
     """GUARDA (RV78C-03): parte danificada + divergência na chave 1: nada ilegível em Conferir XML, a entrega final é
     legível e igual a {2,3}, e a rodada relata a retirada do lote incompatível."""
@@ -329,6 +346,7 @@ def test_R16_parte_danificada_e_divergencia_nao_entrega_lote_ilegivel_e_converge
     assert not r["pdf_refeitos"]  # o conjunto novo não contém a chave em conferência
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R17_duas_partes_uma_danificada_e_divergencia_numa_chave_da_parte_boa(pasta, render):
     """Partes 1 (notas 1..50 por data) e 2; a parte 2 é danificada e a divergência cai na parte 1 (íntegra). A parte 1 vai
     inteira para Conferir XML (legível), a 2 não; a entrega final é o conjunto sem a chave divergente, legível."""
@@ -349,6 +367,7 @@ def test_R17_duas_partes_uma_danificada_e_divergencia_numa_chave_da_parte_boa(pa
     assert not ruins2 and obs == _esperado([n for n in nums if n != primeira]), sorted(obs)[:5]
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_R18_queda_entre_renomeacoes_e_divergencia_com_falha_agora_isola_o_divergente(pasta, render):
     """GUARDA (RV78C-04): o E2 da rodada 1."""
     alvo = arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_saida"])

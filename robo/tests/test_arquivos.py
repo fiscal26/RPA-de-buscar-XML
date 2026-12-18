@@ -314,6 +314,7 @@ def _paginas(arquivo: Path) -> int:
     return len(PdfReader(str(arquivo)).pages)
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_pdf_do_atf_nfe_reunida_cte_individual_e_nfce_sem_pdf(pasta_validada):
     """NF-e do ATF: os DANFEs vão num PDF só ("NF-e Saida - parte 1 de 1.pdf"); nota cancelada fica de fora;
     CT-e segue com um DACTE por chave; NFC-e não ganha PDF; rodar de novo não refaz nada."""
@@ -365,6 +366,7 @@ def _salvar_nfes(pasta_validada, numeros, extra=()):
     return arquivos.salvar_originais(brutos + list(extra), pasta_validada, alvo, "nfe_saida", "2026-11")
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_pdf_do_atf_a_cada_50_notas_um_novo_arquivo(pasta_validada, pdf_de_uma_pagina):
     r = _salvar_nfes(pasta_validada, range(1, 102))  # 101 notas: 50 + 50 + 1
     pdfs = Path(r["pasta"]) / arquivos.PASTA_PDF
@@ -374,6 +376,7 @@ def test_pdf_do_atf_a_cada_50_notas_um_novo_arquivo(pasta_validada, pdf_de_uma_p
     assert [_paginas(pdfs / n) for n in nomes] == [50, 50, 1]
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_pdf_do_atf_nota_que_chega_depois_refaz_o_conjunto_e_vai_para_o_aviso(pasta_validada, pdf_de_uma_pagina, monkeypatch):
     monkeypatch.setattr(arquivos, "NOTAS_POR_PDF", 3)
     r = _salvar_nfes(pasta_validada, [1, 2, 3])
@@ -397,6 +400,7 @@ def test_pdf_do_atf_nota_que_chega_depois_refaz_o_conjunto_e_vai_para_o_aviso(pa
     assert len(list(Path(r["pasta_zip"]).glob("NF-e Saida 2026-11*.xml"))) == 5
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_pdf_do_atf_cancelamento_encolhe_o_conjunto_sem_deixar_arquivo_velho(pasta_validada, pdf_de_uma_pagina, monkeypatch):
     monkeypatch.setattr(arquivos, "NOTAS_POR_PDF", 2)
     r = _salvar_nfes(pasta_validada, [1, 2, 3])
@@ -412,6 +416,7 @@ def _aviso(r) -> str:
     return (Path(r["pasta"]) / arquivos.AVISO_DO_SISTEMA).read_text(encoding="utf-8-sig")
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_pdf_do_atf_queda_na_gravacao_do_aviso_nao_o_perde_na_reexecucao(pasta_validada, pdf_de_uma_pagina, monkeypatch):
     _salvar_nfes(pasta_validada, [1, 2, 3])
     original = arquivos.publicar_arquivo
@@ -430,6 +435,7 @@ def test_pdf_do_atf_queda_na_gravacao_do_aviso_nao_o_perde_na_reexecucao(pasta_v
     assert _paginas(Path(r["pasta"]) / arquivos.PASTA_PDF / "NF-e Saida - parte 1 de 1.pdf") == 5
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("conteudo", ["[]", "null", "lixo{", "", '{"chaves": 1}', '{"chaves": [], "sem_pdf": [], "depois": [{"chave": "x"}]}', None])
 def test_pdf_do_atf_registro_ilegivel_ou_apagado_nao_quebra_nem_apaga_o_aviso(pasta_validada, pdf_de_uma_pagina, conteudo):
     r = _salvar_nfes(pasta_validada, [1, 2])
@@ -448,6 +454,7 @@ def test_pdf_do_atf_registro_ilegivel_ou_apagado_nao_quebra_nem_apaga_o_aviso(pa
     assert _paginas(Path(r["pasta"]) / arquivos.PASTA_PDF / "NF-e Saida - parte 1 de 1.pdf") == 5
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_pdf_do_atf_pdf_ou_aviso_apagado_volta_na_proxima_execucao(pasta_validada, pdf_de_uma_pagina):
     _salvar_nfes(pasta_validada, [1, 2])
     r = _salvar_nfes(pasta_validada, [1, 2, 3])
@@ -458,6 +465,7 @@ def test_pdf_do_atf_pdf_ou_aviso_apagado_volta_na_proxima_execucao(pasta_validad
     assert chave(EMPRESA, numero=3) in _aviso(_salvar_nfes(pasta_validada, [1, 2, 3]))
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_pdf_do_atf_nota_tardia_cancelada_sai_do_aviso_e_todas_canceladas_limpa_o_conjunto(pasta_validada, pdf_de_uma_pagina):
     _salvar_nfes(pasta_validada, [1, 2])
     r = _salvar_nfes(pasta_validada, [1, 2, 3])
@@ -470,6 +478,7 @@ def test_pdf_do_atf_nota_tardia_cancelada_sai_do_aviso_e_todas_canceladas_limpa_
     assert r["notas"] == 0 and not list((Path(r["pasta"]) / arquivos.PASTA_PDF).glob("*"))  # nenhum PDF de nota cancelada
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_pdf_do_atf_sem_biblioteca_nao_apaga_o_conjunto_existente(pasta_validada, pdf_de_uma_pagina, monkeypatch):
     import pdf_fiscal
     r = _salvar_nfes(pasta_validada, [1, 2])
@@ -483,6 +492,7 @@ def test_pdf_do_atf_sem_biblioteca_nao_apaga_o_conjunto_existente(pasta_validada
     assert (pdfs / unico.name).read_bytes() == antes and [p.name for p in pdfs.glob("*.pdf")] == [unico.name]
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_pdf_do_atf_nota_sem_pdf_vai_para_o_aviso_e_e_tentada_de_novo(pasta_validada, monkeypatch):
     import pdf_fiscal
     from pypdf import PdfWriter

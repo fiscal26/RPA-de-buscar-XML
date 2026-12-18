@@ -18,6 +18,10 @@ from armazenamento import (ArmazenamentoOcupado, ContextoArmazenamento, Identida
 log = logging.getLogger(__name__)
 PASTA_ESTADO = "_diagnostico"
 ARQUIVOS = {"NF-e Saida": "drive-saida.json", "NF-e Entrada": "drive-entrada.json"}
+# PO-78-23: o DANFE agrupado da NF-e do ATF fica fora da V1 em todos os caminhos (tarefa, timer, planos persistidos,
+# reinício). Constante de código, não de config.json: o timer do systemd não lê a configuração do robô. O código fica
+# preservado para reativação futura; CT-e (DACTE), NFS-e e PDFs do Monitor não dependem desta chave.
+AGRUPADO_NFE_ATF = False
 
 
 def _caminho_pdf(relativo: str, tipo: str) -> tuple[str, str, str]:
@@ -146,6 +150,8 @@ def _plano_do_mes(pasta_mes: Path, tipo: str) -> dict | None:
 
 
 def reconciliacao_pendente(pasta_mes: Path, tipo: str) -> bool:
+    if not AGRUPADO_NFE_ATF:
+        return False  # plano antigo do agrupado não segura a entrega do XML (01-D)
     dados = _plano_do_mes(pasta_mes, tipo)
     return bool(dados and (dados["antigos"] or not dados["escopo_comprovado"]))
 
@@ -397,6 +403,9 @@ def _retirar(plano: Path, tipo: str, destino_mes: str, reserva: str) -> None:
 
 
 def reconciliar(raiz: Path, destino: str) -> int:
+    if not AGRUPADO_NFE_ATF:
+        # Nada é retirado, movido ou apagado no Drive; os planos persistidos ficam como evidência (01-D, C1/C2).
+        return 0
     erros = 0
     tipos_por_arquivo = {nome: tipo for tipo, nome in ARQUIVOS.items()}
     for candidato in (raiz / PASTA_CONTEXTOS).glob(f"*/*/sefaz_pb/*/*/{PASTA_ESTADO}/drive-*.json"):

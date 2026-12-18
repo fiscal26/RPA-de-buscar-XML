@@ -44,6 +44,7 @@ def _rodada(raiz: Path, anexos: list[tuple[str, bytes]], tipo="nfe_saida", org=O
     return r, raiz / r.pasta
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("inverter", [False, True])
 def test_xmls_divergentes_destacados_com_subtotal_e_pdf_consistentes(tmp_path_factory, inverter):
     raiz = tmp_path_factory.mktemp("xml")
@@ -80,6 +81,7 @@ def test_xmls_divergentes_destacados_com_subtotal_e_pdf_consistentes(tmp_path_fa
     assert aviso.read_bytes() == conteudo and len(list(xmls.glob("*.xml"))) == 2
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_conflito_tardio_preserva_pdf_e_aviso_de_outra_chave(tmp_path_factory):
     raiz = tmp_path_factory.mktemp("xml")
     a = nfe(numero=1, valor=100, itens=1)
@@ -110,6 +112,7 @@ def test_conflito_tardio_preserva_pdf_e_aviso_de_outra_chave(tmp_path_factory):
     assert ok.status == "concluido" and not (outro_escritorio / "Aviso do Sistema.txt").exists()
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_mesma_nota_com_outro_envelope_nao_vira_divergencia(tmp_path_factory):
     a = nfe(numero=1, valor=100, itens=1)
     nota = ET.fromstring(a).find("{*}NFe")
@@ -123,6 +126,7 @@ def test_mesma_nota_com_outro_envelope_nao_vira_divergencia(tmp_path_factory):
     assert not (empresa / "Aviso do Sistema.txt").exists()
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_xml_legado_sem_chave_corrente_nao_entra_na_apuracao(tmp_path_factory):
     raiz = tmp_path_factory.mktemp("xml")
     nota_atual = nfe(numero=1, valor=100, itens=1)
@@ -138,6 +142,7 @@ def test_xml_legado_sem_chave_corrente_nao_entra_na_apuracao(tmp_path_factory):
     assert legado.exists() and not (empresa / "Aviso do Sistema.txt").exists()
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("local", ["tipo", "raiz", "numerado"])
 def test_legado_da_chave_corrente_continua_localizavel(tmp_path_factory, local):
     raiz = tmp_path_factory.mktemp("xml")
@@ -173,6 +178,7 @@ def test_legado_da_chave_corrente_continua_localizavel(tmp_path_factory, local):
     assert chave("55", 2) in digitos and chave("55", 1) not in digitos
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("na_raiz", [False, True])
 def test_nome_legado_canonico_nao_promove_nota_de_outra_competencia(tmp_path_factory, na_raiz):
     raiz = tmp_path_factory.mktemp("xml")
@@ -213,6 +219,7 @@ def test_falha_ao_gravar_txt_mantem_pendencia_e_os_xmls(tmp_path_factory, monkey
     assert {p.read_bytes() for p in (empresa / "Conferir XML").rglob("*.xml")} == {a, b}
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_xml_vigente_alterado_regenera_danfe_da_mesma_chave(tmp_path_factory):
     raiz = tmp_path_factory.mktemp("xml")
     a, b = nfe(numero=1, valor=100, itens=1), nfe(numero=1, valor=150, itens=1)
@@ -229,6 +236,7 @@ def test_xml_vigente_alterado_regenera_danfe_da_mesma_chave(tmp_path_factory):
     assert (mes / "NF-e Saida 2026-11.zip").read_bytes() == _lote(b)[0][1]
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_conflito_permanece_sem_novos_anexos_mesmo_com_copia_indisponivel(tmp_path_factory):
     raiz = tmp_path_factory.mktemp("xml")
     a, b = nfe(numero=1, valor=100, itens=1), nfe(numero=1, valor=150, itens=1)
@@ -278,6 +286,7 @@ def test_respostas_incompativeis_permanecem_bloqueadas_sem_txt_e_sem_copia(tmp_p
     assert outra_empresa.status == "sem_notas"
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("legivel", [False, True])
 def test_conflito_retira_pdf_danificado_da_pasta_legada_e_mantem_aviso(tmp_path_factory, legivel):
     raiz = tmp_path_factory.mktemp("xml")
@@ -307,6 +316,7 @@ def test_conflito_retira_pdf_danificado_da_pasta_legada_e_mantem_aviso(tmp_path_
         assert aviso.count("PDF danificado retirado · 2026-11 · NF-e Saida") == 1
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("registro", ["integro", "ausente", "invalido"])
 def test_todas_as_chaves_divergentes_retiraram_o_lote_anterior(tmp_path_factory, registro):
     raiz = tmp_path_factory.mktemp("xml")
@@ -326,6 +336,7 @@ def test_todas_as_chaves_divergentes_retiraram_o_lote_anterior(tmp_path_factory,
     assert copia.read_bytes() == anterior
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_falha_parcial_de_renderizacao_durante_conferencia_nao_publica_grupo(tmp_path_factory, monkeypatch):
     raiz = tmp_path_factory.mktemp("xml")
     a, b = nfe(numero=1, valor=100, itens=1), nfe(numero=1, valor=150, itens=1)

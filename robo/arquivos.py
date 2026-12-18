@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import hashlib
+from contextlib import nullcontext
 import json
 import logging
 import lzma
@@ -658,7 +659,7 @@ def _registrar_divergencias(
         except (IdentidadeArmazenamentoInvalida, OSError):
             copias_destacadas = False
 
-    if nome_tipo in (TIPOS["nfe_saida"], TIPOS["nfe_entrada"]):
+    if nome_tipo in (TIPOS["nfe_saida"], TIPOS["nfe_entrada"]) and drive_pdfs.AGRUPADO_NFE_ATF:
         try:
             pasta = criar_subpasta_validada(empresa, PASTA_CONFERIR_XML, pasta_mes.name, min(divergencias))
             for pasta_tipo in pastas_do_tipo:
@@ -760,7 +761,7 @@ def _versoes_ja_destacadas(empresa: Path, pasta_mes: Path, nome_tipo: str, compe
 
 def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo: Alvo, tipo: str,
                      competencia: str, *, versoes_a_conferir: Sequence[tuple[str, bytes]] = (),
-                     periodo: tuple[date, date] | None = None) -> dict | None:
+                     periodo: tuple[date, date] | None = None, trava_publicacao=None) -> dict | None:
     """Guarda os anexos atribuídos à empresa como vieram (ZIP continua ZIP) soltos na pasta da competência
     ("<MMAAAA>/NF-e Saida 2026-11.zip") e mantém ao lado a pasta "<tipo> - R$ total" com os PDFs.
     Os totais são calculados pelo conteúdo, só com as notas do alvo. Um original ilegível (ZIP truncado, por
@@ -833,7 +834,7 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
     notas, valor = _total_conciliado(conciliadas)
     pasta_atual = _pasta_do_tipo(pasta_mes, nome_tipo)
     plano_drive = None
-    if GERAR_PDF and nome_tipo in drive_pdfs.ARQUIVOS:
+    if GERAR_PDF and drive_pdfs.AGRUPADO_NFE_ATF and nome_tipo in drive_pdfs.ARQUIVOS:
         pastas_anteriores = list(_pastas_do_tipo(pasta_mes, nome_tipo)) if divergencias else [pasta_atual]
         for anterior in pastas_anteriores:
             pasta_pdf = anterior / PASTA_PDF
@@ -855,12 +856,17 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
     relatorio = {"sem_pdf": [], "refeitos": []}  # o que o escritório não encontra em PDF e o que o robô refez
     try:
         pasta = criar_subpasta_validada(pasta_mes, pasta_atual.name)
-        if pasta.name != novo_nome:
-            pasta = renomear_subpasta_validada(pasta, novo_nome)
+        # 01-D (C4): antes do renome e sob a trava da publicação no Drive (a mesma do timer e da entrega por tarefa),
+        # para o PDF superado nunca aparecer no caminho novo nem ser listado pela cópia no meio da troca.
+        superadas = _partes_superadas(pasta, nome_tipo, conciliadas)
+        with (trava_publicacao or nullcontext)() if superadas else nullcontext():
+            _guardar_agrupado_superado(pasta, superadas)
+            if pasta.name != novo_nome:
+                pasta = renomear_subpasta_validada(pasta, novo_nome)
         if GERAR_PDF and (conferencia is None or conferencia["copias_destacadas"]):
             pdfs = gerar_pdfs(conciliadas, pasta / PASTA_PDF, nome_tipo, conflito=bool(divergencias), relatorio=relatorio,
                               canceladas=canceladas)
-            if conferencia or plano_drive:
+            if drive_pdfs.AGRUPADO_NFE_ATF and (conferencia or plano_drive):
                 chaves_pdf = {i.chave for i, _ in conciliadas if i.modelo == "55" and i.situacao in ("100", "150")}
                 if chaves_pdf:
                     pasta_pdf = pasta / PASTA_PDF
@@ -890,7 +896,7 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         conferencia["pdf_incompleto"] = True
     except Exception:  # biblioteca de PDF: os XML já estão gravados, o resultado do tipo não pode se perder
         log.exception("Falha ao gerar os PDFs de %s", nome_tipo)
-        relatorio["sem_pdf"] = [i.chave for i, _ in conciliadas if i.modelo in ("55", "57") and i.situacao in ("100", "150")]
+        relatorio["sem_pdf"] = [i.chave for i, _ in conciliadas if i.modelo in _MODELOS_COM_PDF() and i.situacao in ("100", "150")]
         if conferencia:
             conferencia["pdf_incompleto"] = True
     if conferencia and relatorio["sem_pdf"]:
@@ -901,6 +907,59 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
             "pdfs_cte_entrega": [f"{info.chave}.pdf" for info, _ in conciliadas
                                  if GERAR_PDF and info.modelo == "57" and info.situacao in ("100", "150")],
             "pdf_pendente": relatorio["sem_pdf"], "pdf_refeitos": relatorio["refeitos"]}
+
+
+def _MODELOS_COM_PDF() -> tuple[str, ...]:
+    """CT-e (57) sempre tem DACTE; NF-e (55) só com o DANFE agrupado ligado (PO-78-23)."""
+    return ("55", "57") if drive_pdfs.AGRUPADO_NFE_ATF else ("57",)
+
+
+AVISO_AGRUPADO_FORA = (
+    "AVISO DO SISTEMA\n\n"
+    "O DANFE agrupado das NF-e não é gerado nesta versão. O PDF anterior desta pasta não incluía as notas que chegaram "
+    "depois nem os cancelamentos posteriores, por isso saiu da pasta ativa no computador da LotiVisse. Nada foi apagado "
+    "no Drive: se uma cópia antiga estiver lá, confira pelos XMLs desta pasta, que são a referência.\n")
+
+
+def _partes_superadas(pasta_tipo: Path, nome_tipo: str, notas) -> list[Path]:
+    """01-D (C4). Com o agrupado desligado, as partes do DANFE agrupado antigo que não correspondem mais ao conjunto
+    atual (chaves ou XML diferentes). Só partes geradas pelo robô, com o hash conferido no registro: arquivo do
+    escritório não entra. Só lê; nada muda aqui."""
+    if drive_pdfs.AGRUPADO_NFE_ATF or nome_tipo not in (TIPOS["nfe_saida"], TIPOS["nfe_entrada"]):
+        return []
+    pasta_pdf = pasta_tipo / PASTA_PDF
+    if not pasta_pdf.is_dir():
+        return []
+    registro = _ler_registro(pasta_pdf)
+    if not registro:
+        return []
+    atuais = _assinaturas_xml_nfe(notas)
+    if set(registro["chaves"]) == set(atuais) and registro.get("xml_sha256") == atuais:
+        return []  # o PDF antigo ainda corresponde exatamente aos XMLs: continua válido
+    hashes = registro.get("partes_sha256") or {}
+    return [parte for parte in _partes_de_nfe(pasta_pdf, nome_tipo)
+            if hashes.get(parte.name) == hashlib.sha256(parte.read_bytes()).hexdigest()]
+
+
+def _guardar_agrupado_superado(pasta_tipo: Path, partes: list[Path]) -> list[Path]:
+    """01-D (C4). Leva as partes superadas para <tipo>/_diagnostico, que não vai ao Drive, e avisa o escritório.
+    Nada é retirado no Drive."""
+    guardadas = []
+    destino = None
+    for parte in partes:
+        destino = destino or criar_subpasta_validada(pasta_tipo, "_diagnostico", "danfe-agrupado-superado")
+        alvo, n = destino / parte.name, 1
+        while alvo.exists():
+            n += 1
+            alvo = destino / f"{parte.stem} ({n}){parte.suffix}"
+        parte.replace(arquivo_validado(destino, alvo.name))
+        guardadas.append(alvo)
+    if guardadas:
+        aviso = arquivo_validado(pasta_tipo, AVISO_DO_SISTEMA)
+        if not aviso.exists() or _aviso_e_do_robo(aviso):
+            publicar_arquivo(aviso, lambda tmp: tmp.write_text(AVISO_AGRUPADO_FORA, encoding="utf-8"))
+        log.warning("DANFE agrupado superado guardado fora da pasta ativa (%d parte(s)) em %s", len(guardadas), pasta_tipo)
+    return guardadas
 
 
 def _numero(chave: str) -> str:
@@ -918,7 +977,7 @@ def gerar_pdfs(notas: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: str, 
     novos = 0
     if nome_tipo in (TIPOS["cte_rem"], TIPOS["cte_dest"]):
         novos += _pdfs_individuais([(i, d) for i, d in autorizadas if i.modelo == "57"], pasta, relatorio)
-    if nome_tipo in (TIPOS["nfe_saida"], TIPOS["nfe_entrada"]):
+    if nome_tipo in (TIPOS["nfe_saida"], TIPOS["nfe_entrada"]) and drive_pdfs.AGRUPADO_NFE_ATF:
         nfes = sorted(((i, d) for i, d in autorizadas if i.modelo == "55"),
                       key=lambda x: (x[0].emissao, x[0].chave[22:34], x[0].chave))
         novos += _conjunto_de_nfe(nfes, pasta, nome_tipo, conflito=conflito, relatorio=relatorio,

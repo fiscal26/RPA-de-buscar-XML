@@ -39,6 +39,7 @@ def drive_local(tmp_path, monkeypatch):
     return copiar
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_divergencia_integral_so_retira_apos_confirmar_as_versoes_no_drive(tmp_path_factory, drive_local):
     raiz = tmp_path_factory.mktemp("div78")
     destino = tmp_path_factory.mktemp("dr78")
@@ -76,6 +77,7 @@ def test_divergencia_integral_so_retira_apos_confirmar_as_versoes_no_drive(tmp_p
     assert {p.read_bytes() for p in (destino / empresa.relative_to(raiz) / "Conferir XML").rglob("*.xml")} == {nota, versao}
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_substituto_some_durante_retirada_e_anterior_fica_recuperavel(tmp_path_factory, drive_local, monkeypatch):
     raiz = tmp_path_factory.mktemp("tro78")
     destino = tmp_path_factory.mktemp("dr78")
@@ -133,6 +135,7 @@ def test_substituto_some_durante_retirada_e_anterior_fica_recuperavel(tmp_path_f
     assert estados[-1]["status"] == "concluido"
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("parcial", [False, True])
 @pytest.mark.parametrize("cstat,notas,retirar", [
     (None, 0, False), ("215", 1, False), ("136", 1, False), ("135", 0, True), ("155", 0, True),
@@ -187,6 +190,7 @@ def test_copia_periodica_preserva_colisao_fora_da_janela_de_idade(tmp_path, driv
     assert conflito.read_bytes() == b"xml b"
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_plano_antigo_de_cancelamento_precisa_ser_revalidado(tmp_path_factory, drive_local):
     raiz = tmp_path_factory.mktemp("old78")
     destino = tmp_path_factory.mktemp("dr78")
@@ -213,6 +217,7 @@ def test_plano_antigo_de_cancelamento_precisa_ser_revalidado(tmp_path_factory, d
     assert plano.exists()
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 def test_tentativa_antiga_exibe_danfe_substituido_sem_republicar(tmp_path_factory, drive_local):
     raiz = tmp_path_factory.mktemp('atf')
     destino = tmp_path_factory.mktemp('drive')
@@ -245,6 +250,7 @@ def test_tentativa_antiga_exibe_danfe_substituido_sem_republicar(tmp_path_factor
     assert not list(publicador.fila.glob('*.json'))
 
 
+@pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("endereco_legado", [False, True])
 def test_tres_geracoes_com_parte_interrompida_convergem_no_drive(
     tmp_path_factory, drive_local, monkeypatch, endereco_legado,
