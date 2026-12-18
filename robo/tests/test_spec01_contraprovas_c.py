@@ -88,9 +88,13 @@ def _envelhecer(raiz: Path, minutos: int = 5):
             os.utime(arq, (limite, limite))
 
 
-def _reativar(raiz: Path):
-    suspensos.gravar(raiz, [A], agora=AGORA)
-    suspensos.gravar(raiz, [], agora=AGORA)
+def _reativar(raiz: Path, suspenso_ha_dias: int = 10):
+    """Suspensão começa `suspenso_ha_dias` antes do relógio real (a janela do reativado é contada dele) e termina agora.
+    Usar uma data fixa tornaria o oráculo dependente do dia em que a suíte roda."""
+    from datetime import datetime, timedelta, timezone
+    agora = datetime.now(timezone.utc)
+    suspensos.gravar(raiz, [A], agora=agora - timedelta(days=suspenso_ha_dias))
+    suspensos.gravar(raiz, [], agora=agora)
     assert suspensos.reativados_pendentes(raiz) == [A]
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
@@ -106,7 +110,7 @@ def test_cp_c2_copia_do_reativado_que_passa_de_30_s_nunca_conclui(tmp_path, monk
     grande.write_bytes(os.urandom(64 * 1024))
     antigo = time.time() - 60 * 86400
     os.utime(grande, (antigo, antigo))
-    exclusoes = _reativar(raiz)
+    exclusoes = _reativar(raiz, suspenso_ha_dias=70)  # o arquivo de 60 dias foi gravado durante a suspensão
     _envelhecer(raiz)
     destino = tmp_path / "drive"
     destino.mkdir()
@@ -118,7 +122,9 @@ def test_cp_c2_copia_do_reativado_que_passa_de_30_s_nunca_conclui(tmp_path, monk
     copiado = destino / grande.relative_to(raiz)
     print("no destino depois da interrupção:", copiado.stat().st_size if copiado.exists() else None, "de",
           grande.stat().st_size)
+    assert duracao > 30, "pré-condição: a cópia precisa durar mais que o limite antigo (senão o teste não prova nada)"
     assert falhou == 0, "cópia do reativado interrompida pelo timeout de 30 s de _rclone"
+    assert copiado.read_bytes() == grande.read_bytes() and suspensos.reativados_pendentes(raiz) == []
 
 
 @pytest.mark.skipif(not RCLONE.is_file(), reason="rclone indisponível")
