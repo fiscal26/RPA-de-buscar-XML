@@ -1580,8 +1580,15 @@ class Robo:
                 r = executar_monitor(self.cfg, m, self.privada, confirmar_reserva=confirmar_reserva)
             finally:
                 trava.release()
-        except nfe.ReservaMonitorPerdida:
-            log.info("   Monitor Fiscal de %s perdeu a reserva; nada mais é gravado nesta execução.", m["nome"])
+        except nfe.ReservaMonitorPerdida as erro:
+            if isinstance(erro.__cause__, ContratoPortalIndisponivel):
+                log.error("%s", erro.__cause__)
+                self.parar = True
+            elif isinstance(erro, nfe.ConfirmacaoIndisponivel):
+                log.warning("   Monitor Fiscal de %s: portal não confirmou a reserva (%s); nada mais é gravado e o NSU "
+                            "não avança nesta execução.", m["nome"], erro)
+            else:
+                log.info("   Monitor Fiscal de %s perdeu a reserva; nada mais é gravado nesta execução.", m["nome"])
             return
         except ContratoPortalIndisponivel as erro:
             log.error("%s", erro)

@@ -125,3 +125,126 @@ def test_reativacao_real_envia_o_guardado_alem_de_35_dias_so_do_reativado(raiz, 
     assert not any(x.startswith("_diagnostico/") or "/.v2-" in x for x in copiados)
     assert filtros == [copiados], "emulador diverge do rclone"
     assert suspensos.reativados_pendentes(raiz) == []
+
+
+# ------------------------------------------------------- a unidade do timer como o systemd a executa (oneshot)
+def _linhas_da_unidade() -> list[tuple[str, bool, str]]:
+    """(diretiva, ignora_falha, comando) de [Service] em servidor/drive.sh, na ordem, com continuações unidas."""
+    texto = (Path(__file__).resolve().parents[2] / "servidor" / "drive.sh").read_text(encoding="utf-8")
+    inicio = texto.index("[Service]")
+    unidade = texto[inicio:texto.index("\nEOF", inicio)].replace("\\\n", " ")
+    linhas = []
+    for linha in unidade.splitlines():
+        diretiva, _, comando = linha.partition("=")
+        if diretiva in ("ExecStartPre", "ExecStart", "ExecStopPost"):
+            linhas.append((diretiva, comando.startswith("-"), comando.lstrip("-")))
+    return linhas
+
+
+def _executar_unidade(raiz: Path, destino: Path, exclusoes: Path) -> tuple[bool, list[str]]:
+    """Semântica de Type=oneshot (systemd.service(5)): ExecStartPre e ExecStart em ordem; o primeiro que falha sem o
+    prefixo '-' encerra a sequência e a unidade falha; ExecStopPost roda sempre. Cada comando é executado pelos
+    mesmos pontos de entrada, com o destino local no lugar do Drive."""
+    falhou, rodados = False, []
+    for diretiva, ignora, comando in _linhas_da_unidade():
+        if falhou and diretiva != "ExecStopPost":
+            continue
+        if "mkdir -p" in comando:
+            codigo = 0
+        elif "--exclusoes-copia" in comando:
+            drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+            codigo = 0
+        elif "--reativados" in comando:
+            codigo = drive_pdfs.copiar_reativados(raiz, str(destino), exclusoes)
+        elif "/usr/bin/rclone copy" in comando:
+            try:
+                _timer(raiz, destino, exclusoes)
+                codigo = 0
+            except subprocess.CalledProcessError as erro:
+                codigo = erro.returncode
+        elif diretiva == "ExecStopPost" and "drive_pdfs.py" in comando:
+            codigo = drive_pdfs.reconciliar(raiz, str(destino))
+        else:
+            raise AssertionError(f"comando da unidade sem emulação: {comando}")
+        rodados.append(f"{diretiva}{'(-)' if ignora else ''}:{codigo}")
+        if codigo and not ignora and diretiva != "ExecStopPost":
+            falhou = True
+    return falhou, rodados
+
+
+def test_unidade_com_conflito_imutavel_em_outro_escritorio_entrega_o_guardado_do_reativado(raiz, tmp_path):
+    """B9-02: B tem um XML que já está no Drive com outro conteúdo (cópia periódica sai com 6). A foi reativado e
+    tem um XML de 60 dias guardado na VPS. O guardado de A chega na primeira execução, a unidade continua marcando a
+    falha da cópia periódica (nada escondido) e A sai da lista de pendentes."""
+    guardado = _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
+    conflito = _arquivo_do_escritorio(raiz, B, "substituido.xml")
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspensos.gravar(raiz, [], agora=AGORA)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    _envelhecer_minutos(raiz)
+    destino = tmp_path / "drive"
+    alvo = destino / conflito.relative_to(raiz)
+    alvo.parent.mkdir(parents=True)
+    alvo.write_bytes(b"versao anterior ja no Drive")
+    falhou, rodados = _executar_unidade(raiz, destino, exclusoes)
+    assert (destino / guardado.relative_to(raiz)).is_file(), rodados
+    assert falhou and "ExecStart:6" in rodados, "a falha da cópia periódica continua visível na unidade"
+    assert alvo.read_bytes() == b"versao anterior ja no Drive"
+    assert suspensos.reativados_pendentes(raiz) == []
+
+
+def test_reativado_com_conflito_imutavel_na_propria_pasta_conclui_e_entrega_o_resto(raiz, tmp_path, caplog):
+    guardado = _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
+    refeito = _arquivo_do_escritorio(raiz, A, "refeito.xml", dias=60)
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspensos.gravar(raiz, [], agora=AGORA)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+    destino = tmp_path / "drive"
+    alvo = destino / refeito.relative_to(raiz)
+    alvo.parent.mkdir(parents=True)
+    alvo.write_bytes(b"outra versao")
+    assert drive_pdfs.copiar_reativados(raiz, str(destino), exclusoes) == 0
+    assert (destino / guardado.relative_to(raiz)).is_file() and alvo.read_bytes() == b"outra versao"
+    assert suspensos.reativados_pendentes(raiz) == []
+    assert "não foram substituídos" in caplog.text and refeito.name in caplog.text
+
+
+def test_reativado_com_erro_que_nao_e_conflito_fica_pendente(raiz, tmp_path):
+    _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspensos.gravar(raiz, [], agora=AGORA)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+    destino = tmp_path / "nao-e-pasta"
+    destino.write_bytes(b"arquivo comum no lugar do destino")  # o rclone falha sem ser conflito --immutable
+    assert drive_pdfs.copiar_reativados(raiz, str(destino), exclusoes) == 1
+    assert suspensos.reativados_pendentes(raiz) == [A]
+
+
+def test_conflito_imutavel_reconhece_so_a_mensagem_do_rclone():
+    def erro(codigo, texto):
+        return subprocess.CalledProcessError(codigo, "rclone", stderr=texto)
+    msg = "2026/12/18 19:38:13 ERROR : a/x.xml: Source and destination exist but do not match: immutable file modified\n"
+    tail = "2026/12/18 19:38:13 ERROR : Can't retry any of the errors - not attempting retries\n"
+    assert drive_pdfs._so_conflitos_imutaveis(erro(6, msg + tail)) == ["a/x.xml"]
+    assert drive_pdfs._so_conflitos_imutaveis(erro(1, msg)) is None
+    assert drive_pdfs._so_conflitos_imutaveis(erro(6, msg + "2026 ERROR : b.xml: permission denied\n")) is None
+    assert drive_pdfs._so_conflitos_imutaveis(erro(6, tail)) is None
+
+
+def test_falha_do_passo_dos_reativados_nao_impede_a_copia_periodica(raiz, tmp_path, monkeypatch):
+    """B9-02 (outra metade): se a cópia do reativado falha (ou a trava vence), a cópia periódica dos demais roda."""
+    b = _arquivo_do_escritorio(raiz, B, "b.xml")
+    _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspensos.gravar(raiz, [], agora=AGORA)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    _envelhecer_minutos(raiz)
+    monkeypatch.setattr(drive_pdfs, "copiar_reativados", lambda *a: 1)
+    destino = tmp_path / "drive"
+    destino.mkdir()
+    falhou, rodados = _executar_unidade(raiz, destino, exclusoes)
+    assert (destino / b.relative_to(raiz)).is_file(), rodados
+    assert not falhou and "ExecStartPre(-):1" in rodados
+    assert suspensos.reativados_pendentes(raiz) == [A], "tenta de novo no próximo ciclo"

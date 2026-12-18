@@ -455,6 +455,25 @@ def escrever_exclusoes_copia(raiz: Path, destino: Path) -> None:
     publicar_arquivo(caminho, lambda temporario: temporario.write_text("".join(exclusoes), encoding="utf-8"))
 
 
+_CONFLITO_IMUTAVEL = "Source and destination exist but do not match: immutable file modified"
+
+
+def _so_conflitos_imutaveis(erro: subprocess.CalledProcessError) -> list[str] | None:
+    """Arquivos recusados pelo --immutable, se esse foi o único tipo de erro (rclone sai com 6); senão, None."""
+    if erro.returncode != 6:
+        return None
+    conflitos = []
+    for linha in str(erro.stderr or "").splitlines():
+        if " ERROR : " not in linha:
+            continue
+        caminho, _, mensagem = linha.split(" ERROR : ", 1)[1].partition(": ")
+        if mensagem.strip() == _CONFLITO_IMUTAVEL:
+            conflitos.append(caminho)
+        elif "Can't retry any of the errors" not in linha:
+            return None
+    return conflitos or None
+
+
 def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path) -> int:
     """PO-78-27 (C-01b 27-1): na reativação, uma cópia única da pasta v2 do escritório SEM a janela de 35 dias, para
     que o guardado durante a suspensão chegue ao Drive. Mantém --immutable/--checksum e as demais exclusões; o
@@ -477,6 +496,16 @@ def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path) -> int:
         try:
             _rclone("copy", str(raiz), remoto, "--filter-from", str(filtro), "--immutable", "--checksum",
                     "--no-traverse", "--min-age", "2m")
+        except subprocess.CalledProcessError as erro:
+            conflitos = _so_conflitos_imutaveis(erro)
+            if conflitos is None:
+                log.warning("Cópia do escritório reativado %s ficou para a próxima rodada: %s", org, erro)
+                falhou = 1
+                continue
+            # B9-02: arquivo que já está no Drive com outro conteúdo não é sobrescrito (--immutable) e não impede o
+            # resto; o conflito é o mesmo que a cópia periódica registra no drive.log.
+            log.warning("Escritório reativado %s: %d arquivo(s) já existem no Drive com outro conteúdo e não foram "
+                        "substituídos: %s", org, len(conflitos), "; ".join(conflitos[:20]))
         except (OSError, subprocess.SubprocessError) as erro:
             log.warning("Cópia do escritório reativado %s ficou para a próxima rodada: %s", org, erro)
             falhou = 1

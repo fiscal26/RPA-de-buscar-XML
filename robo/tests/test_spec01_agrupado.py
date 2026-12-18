@@ -305,7 +305,7 @@ def test_c4_com_parte_a_retirar_usa_a_trava_da_publicacao(tmp_path_factory, monk
     original = arquivos.renomear_subpasta_validada
     monkeypatch.setattr(arquivos, "renomear_subpasta_validada", lambda p, n: eventos.append("renome") or original(p, n))
     guardar = arquivos._guardar_agrupado_superado
-    monkeypatch.setattr(arquivos, "_guardar_agrupado_superado", lambda p, ps: eventos.append(("c4", len(ps))) or guardar(p, ps))
+    monkeypatch.setattr(arquivos, "_guardar_agrupado_superado", lambda p, ps, *resto: eventos.append(("c4", len(ps))) or guardar(p, ps, *resto))
 
     class Trava:
         def __enter__(self):
@@ -366,3 +366,30 @@ def test_robo_passa_a_trava_da_publicacao_ao_salvar(tmp_path, monkeypatch):
     executor._salvar_originais(T(), "nfe_saida", [])
     with vistos["trava_publicacao"]():
         assert (tmp_path / "_diagnostico" / entrega_drive.TRAVA_PUBLICACAO).is_file()
+
+
+def test_trava_ocupada_no_c4_nao_conclui_o_tipo_e_avisa_em_portugues(tmp_path_factory, monkeypatch, renderizador):
+    """B9-03: com a trava da publicação ocupada além da espera, o tipo não conclui com a pasta pelo total antigo;
+    a falha é transitória, com mensagem legível para o escritório, e os XMLs ficam salvos."""
+    from armazenamento import ArmazenamentoOcupado, trava_exclusiva
+    from test_rv78_integridade import COMP, EMPRESA, IE_EMPRESA, nfe_xml
+    raiz = tmp_path_factory.mktemp("ocup").resolve()
+    monkeypatch.setattr(arquivos, "GERAR_PDF", True)
+    monkeypatch.setattr(drive_pdfs, "AGRUPADO_NFE_ATF", True)
+    with abrir_empresa(raiz, CTX) as empresa:
+        _rodar(empresa, [1])
+        nome_antes = _pdfs(empresa).parent.name
+    monkeypatch.setattr(drive_pdfs, "AGRUPADO_NFE_ATF", False)
+    (raiz / "_diagnostico").mkdir(exist_ok=True)
+    alvo = arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_saida"])
+    with trava_exclusiva(raiz / "_diagnostico" / entrega_drive.TRAVA_PUBLICACAO):
+        with abrir_empresa(raiz, CTX) as empresa:
+            with pytest.raises(ArmazenamentoOcupado) as erro:
+                arquivos.salvar_originais([(f"{n}.xml", nfe_xml(n, 10.0)) for n in (1, 2)], empresa, alvo, "nfe_saida",
+                                          COMP, trava_publicacao=lambda: entrega_drive.trava_publicacao(raiz, espera=0))
+            assert _pdfs(empresa).parent.name == nome_antes  # nada reorganizado pela metade
+            assert len(list(_pdfs(empresa).glob("* - parte *.pdf"))) == 1
+            mes = _pdfs(empresa).parents[1]
+            salvos = b"".join(p.read_bytes() for p in mes.iterdir() if p.is_file() and p.suffix in (".xml", ".zip"))
+    assert nfe_xml(2, 10.0) in salvos or b"2.xml" in salvos, "a mensagem diz que os XMLs estão salvos"
+    assert "Google Drive" in str(erro.value) and "XMLs já estão salvos" in str(erro.value)

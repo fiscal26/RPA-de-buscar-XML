@@ -35,6 +35,8 @@ TIPOS_NFE = {'nfe_saida': 'NF-e Saida', 'nfe_entrada': 'NF-e Entrada'}
 
 TRAVA_PUBLICACAO = 'publicacao-drive.lock'
 ESPERA_TRAVA_SEGUNDOS = 60  # a mesma do timer (flock -w 60 em servidor/drive.sh)
+OCUPADO_PUBLICACAO = ('O envio ao Google Drive estava em andamento e a pasta desta competência não pôde ser '
+                      'reorganizada agora. Os XMLs já estão salvos; agende de novo para concluir.')
 
 
 @contextmanager
@@ -46,9 +48,9 @@ def trava_publicacao(raiz, espera: float = ESPERA_TRAVA_SEGUNDOS, dormir=time.sl
         try:
             trava = trava_exclusiva(diagnostico / TRAVA_PUBLICACAO)
             trava.__enter__()
-        except ArmazenamentoOcupado:
+        except ArmazenamentoOcupado as erro:
             if relogio() >= limite:
-                raise
+                raise ArmazenamentoOcupado(OCUPADO_PUBLICACAO) from erro
             dormir(1)
             continue
         try:

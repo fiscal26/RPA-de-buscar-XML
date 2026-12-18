@@ -240,8 +240,9 @@ def test_reativacao_respeita_exclusoes_dos_planos(raiz, monkeypatch):
 def test_drive_sh_tem_o_passo_de_reativados_sob_a_mesma_trava():
     texto = (Path(__file__).resolve().parents[2] / "servidor" / "drive.sh").read_text(encoding="utf-8")
     linha = next(x for x in texto.splitlines() if "--reativados" in x)
-    assert linha.startswith("ExecStart=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock")
-    assert texto.index("--max-age 35d") < texto.index("--reativados") < texto.index("ExecStopPost")
+    # B9-02: antes da cópia periódica e com "-" (a falha de um não impede o outro); depois das exclusões que ele lê
+    assert linha.startswith("ExecStartPre=-/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock")
+    assert texto.index("--exclusoes-copia") < texto.index("--reativados") < texto.index("--max-age 35d")
 
 
 # ------------------------------------------------------------------------------------- robô
@@ -303,3 +304,52 @@ def test_motivo_indisponivel_nao_impede_a_suspensao(raiz):
     entrega.registrar(tarefa, {"detalhes": {}}, {})
     entrega.processar(lambda t, campos: False, motivo=lambda t: (_ for _ in ()).throw(RuntimeError("404")))
     assert (entrega.suspensas / f"{tarefa['tentativa_id']}.json").is_file()
+
+
+def test_robo_grava_a_lista_antes_de_iniciar_qualquer_fila(monkeypatch, tmp_path):
+    """27-3 (B9-05/S9): a lista sai do banco na partida, antes do primeiro ciclo de qualquer fila ou da entrega."""
+    import robo_xml
+    eventos = []
+
+    class Fio:
+        def __init__(self, *a, name=None, **k):
+            self.nome = name
+
+        def start(self):
+            eventos.append(("fio", self.nome))
+    monkeypatch.setattr(robo_xml.threading, "Thread", Fio)
+    robo = robo_xml.Robo.__new__(robo_xml.Robo)
+    robo.nome, robo.parar, robo.entrega_drive = "teste", True, object()
+    robo.cfg = {"pastas": {"destino": str(tmp_path)},
+                "portal": {"filas": ["nfse"], "monitor_nfe": True, "monitor_nfce": True, "intervalo_segundos": 0}}
+
+    class Portal:
+        url = "https://banco.invalid"
+        pegar_lote_nfse = pegar_monitor = pegar_nfce = None
+    robo.portal = Portal()
+    robo._gravar_suspensos = lambda: eventos.append("lista")
+    try:
+        robo.rodar()
+    except Exception:
+        pass  # o que vem depois do laço não interessa aqui
+    assert eventos and eventos[0] == "lista" and len(eventos) > 1, eventos
+
+
+def test_gravacao_da_lista_e_atomica(raiz, monkeypatch):
+    """27-2 (B9-05/S10): uma queda na troca do arquivo mantém a lista anterior inteira e não deixa temporário."""
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    lista = raiz / "_diagnostico" / suspensos.LISTA
+    antes = lista.read_bytes()
+    original = Path.replace
+
+    def falhar(self, alvo):
+        if Path(alvo).name == suspensos.LISTA:
+            raise OSError("queda no meio da troca")
+        return original(self, alvo)
+    monkeypatch.setattr(Path, "replace", falhar)
+    with pytest.raises(OSError):
+        suspensos.gravar(raiz, [A, B], agora=AGORA)
+    monkeypatch.setattr(Path, "replace", original)
+    assert lista.read_bytes() == antes
+    assert suspensos.ler(lista)["suspensos"] == [A]
+    assert not [p for p in lista.parent.iterdir() if p.name.startswith(".v2-")]

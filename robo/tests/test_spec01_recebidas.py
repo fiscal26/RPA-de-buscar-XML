@@ -293,3 +293,87 @@ def test_rpc_nova_ausente_no_banco_para_o_robo_com_aviso_claro(monkeypatch, rpc)
     p = robo_xml.Portal("https://banco.invalid", "chave-ficticia")
     with pytest.raises(robo_xml.ContratoPortalIndisponivel):
         (p.confirmar_monitor if rpc == "xml_nfe_confirmar" else p.devolver_monitor)(_m("m1"))
+
+
+class _PortalQueFalha(_Portal):
+    def __init__(self, erro):
+        super().__init__()
+        self.erro, self.chamadas = erro, 0
+
+    def confirmar_monitor(self, m):
+        self.chamadas += 1
+        if self.chamadas > 1:
+            raise self.erro
+        return True
+
+
+@pytest.mark.parametrize("contrato", [False, True])
+def test_falha_do_portal_na_confirmacao_do_meio_nao_conclui_e_404_para_o_robo(monkeypatch, contrato):
+    """B9-01: falha do portal ao confirmar (5xx, rede) vira ConfirmacaoIndisponivel: nada é concluído (o NSU do banco
+    não avança). Se a causa for o contrato ausente (404, ordem de implantação), o robô para, como no início."""
+    import robo_xml
+    erro = robo_xml.ContratoPortalIndisponivel("xml_nfe_confirmar ausente") if contrato else RuntimeError("503")
+
+    def executar(cfg, m, privada, *, confirmar_reserva=None):
+        nfe._confirmador(confirmar_reserva)(forcar=True)  # como antes de uma gravação ou ciência
+        raise AssertionError("não poderia seguir sem confirmação")
+    monkeypatch.setattr(robo_xml, "executar_monitor", executar)
+    portal = _PortalQueFalha(erro)
+    robo = _robo(portal)
+    robo._um_monitor(_m("m1"))
+    assert portal.chamadas == 2 and not portal.concluidos
+    assert robo.parar is contrato
+
+
+def test_confirmador_transforma_excecao_do_portal_e_mantem_a_causa():
+    erro = RuntimeError("POST xml_nfe_confirmar -> 503")
+
+    def confirmar():
+        raise erro
+    with pytest.raises(nfe.ConfirmacaoIndisponivel) as e:
+        nfe._confirmador(confirmar)(forcar=True)
+    assert e.value.__cause__ is erro and isinstance(e.value, nfe.ReservaMonitorPerdida)
+
+
+def test_ciencia_confirma_mesmo_logo_depois_de_uma_gravacao_confirmada(tmp_path, monkeypatch):
+    """C-5 (B9-05/R2): a confirmação antes da ciência não segue o limite de 30 s das gravações. Relógio parado: a
+    gravação da nota 1 confirma; a ciência da nota 2 (só resumo) confirma de novo; a gravação da nota 2 depois, não."""
+    from cryptography.hazmat.primitives.serialization import pkcs12  # noqa: F401
+    pfx = _pfx(f"PADARIA CENTRAL LTDA:{DEST}")
+    amb = AmbienteFalso({0: ret_dist("138", 2, 2, [doczip(1, "procNFe_v4.00.xsd", proc_nfe(1)),
+                                                    doczip(2, "resNFe_v1.01.xsd", res_nfe(2))])},
+                        por_chave={chave(2): proc_nfe(2)})
+    original = nfe._confirmador
+    monkeypatch.setattr(nfe, "_confirmador", lambda c, relogio=None: original(c, relogio=lambda: 0.0))
+    ordem = []
+    nfe.monitorar(_cliente(amb, pfx), 0, tmp_path, contexto_recebidas(), pdf=False,
+                  confirmar_reserva=lambda: ordem.append(len(amb.eventos)) or True)
+    assert len(amb.eventos) == 1 and ordem == [0, 0], "uma antes da gravação e outra imediatamente antes da ciência"
+
+
+def test_evento_nao_e_gravado_com_a_reserva_perdida(tmp_path):
+    """B9-05/R4: a gravação de evento (CC-e, cancelamento) também confirma antes."""
+    amb = AmbienteFalso({0: ret_dist("138", 1, 1, [doczip(1, "procEventoNFe_v1.00.xsd", proc_evento(1, "110110"))])})
+    with pytest.raises(nfe.ReservaMonitorPerdida):
+        nfe.monitorar(_cliente(amb), 0, tmp_path, contexto_recebidas(), pdf=False, confirmar_reserva=lambda: False)
+    assert not list(tmp_path.rglob("*.xml"))
+    amb2 = AmbienteFalso({0: ret_dist("138", 1, 1, [doczip(1, "procEventoNFe_v1.00.xsd", proc_evento(1, "110110"))])})
+    nfe.monitorar(_cliente(amb2), 0, tmp_path, contexto_recebidas(), pdf=False, confirmar_reserva=lambda: True)
+    assert list(tmp_path.rglob("*-110110-1.xml")), "controle: com a reserva válida o evento é gravado"
+
+
+def test_robo_parando_recusa_a_confirmacao_mesmo_com_o_portal_confirmando(monkeypatch):
+    """B9-05/R17: ao parar o robô, nenhuma gravação nova (a confirmação passa a ser recusada localmente)."""
+    import robo_xml
+    portal = _Portal()
+    robo = _robo(portal)
+    respostas = []
+
+    def executar(cfg, m, privada, *, confirmar_reserva=None):
+        respostas.append(confirmar_reserva())
+        robo.parar = True
+        respostas.append(confirmar_reserva())
+        raise nfe.ReservaMonitorPerdida
+    monkeypatch.setattr(robo_xml, "executar_monitor", executar)
+    robo._um_monitor(_m("m1"))
+    assert respostas == [True, False] and not portal.concluidos

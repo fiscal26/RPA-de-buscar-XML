@@ -53,6 +53,12 @@ class ReservaMonitorPerdida(Exception):
     """A tentativa deixou de valer (venceu, outra execução reservou ou o escritório foi suspenso): nenhum efeito novo."""
 
 
+class ConfirmacaoIndisponivel(ReservaMonitorPerdida):
+    """O portal não respondeu à confirmação (5xx, rede, resposta ilegível). Sem confirmação não há efeito novo: a rodada
+    termina sem concluir, e o NSU do banco não avança (o que já foi gravado volta e é idempotente). A causa original
+    fica em __cause__ (ex.: ContratoPortalIndisponivel, que para o robô)."""
+
+
 class ErroSefaz(Exception):
     pass
 
@@ -617,7 +623,13 @@ def _confirmador(confirmar_reserva, relogio=time.monotonic):
             return
         agora = relogio()
         if forcar or ultima[0] is None or agora - ultima[0] >= CONFIRMAR_A_CADA_SEGUNDOS:
-            if not confirmar_reserva():
+            try:
+                ok = confirmar_reserva()
+            except ReservaMonitorPerdida:
+                raise
+            except Exception as erro:  # nunca cair no "documento estranho" de _guardar_documento (B9-01)
+                raise ConfirmacaoIndisponivel(str(erro)) from erro
+            if not ok:
                 raise ReservaMonitorPerdida
             ultima[0] = agora
     return confirmar

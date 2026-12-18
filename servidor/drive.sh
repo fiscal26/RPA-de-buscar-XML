@@ -82,11 +82,14 @@ EnvironmentFile=/etc/lotivisse/xml-drive.env
 # --no-traverse: consulta cada caminho no destino para que a janela de idade não esconda arquivos do escritório
 ExecStartPre=/usr/bin/mkdir -p /home/lotivisse/xml/arquivos/_diagnostico
 ExecStartPre=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --exclusoes-copia /home/lotivisse/xml/arquivos /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt
+# PO-78-27: escritório reativado recebe uma cópia única da pasta v2 sem a janela de 35 dias (o que ficou na VPS).
+# Roda antes da cópia periódica e com "-": uma falha da cópia periódica (ex.: conflito --immutable em qualquer
+# escritório, código 6) não o impede, e uma falha dele não impede a cópia; o escritório fica pendente e volta no
+# próximo ciclo (B9-02). Depois das exclusões, que ele lê.
+ExecStartPre=-/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --reativados /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt
 ExecStart=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/rclone copy /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" --immutable --checksum --no-traverse --min-age 2m --max-age 35d --exclude "_diagnostico/**" --exclude ".v2-*" \
   --exclude-from /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt \
   --log-file /home/lotivisse/xml/drive.log --log-level NOTICE
-# PO-78-27: escritório reativado recebe uma cópia única da pasta v2 sem a janela de 35 dias (o que ficou na VPS)
-ExecStart=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --reativados /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt
 ExecStopPost=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}"
 EOF
 cat > /etc/systemd/system/lotivisse-xml-drive.timer <<'EOF'

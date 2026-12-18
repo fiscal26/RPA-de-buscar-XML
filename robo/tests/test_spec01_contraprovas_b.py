@@ -22,7 +22,7 @@ ORG_B = "0b0b0b0b-1111-4222-8333-444444444444"
 
 
 # ---------------------------------------------------------------- recebidas: confirmação com falha do portal
-@pytest.mark.xfail(strict=True, reason="B9-01 (P1): falha do portal ao confirmar é engolida e o NSU avança sem o arquivo")
+
 @pytest.mark.parametrize("erro", [RuntimeError("POST /rest/v1/rpc/xml_nfe_confirmar -> 503: indisponivel"),
                                   ValueError("resposta do portal ilegível")])
 def test_falha_do_portal_ao_confirmar_antes_da_gravacao_nao_pula_o_nsu(tmp_path, erro):
@@ -132,7 +132,6 @@ def test_lista_corrompida_depois_de_valida_mantem_a_ultima_e_nao_deduz_reativaca
     # Consequência registrada: A foi reativado no banco, mas a reativação não é detectada (cópia única perdida).
 
 
-@pytest.mark.xfail(strict=True, reason="B9-06 (P3): gerado_em sem fuso passa na validação e derruba a cópia")
 def test_lista_com_gerado_em_sem_fuso_nao_derruba_a_copia(tmp_path):
     """gerado_em sem fuso (naive) e agora com fuso: a subtração levanta TypeError fora do tratamento."""
     diag = tmp_path / "_diagnostico"
@@ -251,7 +250,6 @@ def _agrupado_antigo(raiz, monkeypatch):
     return parte.name, nome_antes
 
 
-@pytest.mark.xfail(strict=True, reason="B9-03 (P2): trava ocupada cai no except genérico e o tipo conclui sem C4 nem renome")
 def test_c4_com_a_trava_da_publicacao_ocupada_nao_conclui_como_se_tivesse_renomeado(tmp_path_factory, monkeypatch,
                                                                                    renderizador_b):
     """O timer segura publicacao-drive.lock por mais que a espera (rclone copy longo). Oráculo: ou o tipo não conclui
@@ -281,7 +279,6 @@ def test_c4_com_a_trava_da_publicacao_ocupada_nao_conclui_como_se_tivesse_renome
         f"concluiu com a pasta antiga '{pasta.name}' e o DANFE superado ativo (r['notas']={r['notas']})"
 
 
-@pytest.mark.xfail(strict=True, reason="B9-04 (P2): sem registro legível o PDF antigo vai ao caminho renomeado sem aviso")
 def test_c4_com_registro_do_agrupado_ilegivel_avisa_que_o_pdf_pode_estar_superado(tmp_path_factory, monkeypatch,
                                                                                  renderizador_b):
     """Registro do agrupado corrompido: o C4 não prova autoria e mantém a parte (correto pelo desenho). Oráculo
@@ -304,7 +301,6 @@ def test_c4_com_registro_do_agrupado_ilegivel_avisa_que_o_pdf_pode_estar_superad
             "PDF agrupado antigo (só a nota 1) segue ativo na pasta renomeada sem nenhum aviso"
 
 
-@pytest.mark.xfail(strict=True, reason="B9-04 (P2): registro sem hash leva o PDF antigo ao caminho renomeado sem aviso")
 def test_c4_com_registro_legado_sem_hash_avisa_que_o_pdf_pode_estar_superado(tmp_path_factory, monkeypatch,
                                                                             renderizador_b):
     """Registro de versão anterior sem partes_sha256 (caso G2 da suíte): o C4 mantém a parte (sem prova de autoria).

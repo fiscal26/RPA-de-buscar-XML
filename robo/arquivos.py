@@ -26,7 +26,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 import drive_pdfs
-from armazenamento import (IdentidadeArmazenamentoInvalida, arquivo_validado, criar_subpasta_validada,
+from armazenamento import (ArmazenamentoOcupado, IdentidadeArmazenamentoInvalida, arquivo_validado, criar_subpasta_validada,
                            pasta_da_competencia, publicar_arquivo, renomear_subpasta_validada,
                            subpasta_existente_validada)
 from xml.etree import ElementTree as ET
@@ -858,9 +858,9 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         pasta = criar_subpasta_validada(pasta_mes, pasta_atual.name)
         # 01-D (C4): antes do renome e sob a trava da publicação no Drive (a mesma do timer e da entrega por tarefa),
         # para o PDF superado nunca aparecer no caminho novo nem ser listado pela cópia no meio da troca.
-        superadas = _partes_superadas(pasta, nome_tipo, conciliadas)
+        superadas, duvidosas = _partes_superadas(pasta, nome_tipo, conciliadas)
         with (trava_publicacao or nullcontext)() if superadas else nullcontext():
-            _guardar_agrupado_superado(pasta, superadas)
+            _guardar_agrupado_superado(pasta, superadas, duvidosas)
             if pasta.name != novo_nome:
                 pasta = renomear_subpasta_validada(pasta, novo_nome)
         if GERAR_PDF and (conferencia is None or conferencia["copias_destacadas"]):
@@ -894,6 +894,8 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
             raise
         # Os XMLs já estão preservados. Mesmo que o novo PDF falhe, transmitir a pendência ao portal.
         conferencia["pdf_incompleto"] = True
+    except ArmazenamentoOcupado:
+        raise  # B9-03: trava da publicação ocupada é transitória; o tipo não conclui com a pasta pelo total antigo
     except Exception:  # biblioteca de PDF: os XML já estão gravados, o resultado do tipo não pode se perder
         log.exception("Falha ao gerar os PDFs de %s", nome_tipo)
         relatorio["sem_pdf"] = [i.chave for i, _ in conciliadas if i.modelo in _MODELOS_COM_PDF() and i.situacao in ("100", "150")]
@@ -919,31 +921,37 @@ AVISO_AGRUPADO_FORA = (
     "O DANFE agrupado das NF-e não é gerado nesta versão. O PDF anterior desta pasta não incluía as notas que chegaram "
     "depois nem os cancelamentos posteriores, por isso saiu da pasta ativa no computador da LotiVisse. Nada foi apagado "
     "no Drive: se uma cópia antiga estiver lá, confira pelos XMLs desta pasta, que são a referência.\n")
+AVISO_AGRUPADO_MANTIDO = (
+    "O DANFE agrupado das NF-e não é gerado nesta versão. O PDF desta pasta é de uma execução anterior e pode não "
+    "incluir as notas que chegaram depois nem os cancelamentos posteriores. Ele foi mantido porque o robô não "
+    "conseguiu confirmar que foi gerado por ele. Confira pelos XMLs desta pasta, que são a referência.\n")
 
 
-def _partes_superadas(pasta_tipo: Path, nome_tipo: str, notas) -> list[Path]:
-    """01-D (C4). Com o agrupado desligado, as partes do DANFE agrupado antigo que não correspondem mais ao conjunto
-    atual (chaves ou XML diferentes). Só partes geradas pelo robô, com o hash conferido no registro: arquivo do
-    escritório não entra. Só lê; nada muda aqui."""
+def _partes_superadas(pasta_tipo: Path, nome_tipo: str, notas) -> tuple[list[Path], list[Path]]:
+    """01-D (C4). Com o agrupado desligado: (superadas, duvidosas). Superadas são partes do DANFE agrupado antigo que
+    não correspondem mais ao conjunto atual (chaves ou XML diferentes) e que o robô prova ter gerado (hash no
+    registro): estas saem da pasta ativa. Duvidosas têm o nome das partes do agrupado, mas sem essa prova (registro
+    ausente, ilegível ou sem hash) e sem prova de que ainda valem: ficam onde estão, com aviso (B9-04). Só lê."""
     if drive_pdfs.AGRUPADO_NFE_ATF or nome_tipo not in (TIPOS["nfe_saida"], TIPOS["nfe_entrada"]):
-        return []
+        return [], []
     pasta_pdf = pasta_tipo / PASTA_PDF
     if not pasta_pdf.is_dir():
-        return []
+        return [], []
+    partes = _partes_de_nfe(pasta_pdf, nome_tipo)
     registro = _ler_registro(pasta_pdf)
     if not registro:
-        return []
+        return [], partes
     atuais = _assinaturas_xml_nfe(notas)
     if set(registro["chaves"]) == set(atuais) and registro.get("xml_sha256") == atuais:
-        return []  # o PDF antigo ainda corresponde exatamente aos XMLs: continua válido
+        return [], []  # o PDF antigo ainda corresponde exatamente aos XMLs: continua válido
     hashes = registro.get("partes_sha256") or {}
-    return [parte for parte in _partes_de_nfe(pasta_pdf, nome_tipo)
-            if hashes.get(parte.name) == hashlib.sha256(parte.read_bytes()).hexdigest()]
+    superadas = [parte for parte in partes if hashes.get(parte.name) == hashlib.sha256(parte.read_bytes()).hexdigest()]
+    return superadas, [parte for parte in partes if parte not in superadas]
 
 
-def _guardar_agrupado_superado(pasta_tipo: Path, partes: list[Path]) -> list[Path]:
-    """01-D (C4). Leva as partes superadas para <tipo>/_diagnostico, que não vai ao Drive, e avisa o escritório.
-    Nada é retirado no Drive."""
+def _guardar_agrupado_superado(pasta_tipo: Path, partes: list[Path], duvidosas: list[Path] = ()) -> list[Path]:
+    """01-D (C4). Leva as partes superadas para <tipo>/_diagnostico, que não vai ao Drive, e avisa o escritório;
+    as duvidosas ficam e também recebem aviso. Nada é retirado no Drive."""
     guardadas = []
     destino = None
     for parte in partes:
@@ -954,11 +962,19 @@ def _guardar_agrupado_superado(pasta_tipo: Path, partes: list[Path]) -> list[Pat
             alvo = destino / f"{parte.stem} ({n}){parte.suffix}"
         parte.replace(arquivo_validado(destino, alvo.name))
         guardadas.append(alvo)
-    if guardadas:
+    if guardadas or duvidosas:
+        texto = AVISO_AGRUPADO_FORA if guardadas else "AVISO DO SISTEMA\n\n"
+        if duvidosas:
+            texto += ("\n" if guardadas else "") + AVISO_AGRUPADO_MANTIDO
         aviso = arquivo_validado(pasta_tipo, AVISO_DO_SISTEMA)
-        if not aviso.exists() or _aviso_e_do_robo(aviso):
-            publicar_arquivo(aviso, lambda tmp: tmp.write_text(AVISO_AGRUPADO_FORA, encoding="utf-8"))
-        log.warning("DANFE agrupado superado guardado fora da pasta ativa (%d parte(s)) em %s", len(guardadas), pasta_tipo)
+        if not aviso.exists() or (_aviso_e_do_robo(aviso) and aviso.read_text(encoding="utf-8-sig") != texto):
+            publicar_arquivo(aviso, lambda tmp: tmp.write_text(texto, encoding="utf-8"))
+        if guardadas:
+            log.warning("DANFE agrupado superado guardado fora da pasta ativa (%d parte(s)) em %s", len(guardadas),
+                        pasta_tipo)
+        if duvidosas:
+            log.warning("DANFE agrupado antigo sem prova de autoria mantido com aviso (%d parte(s)) em %s",
+                        len(duvidosas), pasta_tipo)
     return guardadas
 
 

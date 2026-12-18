@@ -110,7 +110,10 @@ def suspensos_para_copia(raiz: str | Path, agora: datetime | None = None) -> lis
             return None
         log.warning("Lista de escritórios suspensos ausente; usando a última válida (%s).", reserva["gerado_em"])
         return reserva["suspensos"]
-    idade = (agora or datetime.now(timezone.utc)) - datetime.fromisoformat(atual["gerado_em"])
+    gerado = datetime.fromisoformat(atual["gerado_em"])
+    if gerado.tzinfo is None:  # B9-06: o robô grava em UTC; sem fuso (edição manual), lê como UTC e não derruba a cópia
+        gerado = gerado.replace(tzinfo=timezone.utc)
+    idade = (agora or datetime.now(timezone.utc)) - gerado
     if idade.total_seconds() > IDADE_AVISO_MINUTOS * 60:
         log.warning("Lista de escritórios suspensos com %d min (o robô está parado?).", idade.total_seconds() // 60)
     gravar_json_atomico(ultima, atual)
