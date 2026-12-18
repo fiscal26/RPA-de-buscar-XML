@@ -340,7 +340,7 @@ def test_unidade_do_timer_com_conflito_imutavel_em_outro_escritorio_ainda_entreg
     import subprocess
     import time
     from pathlib import Path
-    from test_spec01_suspensos import A, AGORA, B, _arquivo_do_escritorio
+    from test_spec01_suspensos import A, AGORA, B, _arquivo_do_escritorio, suspenso_ha_70_dias
     from test_spec01_suspensos_rclone import _timer
     config = tmp_path / "rclone.conf"
     config.touch()
@@ -362,7 +362,7 @@ def test_unidade_do_timer_com_conflito_imutavel_em_outro_escritorio_ainda_entreg
     raiz = tmp_path_factory.mktemp("r")
     guardado = _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
     conflito = _arquivo_do_escritorio(raiz, B, "substituido.xml")
-    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspenso_ha_70_dias(raiz, [A])  # C10-P2-02: o guardado de 60 dias foi gravado durante a suspensão
     suspensos.gravar(raiz, [], agora=AGORA)  # A reativado
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     limite = time.time() - 300
@@ -395,16 +395,13 @@ def test_unidade_do_timer_com_conflito_imutavel_em_outro_escritorio_ainda_entreg
     assert alvo.read_bytes() == b"versao anterior ja no Drive"
 
 
-@pytest.mark.xfail(strict=True, reason="B9-10 (P2): _rclone tem timeout de 30 s; a cópia do reativado é morta no meio, "
-                                       "deixa arquivo truncado no destino (backend local) e a regra do --immutable "
-                                       "conclui a reativação com ele")
 @pytest.mark.skipif(not __import__("pathlib").Path("/usr/bin/rclone").is_file(), reason="rclone indisponível")
 def test_reativado_com_acervo_grande_e_destino_lento_conclui_so_com_copia_integra(tmp_path_factory, tmp_path, monkeypatch):
     """Destino lento emulado com RCLONE_BWLIMIT (o Drive real aceita poucos arquivos por segundo). Oráculo: quando o
     escritório sai da lista de reativados, todo arquivo guardado dele está no destino com os mesmos bytes da VPS."""
     import os
     import time
-    from test_spec01_suspensos import A, AGORA, _arquivo_do_escritorio
+    from test_spec01_suspensos import A, AGORA, _arquivo_do_escritorio, suspenso_ha_70_dias
     config = tmp_path / "rclone.conf"
     config.touch()
     monkeypatch.setenv("RCLONE_CONFIG", str(config))
@@ -417,7 +414,7 @@ def test_reativado_com_acervo_grande_e_destino_lento_conclui_so_com_copia_integr
         antigo = time.time() - 60 * 86400
         os.utime(p, (antigo, antigo))
         guardados.append(p)
-    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspenso_ha_70_dias(raiz, [A])  # C10-P2-02: o guardado de 60 dias foi gravado durante a suspensão
     suspensos.gravar(raiz, [], agora=AGORA)
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
