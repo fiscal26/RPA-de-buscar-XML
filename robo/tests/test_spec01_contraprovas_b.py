@@ -393,3 +393,41 @@ def test_unidade_do_timer_com_conflito_imutavel_em_outro_escritorio_ainda_entreg
     assert ("copia", 6) in codigos, f"pré-condição: o conflito --immutable faz a cópia periódica sair com 6: {codigos}"
     assert (destino / guardado.relative_to(raiz)).is_file(), f"guardado do reativado nunca chega ao Drive: {codigos}"
     assert alvo.read_bytes() == b"versao anterior ja no Drive"
+
+
+@pytest.mark.xfail(strict=True, reason="B9-10 (P2): _rclone tem timeout de 30 s; a cópia do reativado é morta no meio, "
+                                       "deixa arquivo truncado no destino (backend local) e a regra do --immutable "
+                                       "conclui a reativação com ele")
+@pytest.mark.skipif(not __import__("pathlib").Path("/usr/bin/rclone").is_file(), reason="rclone indisponível")
+def test_reativado_com_acervo_grande_e_destino_lento_conclui_so_com_copia_integra(tmp_path_factory, tmp_path, monkeypatch):
+    """Destino lento emulado com RCLONE_BWLIMIT (o Drive real aceita poucos arquivos por segundo). Oráculo: quando o
+    escritório sai da lista de reativados, todo arquivo guardado dele está no destino com os mesmos bytes da VPS."""
+    import os
+    import time
+    from test_spec01_suspensos import A, AGORA, _arquivo_do_escritorio
+    config = tmp_path / "rclone.conf"
+    config.touch()
+    monkeypatch.setenv("RCLONE_CONFIG", str(config))
+    monkeypatch.setenv("RCLONE_BWLIMIT", "500k")
+    raiz = tmp_path_factory.mktemp("r")
+    guardados = []
+    for i in range(300):
+        p = _arquivo_do_escritorio(raiz, A, f"guardado-{i:04d}.xml", dias=60)
+        p.write_bytes(os.urandom(100_000))
+        antigo = time.time() - 60 * 86400
+        os.utime(p, (antigo, antigo))
+        guardados.append(p)
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspensos.gravar(raiz, [], agora=AGORA)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+    destino = tmp_path / "drive"
+    destino.mkdir()
+    for _ in range(3):
+        drive_pdfs.copiar_reativados(raiz, str(destino), exclusoes)
+        if not suspensos.reativados_pendentes(raiz):
+            break
+    if suspensos.reativados_pendentes(raiz):
+        return  # ainda pendente: nada concluído falsamente
+    ruins = [p.name for p in guardados if (destino / p.relative_to(raiz)).read_bytes() != p.read_bytes()]
+    assert not ruins, f"reativação concluída com {len(ruins)} arquivo(s) divergentes no destino: {ruins[:5]}"
