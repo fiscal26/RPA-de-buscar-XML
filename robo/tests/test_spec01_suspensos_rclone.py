@@ -5,6 +5,7 @@ item de homologação."""
 from __future__ import annotations
 
 import os
+from datetime import datetime, timedelta, timezone
 import subprocess
 import time
 from pathlib import Path
@@ -14,7 +15,8 @@ import pytest
 import drive_pdfs
 import suspensos
 from test_rv78_integridade import _comando_drive
-from test_spec01_suspensos import A, AGORA, B, _arquivo_do_escritorio, _copia, _regras_do_filtro, _regras_do_timer
+from test_spec01_suspensos import (A, AGORA, B, _arquivo_do_escritorio, _copia, _regras_do_filtro, _regras_do_timer,
+                                   suspenso_ha_70_dias)
 
 RCLONE = Path("/usr/bin/rclone")
 pytestmark = pytest.mark.skipif(not RCLONE.is_file(), reason="rclone indisponível")
@@ -98,7 +100,7 @@ def test_reativacao_real_envia_o_guardado_alem_de_35_dias_so_do_reativado(raiz, 
     recente = _arquivo_do_escritorio(raiz, A, "recente.xml")
     outro = _arquivo_do_escritorio(raiz, B, "b-antigo.xml", dias=60)
     excluido = _arquivo_do_escritorio(raiz, A, "excluido-por-plano.xml", dias=60)
-    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspenso_ha_70_dias(raiz, [A])  # o guardado de 60 dias foi gravado durante a suspensão
     suspensos.gravar(raiz, [], agora=AGORA)
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
@@ -178,7 +180,7 @@ def test_unidade_com_conflito_imutavel_em_outro_escritorio_entrega_o_guardado_do
     falha da cópia periódica (nada escondido) e A sai da lista de pendentes."""
     guardado = _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
     conflito = _arquivo_do_escritorio(raiz, B, "substituido.xml")
-    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspenso_ha_70_dias(raiz, [A])  # o guardado de 60 dias foi gravado durante a suspensão
     suspensos.gravar(raiz, [], agora=AGORA)
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     _envelhecer_minutos(raiz)
@@ -196,7 +198,7 @@ def test_unidade_com_conflito_imutavel_em_outro_escritorio_entrega_o_guardado_do
 def test_reativado_com_conflito_imutavel_na_propria_pasta_conclui_e_entrega_o_resto(raiz, tmp_path, caplog):
     guardado = _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
     refeito = _arquivo_do_escritorio(raiz, A, "refeito.xml", dias=60)
-    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspenso_ha_70_dias(raiz, [A])  # o guardado de 60 dias foi gravado durante a suspensão
     suspensos.gravar(raiz, [], agora=AGORA)
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
@@ -212,7 +214,7 @@ def test_reativado_com_conflito_imutavel_na_propria_pasta_conclui_e_entrega_o_re
 
 def test_reativado_com_erro_que_nao_e_conflito_fica_pendente(raiz, tmp_path):
     _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
-    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspenso_ha_70_dias(raiz, [A])  # o guardado de 60 dias foi gravado durante a suspensão
     suspensos.gravar(raiz, [], agora=AGORA)
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
@@ -237,7 +239,7 @@ def test_falha_do_passo_dos_reativados_nao_impede_a_copia_periodica(raiz, tmp_pa
     """B9-02 (outra metade): se a cópia do reativado falha (ou a trava vence), a cópia periódica dos demais roda."""
     b = _arquivo_do_escritorio(raiz, B, "b.xml")
     _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
-    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspenso_ha_70_dias(raiz, [A])  # o guardado de 60 dias foi gravado durante a suspensão
     suspensos.gravar(raiz, [], agora=AGORA)
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     _envelhecer_minutos(raiz)
@@ -248,3 +250,66 @@ def test_falha_do_passo_dos_reativados_nao_impede_a_copia_periodica(raiz, tmp_pa
     assert (destino / b.relative_to(raiz)).is_file(), rodados
     assert not falhou and "ExecStartPre(-):1" in rodados
     assert suspensos.reativados_pendentes(raiz) == [A], "tenta de novo no próximo ciclo"
+
+
+def test_copia_do_reativado_sem_o_limite_de_30_s_conclui(raiz, tmp_path, monkeypatch):
+    """C10-P1-01: a cópia de pasta inteira do reativado não é interrompida aos 30 s (as operações pontuais mantêm
+    o limite). Arquivo dentro da janela da suspensão, cópia com banda limitada para durar mais de 30 s."""
+    grande = _arquivo_do_escritorio(raiz, A, "grande.zip", dias=60)
+    grande.write_bytes(os.urandom(40 * 1024))
+    antigo = time.time() - 60 * 86400
+    os.utime(grande, (antigo, antigo))
+    suspenso_ha_70_dias(raiz, [A])
+    suspensos.gravar(raiz, [], agora=AGORA)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+    destino = tmp_path / "drive"
+    destino.mkdir()
+    monkeypatch.setenv("RCLONE_BWLIMIT", "1k")
+    inicio = time.monotonic()
+    assert drive_pdfs.copiar_reativados(raiz, str(destino), exclusoes) == 0
+    assert time.monotonic() - inicio > 30, "pré-condição: a cópia durou mais que o limite antigo"
+    assert (destino / grande.relative_to(raiz)).read_bytes() == grande.read_bytes()
+    assert suspensos.reativados_pendentes(raiz) == []
+
+
+def test_limite_de_tempo_so_sai_da_copia_de_pasta_inteira(monkeypatch):
+    vistos = {}
+
+    def run(argv, **k):
+        vistos[argv[1]] = k.get("timeout")
+        return subprocess.CompletedProcess(argv, 0, stdout="[]")
+    monkeypatch.setattr(drive_pdfs.subprocess, "run", run)
+    for sub in ("copy", "lsjson", "copyto", "moveto", "deletefile"):
+        drive_pdfs._rclone(sub, "a", "b")
+    assert vistos == {"copy": None, "lsjson": 30, "copyto": 30, "moveto": 30, "deletefile": 30}
+
+
+def test_reativacao_leva_o_que_mudou_na_suspensao_e_nao_o_retirado_antes(raiz, tmp_path):
+    """C10-P2-02 com controle: suspenso há 10 dias; arquivo de 5 dias (gravado na suspensão) chega; arquivo de 60
+    dias (entregue antes e retirado do Drive pelo escritório) não volta."""
+    na_suspensao = _arquivo_do_escritorio(raiz, A, "na-suspensao.xml", dias=5)
+    retirado = _arquivo_do_escritorio(raiz, A, "retirado.xml", dias=60)
+    agora = datetime.now(timezone.utc)
+    suspensos.gravar(raiz, [A], agora=agora - timedelta(days=10))
+    suspensos.gravar(raiz, [A], agora=agora - timedelta(days=3))  # ciclos seguintes não mudam o início
+    suspensos.gravar(raiz, [], agora=agora)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+    destino = tmp_path / "drive"
+    destino.mkdir()
+    assert drive_pdfs.copiar_reativados(raiz, str(destino), exclusoes) == 0
+    assert (destino / na_suspensao.relative_to(raiz)).is_file()
+    assert not (destino / retirado.relative_to(raiz)).exists()
+
+
+def test_inicio_da_suspensao_fica_o_mais_antigo_e_sai_com_a_conclusao(raiz):
+    agora = datetime.now(timezone.utc)
+    suspensos.gravar(raiz, [A], agora=agora - timedelta(days=20))
+    suspensos.gravar(raiz, [], agora=agora - timedelta(days=15))       # reativado; cópia ainda não rodou
+    suspensos.gravar(raiz, [A], agora=agora - timedelta(days=5))        # suspenso de novo
+    suspensos.gravar(raiz, [], agora=agora)                             # reativado de novo
+    janela = suspensos.janela_do_reativado(raiz, A, agora=agora)
+    assert janela == 20 * 86400 + suspensos.JANELA_DIAS * 86400
+    suspensos.concluir_reativado(raiz, A)
+    assert suspensos.reativados_pendentes(raiz) == [] and suspensos.janela_do_reativado(raiz, A) is None

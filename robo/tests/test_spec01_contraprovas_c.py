@@ -54,7 +54,6 @@ class _PortalFila:
         return True
 
 
-@pytest.mark.xfail(strict=True, reason="C10-P2-01: CNPJ em consulta noutro escritório: reserva e devolução sem espera (giro)")
 def test_cp_c1_cnpj_em_consulta_em_outro_escritorio_gira_sem_espera():
     """Escritório A consulta o CNPJ (trava presa por 1 s); o monitor do escritório B, mesmo CNPJ, está vencido.
     Mede quantas vezes B é reservado e devolvido nesse segundo."""
@@ -98,7 +97,6 @@ def _reativar(raiz: Path):
     return exclusoes
 
 
-@pytest.mark.xfail(strict=True, reason="C10-P1-01: cópia do reativado sob o timeout fixo de 30 s de _rclone nunca conclui se demorar mais")
 @pytest.mark.skipif(not RCLONE.is_file(), reason="rclone indisponível")
 def test_cp_c2_copia_do_reativado_que_passa_de_30_s_nunca_conclui(tmp_path, monkeypatch):
     """Uma cópia do reativado mais demorada que o timeout fixo de _rclone (30 s) é interrompida sempre."""
@@ -123,7 +121,6 @@ def test_cp_c2_copia_do_reativado_que_passa_de_30_s_nunca_conclui(tmp_path, monk
     assert falhou == 0, "cópia do reativado interrompida pelo timeout de 30 s de _rclone"
 
 
-@pytest.mark.xfail(strict=True, reason="C10-P2-02: reativação sem janela reenvia ao Drive arquivo antigo retirado pelo escritório")
 @pytest.mark.skipif(not RCLONE.is_file(), reason="rclone indisponível")
 def test_cp_c3_reativacao_reenvia_arquivo_antigo_que_o_escritorio_ja_tirou_do_drive(tmp_path):
     """Arquivo entregue meses antes da suspensão (60 dias) e retirado do Drive pelo escritório: a cópia periódica

@@ -30,7 +30,7 @@ const um = async (db, sql, p) => (await db.query(sql, p)).rows[0];
 // C-3: a entrega grava o motivo para 02/04 decidirem entre suspender (retomar) e descartar.
 // Um escritório suspenso cuja reserva já venceu (o caso normal: C-2 diz que ela fica vencida até a reativação)
 // deveria continuar sendo identificado como escritório inativo.
-test("CP-C4: suspenso com reserva vencida: motivo da recusa", { todo: "C10-P2-03: motivo devolve tentativa para escritório suspenso com reserva vencida" }, async () => {
+test("CP-C4: suspenso com reserva vencida: motivo da recusa", async () => {
   const db = await banco();
   try {
     await db.query(`select xml_agendar_periodo($1::uuid, null, $2::date, $2::date, now(), 'sefaz', 'x',

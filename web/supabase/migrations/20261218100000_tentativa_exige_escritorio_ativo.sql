@@ -346,9 +346,11 @@ begin
   return (select case
            when t.id is null then 'inexistente'
            when t.status = 'cancelado' then 'cancelada'
+           -- C10-P2-03: o escritório suspenso vem antes da tentativa. A reserva de um suspenso fica vencida até a
+           -- reativação (C-2), e a entrega precisa saber que deve segurar o pedido, não descartá-lo.
+           when not exists (select 1 from public.organizacoes o where o.id = t.org_id and o.ativo) then 'escritorio_inativo'
            when t.status <> 'processando' or p_tentativa is null or t.tentativa_id is distinct from p_tentativa
                 or t.reserva_ate is null or t.reserva_ate <= clock_timestamp() then 'tentativa'
-           when not exists (select 1 from public.organizacoes o where o.id = t.org_id and o.ativo) then 'escritorio_inativo'
          end
     from (select 1) um left join public.xml_tarefas t on t.id = p_tarefa);
 end $$;

@@ -3,6 +3,7 @@ Testes do autor (papel A) para as condições da segunda refutação do C (desen
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 
@@ -242,13 +243,23 @@ def test_reserva_perdida_no_meio_nao_conclui(monkeypatch):
 
 
 def test_mesmo_cnpj_de_dois_escritorios_nao_consulta_ao_mesmo_tempo(monkeypatch):
-    """C-01b R26-4: duas consultas simultâneas do mesmo CNPJ arriscam o 656; a segunda volta à fila."""
+    """C-01b R26-4: duas consultas simultâneas do mesmo CNPJ arriscam o 656. Contrato alterado pelo C10-P2-01:
+    a segunda espera a vez com a reserva (antes voltava à fila na hora e a fila a reservava de novo, sem parar)."""
     import robo_xml
     dentro, solta = threading.Event(), threading.Event()
+    ativas, maximo, ordem = [0], [0], []
+    guarda = threading.Lock()
 
     def demora(cfg, m, privada, *, confirmar_reserva=None):
-        dentro.set()
-        solta.wait(5)
+        with guarda:
+            ativas[0] += 1
+            maximo[0] = max(maximo[0], ativas[0])
+        ordem.append(m["id"])
+        if m["id"] == "m1":
+            dentro.set()
+            solta.wait(5)
+        with guarda:
+            ativas[0] -= 1
         return {"status": "ok", "notas": []}
     monkeypatch.setattr(robo_xml, "executar_monitor", demora)
     portal = _Portal()
@@ -256,12 +267,85 @@ def test_mesmo_cnpj_de_dois_escritorios_nao_consulta_ao_mesmo_tempo(monkeypatch)
     primeira = threading.Thread(target=robo._um_monitor, args=(_m("m1"),))
     primeira.start()
     assert dentro.wait(5)
-    robo._um_monitor(_m("m2", org=ORG_B))
+    segunda = threading.Thread(target=robo._um_monitor, args=(_m("m2", org=ORG_B),))
+    segunda.start()
+    time.sleep(1.5)
+    assert ordem == ["m1"], "a segunda não consulta enquanto a primeira está no mesmo CNPJ"
     solta.set()
     primeira.join(5)
-    assert portal.devolvidos == ["m2"] and portal.concluidos == ["m1"]
-    robo._um_monitor(_m("m2", org=ORG_B))  # liberado: agora consulta
-    assert portal.concluidos == ["m1", "m2"]
+    segunda.join(5)
+    assert maximo[0] == 1 and ordem == ["m1", "m2"]
+    assert portal.concluidos == ["m1", "m2"] and portal.devolvidos == []
+
+
+def _cnpj_ocupado(monkeypatch, portal, *, espera=None, confirmar_a_cada=None):
+    import nfe
+    import robo_xml
+    chamadas = []
+    monkeypatch.setattr(robo_xml, "executar_monitor", lambda *a, **k: chamadas.append(1) or {"status": "ok"})
+    if espera is not None:
+        monkeypatch.setattr(robo_xml, "ESPERA_CNPJ_RECEBIDAS_SEGUNDOS", espera)
+    if confirmar_a_cada is not None:
+        monkeypatch.setattr(nfe, "CONFIRMAR_A_CADA_SEGUNDOS", confirmar_a_cada)
+    trava = robo_xml._trava_cnpj_recebidas(DEST)
+    assert trava.acquire(blocking=False)
+    return trava, chamadas
+
+
+def test_cnpj_ocupado_alem_do_limite_volta_a_fila_uma_vez(monkeypatch):
+    portal = _Portal()
+    trava, chamadas = _cnpj_ocupado(monkeypatch, portal, espera=1.5)
+    try:
+        _robo(portal)._um_monitor(_m("m2", org=ORG_B))
+    finally:
+        trava.release()
+    assert portal.devolvidos == ["m2"] and not chamadas and not portal.concluidos
+
+
+def test_cnpj_ocupado_confirma_a_reserva_e_perdida_nao_devolve_nem_consulta(monkeypatch):
+    class Portal(_Portal):
+        def __init__(self):
+            super().__init__()
+            self.confirmacoes = 0
+
+        def confirmar_monitor(self, m):
+            self.confirmacoes += 1
+            return self.confirmacoes < 2  # a 2ª confirmação na espera: escritório suspenso / tentativa trocada
+    portal = Portal()
+    trava, chamadas = _cnpj_ocupado(monkeypatch, portal, espera=30, confirmar_a_cada=1)
+    try:
+        _robo(portal)._um_monitor(_m("m2", org=ORG_B))
+    finally:
+        trava.release()
+    assert portal.confirmacoes == 2 and not portal.devolvidos and not chamadas and not portal.concluidos
+
+
+def test_cnpj_ocupado_com_portal_sem_contrato_para_o_robo(monkeypatch):
+    import robo_xml
+
+    class Portal(_Portal):
+        def confirmar_monitor(self, m):
+            raise robo_xml.ContratoPortalIndisponivel("migração ausente")
+    portal = Portal()
+    trava, chamadas = _cnpj_ocupado(monkeypatch, portal, espera=30, confirmar_a_cada=1)
+    robo = _robo(portal)
+    try:
+        robo._um_monitor(_m("m2", org=ORG_B))
+    finally:
+        trava.release()
+    assert robo.parar and not portal.devolvidos and not chamadas
+
+
+def test_cnpj_ocupado_e_robo_parando_devolve_sem_consultar(monkeypatch):
+    portal = _Portal()
+    trava, chamadas = _cnpj_ocupado(monkeypatch, portal, espera=30)
+    robo = _robo(portal)
+    threading.Timer(1.2, lambda: setattr(robo, "parar", True)).start()
+    try:
+        robo._um_monitor(_m("m2", org=ORG_B))
+    finally:
+        trava.release()
+    assert portal.devolvidos == ["m2"] and not chamadas
 
 
 def test_portal_confirmar_e_devolver_usam_as_rpcs_com_a_tentativa(monkeypatch):

@@ -161,9 +161,14 @@ def substituicao_pendente(pasta_mes: Path, tipo: str, relativo: str) -> bool:
     return bool(dados and (relativo in dados["em_reserva"] or relativo in dados["antigos"] and relativo in dados["ativos"]))
 
 
+_SEM_LIMITE_DE_TEMPO = {"copy"}  # cópia de pasta inteira (reativados, C10-P1-01): o oneshot do timer não tem limite
+
+
 def _rclone(*args: str) -> str:
+    """Operações pontuais (lsjson, copyto, moveto, deletefile) com limite de 30 s; a cópia de pasta inteira sem limite."""
+    limite = None if args and args[0] in _SEM_LIMITE_DE_TEMPO else 30
     return subprocess.run(["/usr/bin/rclone", *args], check=True, capture_output=True,
-                          encoding="utf-8", timeout=30).stdout
+                          encoding="utf-8", timeout=limite).stdout
 
 
 def _listar_pdfs(pasta: str) -> dict[str, list[str]]:
@@ -475,8 +480,9 @@ def _so_conflitos_imutaveis(erro: subprocess.CalledProcessError) -> list[str] | 
 
 
 def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path) -> int:
-    """PO-78-27 (C-01b 27-1): na reativação, uma cópia única da pasta v2 do escritório SEM a janela de 35 dias, para
-    que o guardado durante a suspensão chegue ao Drive. Mantém --immutable/--checksum e as demais exclusões; o
+    """PO-78-27 (C-01b 27-1): na reativação, uma cópia única da pasta v2 do escritório com a janela contada da
+    suspensão (35 dias antes dela até agora, C10-P2-02), para que o guardado durante a suspensão chegue ao Drive sem
+    devolver o que o escritório retirou antes. Mantém --immutable/--checksum e as demais exclusões; o
     escritório só sai da lista depois de a cópia terminar. Devolve 1 se alguma cópia falhou (tenta de novo depois)."""
     import suspensos
     pendentes = suspensos.reativados_pendentes(raiz)
@@ -493,9 +499,13 @@ def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path) -> int:
         filtro = arquivo_validado(diag, f"drive-reativado-{org}.filtro")
         conteudo = "".join(regras + [f"+ /{PASTA_CONTEXTOS}/portal/org_{org}*/**\n", "- **\n"])
         publicar_arquivo(filtro, lambda temporario: temporario.write_text(conteudo, encoding="utf-8"))
+        janela = suspensos.janela_do_reativado(raiz, org)
+        if janela is None:
+            log.warning("Escritório reativado %s sem data de suspensão registrada: cópia sem janela de idade.", org)
+        idade = ["--max-age", f"{janela}s"] if janela is not None else []
         try:
             _rclone("copy", str(raiz), remoto, "--filter-from", str(filtro), "--immutable", "--checksum",
-                    "--no-traverse", "--min-age", "2m")
+                    "--no-traverse", "--min-age", "2m", *idade)
         except subprocess.CalledProcessError as erro:
             conflitos = _so_conflitos_imutaveis(erro)
             if conflitos is None:

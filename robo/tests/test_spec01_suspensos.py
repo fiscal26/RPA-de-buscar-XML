@@ -173,22 +173,29 @@ def test_controle_sem_suspensao_o_timer_copia_os_dois(raiz):
 # ------------------------------------------------------------- reativação: cópia única sem a janela (27-1)
 class _Rclone:
     def __init__(self, raiz, falhar=False):
-        self.raiz, self.falhar, self.chamadas = raiz, falhar, []
+        self.raiz, self.falhar, self.chamadas, self.janelas = raiz, falhar, [], []
 
     def __call__(self, *args):
-        assert args[0] == "copy" and "--max-age" not in args and "--immutable" in args and "--checksum" in args
+        # C10-P2-02: a cópia do reativado leva a janela contada da suspensão (não a de 35 dias a partir de hoje)
+        assert args[0] == "copy" and "--max-age" in args and "--immutable" in args and "--checksum" in args
         filtro = Path(args[args.index("--filter-from") + 1])
-        self.chamadas.append((args, _copia(self.raiz, _regras_do_filtro(filtro))))
+        segundos = int(args[args.index("--max-age") + 1].rstrip("s"))
+        self.janelas.append(segundos)
+        self.chamadas.append((args, _copia(self.raiz, _regras_do_filtro(filtro), max_age_dias=segundos / 86400)))
         if self.falhar:
             raise subprocess.CalledProcessError(1, "rclone")
         return ""
+
+
+def suspenso_ha_70_dias(raiz, orgs):
+    suspensos.gravar(raiz, orgs, agora=datetime.now(timezone.utc) - timedelta(days=70))
 
 
 def _preparar_reativacao(raiz):
     antigo = _arquivo_do_escritorio(raiz, A, "antigo.xml", dias=60)  # guardado durante a suspensão longa
     _arquivo_do_escritorio(raiz, A, "diag.xml")
     outro = _arquivo_do_escritorio(raiz, B, "b-antigo.xml", dias=60)
-    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspenso_ha_70_dias(raiz, [A])  # o arquivo de 60 dias foi gravado durante a suspensão
     suspensos.gravar(raiz, [], agora=AGORA)
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)

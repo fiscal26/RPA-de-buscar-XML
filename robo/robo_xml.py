@@ -1553,6 +1553,37 @@ class Robo:
             except Exception as e:
                 log.warning("   alerta MEI/NFS-e não pedido ao portal: %s", e)
 
+    def _esperar_trava_cnpj(self, trava: threading.Lock, m: dict, confirmar_reserva) -> str:
+        """Espera a consulta do mesmo CNPJ (outro escritório) terminar, confirmando a reserva a cada
+        nfe.CONFIRMAR_A_CADA_SEGUNDOS. Devolve 'obtida' (trava tomada), 'perdida' (a reserva deixou de ser desta
+        tentativa: nada a devolver) ou 'esgotada' (limite de espera ou robô parando: devolver à fila)."""
+        import nfe
+
+        log.info("   Monitor Fiscal de %s: CNPJ em consulta noutro escritório; aguardando a vez.", m["nome"])
+        inicio = ultima = time.monotonic()
+        while not self.parar:
+            if trava.acquire(timeout=1):
+                return "obtida"
+            agora = time.monotonic()
+            if agora - inicio >= ESPERA_CNPJ_RECEBIDAS_SEGUNDOS:
+                return "esgotada"
+            if agora - ultima >= nfe.CONFIRMAR_A_CADA_SEGUNDOS:
+                ultima = agora
+                try:
+                    vigente = confirmar_reserva()
+                except ContratoPortalIndisponivel as erro:
+                    log.error("%s", erro)
+                    self.parar = True
+                    return "perdida"
+                except Exception as erro:
+                    log.warning("   Monitor Fiscal de %s: portal não confirmou a reserva na espera (%s).",
+                                m["nome"], erro)
+                    return "esgotada"
+                if not vigente:
+                    log.info("   Monitor Fiscal de %s perdeu a reserva enquanto aguardava o CNPJ.", m["nome"])
+                    return "perdida"
+        return "esgotada"
+
     def _um_monitor(self, m: dict):
         import nfe
 
@@ -1560,18 +1591,24 @@ class Robo:
             # sem identidade não há pasta por escritório (R26): nada de voltar à árvore antiga por nome
             log.warning("Monitor Fiscal sem identidade de escritório ou de tentativa. Confira a migração da fila.")
             return
-        trava = _trava_cnpj_recebidas(m["cnpj"])
-        if not trava.acquire(blocking=False):
-            # o mesmo CNPJ já está sendo consultado (outro escritório): duas consultas juntas arriscam o 656
-            try:
-                self.portal.devolver_monitor(m)
-            except Exception as e:
-                log.warning("   Monitor Fiscal de %s não devolvido: %s", m["nome"], e)
-            log.info("   Monitor Fiscal de %s: CNPJ já em consulta; volta à fila.", m["nome"])
-            return
-
         def confirmar_reserva():
             return not self.parar and self.portal.confirmar_monitor(m)
+
+        trava = _trava_cnpj_recebidas(m["cnpj"])
+        if not trava.acquire(blocking=False):
+            # o mesmo CNPJ já está sendo consultado (outro escritório): duas consultas juntas arriscam o 656.
+            # C10-P2-01: devolver na hora fazia a fila reservar de novo o mesmo monitor sem parar. A linha espera a
+            # vez com a reserva confirmada; só devolve se a espera passar do limite ou o robô for parar.
+            situacao = self._esperar_trava_cnpj(trava, m, confirmar_reserva)
+            if situacao == "perdida":
+                return
+            if situacao != "obtida":
+                try:
+                    self.portal.devolver_monitor(m)
+                except Exception as e:
+                    log.warning("   Monitor Fiscal de %s não devolvido: %s", m["nome"], e)
+                log.info("   Monitor Fiscal de %s: CNPJ ainda em consulta; volta à fila.", m["nome"])
+                return
 
         try:
             try:
@@ -1919,6 +1956,7 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
                      qtd_xml=total, detalhes=detalhes, pasta=pasta)
 
 
+ESPERA_CNPJ_RECEBIDAS_SEGUNDOS = 10 * 60  # espera da vez de um CNPJ consultado noutro escritório
 _TRAVAS_CNPJ_RECEBIDAS: dict[str, threading.Lock] = {}
 _TRAVA_DAS_TRAVAS = threading.Lock()
 

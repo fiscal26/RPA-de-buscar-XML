@@ -22,6 +22,8 @@ log = logging.getLogger("robo_xml")
 LISTA = "escritorios-suspensos.json"
 ULTIMA_VALIDA = "drive-suspensos-ultima-valida.json"  # cópia guardada pela cópia periódica
 REATIVADOS = "drive-reativados.json"
+DESDE = "drive-suspensos-desde.json"  # quando cada escritório entrou na lista (janela da cópia ao reativar)
+JANELA_DIAS = 35  # a mesma do --max-age da cópia periódica (servidor/drive.sh)
 IDADE_AVISO_MINUTOS = 60
 
 
@@ -71,18 +73,27 @@ def gravar(raiz: str | Path, suspensos: list[str], agora: datetime | None = None
         log.warning("Lista anterior de escritórios suspensos ilegível; nenhuma reativação deduzida: %s", erro)
         anterior = None
     reativados = sorted(set(anterior["suspensos"]) - set(novos)) if anterior else []
+    momento = (agora or datetime.now(timezone.utc)).isoformat()
+    desde = _ler_mapa(arquivo_validado(diag, DESDE), "desde")
     if reativados:
         registro = arquivo_validado(diag, REATIVADOS)
         try:
-            pendentes = set(json.loads(registro.read_text(encoding="utf-8")).get("reativados", []))
+            dados = json.loads(registro.read_text(encoding="utf-8"))
+            pendentes = set(dados.get("reativados", []))
+            desde_pendentes = dict(dados.get("desde") or {})
         except FileNotFoundError:
-            pendentes = set()
+            pendentes, desde_pendentes = set(), {}
         except (OSError, ValueError, AttributeError) as erro:
             log.warning("Registro de reativados ilegível; recriado: %s", erro)
-            pendentes = set()
-        gravar_json_atomico(registro, {"reativados": sorted(pendentes | set(reativados))})
+            pendentes, desde_pendentes = set(), {}
+        for org in reativados:  # suspenso de novo e reativado antes da cópia: vale o início mais antigo
+            inicio = desde.get(org) or anterior["gerado_em"]
+            desde_pendentes[org] = min(x for x in (inicio, desde_pendentes.get(org)) if x)
+        gravar_json_atomico(registro, {"reativados": sorted(pendentes | set(reativados)), "desde": desde_pendentes})
         log.info("Escritório(s) reativado(s): %s. Os arquivos guardados na VPS seguem para o Drive.", ", ".join(reativados))
-    momento = (agora or datetime.now(timezone.utc)).isoformat()
+    novo_desde = {org: desde.get(org) or momento for org in novos}
+    if novo_desde != desde:
+        gravar_json_atomico(arquivo_validado(diag, DESDE), {"desde": novo_desde})
     gravar_json_atomico(caminho, {"gerado_em": momento, "suspensos": novos})
     return reativados
 
@@ -125,6 +136,30 @@ def exclusoes(suspensos: list[str] | None) -> list[str]:
     return [f"/{PASTA_CONTEXTOS}/portal/org_{org}*/**\n" for org in sorted(suspensos or [])]
 
 
+def _ler_mapa(caminho: Path, chave: str) -> dict[str, str]:
+    try:
+        dados = json.loads(caminho.read_text(encoding="utf-8")).get(chave) or {}
+        return {normalizar_id_contexto(org): str(quando) for org, quando in dados.items()
+                if datetime.fromisoformat(str(quando)).tzinfo is not None}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError, AttributeError) as erro:
+        log.warning("Registro %s ilegível; ignorado: %s", caminho.name, erro)
+        return {}
+
+
+def janela_do_reativado(raiz: str | Path, org: str, agora: datetime | None = None) -> int | None:
+    """Idade máxima, em segundos, do que a cópia única do reativado leva ao Drive (C10-P2-02): o que mudou a partir de
+    JANELA_DIAS antes da suspensão. Antes disso a cópia periódica já tinha entregado, e o que o escritório retirou do
+    Drive depois não volta. None se a data da suspensão não for conhecida (cópia sem janela, com aviso)."""
+    registro = arquivo_validado(_diagnostico(Path(raiz)), REATIVADOS)
+    inicio = _ler_mapa(registro, "desde").get(normalizar_id_contexto(org))
+    if inicio is None:
+        return None
+    decorrido = (agora or datetime.now(timezone.utc)) - datetime.fromisoformat(inicio)
+    return int(max(decorrido.total_seconds(), 0)) + JANELA_DIAS * 86400
+
+
 def reativados_pendentes(raiz: str | Path) -> list[str]:
     try:
         dados = json.loads(arquivo_validado(_diagnostico(Path(raiz)), REATIVADOS).read_text(encoding="utf-8"))
@@ -136,4 +171,5 @@ def reativados_pendentes(raiz: str | Path) -> list[str]:
 def concluir_reativado(raiz: str | Path, org: str) -> None:
     registro = arquivo_validado(_diagnostico(Path(raiz)), REATIVADOS)
     restantes = [x for x in reativados_pendentes(raiz) if x != normalizar_id_contexto(org)]
-    gravar_json_atomico(registro, {"reativados": restantes})
+    desde = {k: v for k, v in _ler_mapa(registro, "desde").items() if k in restantes}
+    gravar_json_atomico(registro, {"reativados": restantes, "desde": desde})
