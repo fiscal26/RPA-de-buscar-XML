@@ -486,6 +486,12 @@ def test_trava_ocupada_no_c4_de_uma_empresa_nao_derruba_a_outra_empresa_da_rodad
         assert not ("XMLs já estão salvos" in (r.mensagem or "") and not salvos), \
             f"mensagem diz que os XMLs estão salvos, mas a pasta não tem XML: {r.status} {r.mensagem}"
     assert rb.status == "concluido" and salvos_b, f"empresa B derrubada pela trava do C4 de A: {rb.status} {rb.mensagem}"
+    # Rodada 5: a empresa A fica em erro só no tipo afetado, com a mensagem da trava, e a nota nova dela está gravada.
+    assert ra.status != "concluido", f"empresa A concluída com a pasta por reorganizar: {ra.status} {ra.mensagem}"
+    assert entrega_drive.OCUPADO_PUBLICACAO in (ra.mensagem or ""), ra.mensagem
+    assert (ra.detalhes or {}).get("nfe_saida", {}).get("situacao") == "erro", ra.detalhes
+    assert any("<nNF>2</nNF>" in (raiz / x).read_text(encoding="utf-8") for x in xmls if f"/ie_{IE_EMPRESA}-" in x), \
+        "a nota nova de A não foi gravada, mas a mensagem diz que os XMLs estão salvos"
 
 
 def _pasta_com_agrupado_duvidoso(raiz):
@@ -524,3 +530,46 @@ def test_aviso_escrito_pelo_escritorio_nao_e_sobrescrito_pelo_aviso_do_agrupado(
     aviso.write_bytes(texto_do_escritorio)
     arquivos._guardar_agrupado_superado(pasta, [], [parte])
     assert aviso.read_bytes() == texto_do_escritorio
+
+
+def test_cnpj_ocupado_com_erro_do_portal_na_espera_devolve_sem_consultar(monkeypatch):
+    """C10-P2-01 (rodada 5). Mata o mutante M13: se o portal falha ao confirmar a reserva durante a espera do CNPJ,
+    a recebida volta à fila uma vez e não é consultada (nem a trava do outro escritório é solta)."""
+    from test_spec01_recebidas import ORG_B, _Portal, _cnpj_ocupado, _m, _robo
+
+    class Portal(_Portal):
+        def confirmar_monitor(self, m):
+            raise RuntimeError("portal fora do ar (simulado)")
+    portal = Portal()
+    trava, chamadas = _cnpj_ocupado(monkeypatch, portal, espera=30, confirmar_a_cada=1)
+    robo = _robo(portal)
+    try:
+        robo._um_monitor(_m("m2", org=ORG_B))
+        assert trava.locked(), "a trava do CNPJ, que é do outro escritório, foi solta"
+    finally:
+        if trava.locked():
+            trava.release()
+    assert portal.devolvidos == ["m2"] and not chamadas and not portal.concluidos and not robo.parar
+
+
+def test_inicio_da_suspensao_sobrevive_as_gravacoes_seguintes_da_lista(tmp_path):
+    """C10-P2-02 (rodada 5). Mata o mutante M4: o robô grava a lista a cada partida. O início da suspensão é o da
+    primeira gravação, senão a janela da reativação encolhe e o guardado antigo nunca chega ao Drive."""
+    from datetime import timedelta
+    from test_spec01_suspensos import A, AGORA
+    for dias in (70, 30, 1):  # suspenso há 70 dias; o robô reiniciou depois disso
+        suspensos.gravar(tmp_path, [A], agora=AGORA - timedelta(days=dias))
+    suspensos.gravar(tmp_path, [], agora=AGORA)
+    assert suspensos.janela_do_reativado(tmp_path, A, agora=AGORA) == (70 + suspensos.JANELA_DIAS) * 86400
+
+
+def test_conclusao_de_um_reativado_preserva_o_inicio_dos_outros(tmp_path):
+    """C10-P2-02 (rodada 5). Mata o mutante M3: concluir A não pode apagar o início da suspensão de B, ainda
+    pendente (sem ele a cópia de B roda sem janela e devolve ao Drive o que o escritório retirou)."""
+    from datetime import timedelta
+    from test_spec01_suspensos import A, AGORA, B
+    suspensos.gravar(tmp_path, [A, B], agora=AGORA - timedelta(days=70))
+    suspensos.gravar(tmp_path, [], agora=AGORA)
+    suspensos.concluir_reativado(tmp_path, A)
+    assert suspensos.reativados_pendentes(tmp_path) == [B]
+    assert suspensos.janela_do_reativado(tmp_path, B, agora=AGORA) == (70 + suspensos.JANELA_DIAS) * 86400
