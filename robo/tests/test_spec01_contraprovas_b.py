@@ -431,3 +431,64 @@ def test_reativado_com_acervo_grande_e_destino_lento_conclui_so_com_copia_integr
         return  # ainda pendente: nada concluído falsamente
     ruins = [p.name for p in guardados if (destino / p.relative_to(raiz)).read_bytes() != p.read_bytes()]
     assert not ruins, f"reativação concluída com {len(ruins)} arquivo(s) divergentes no destino: {ruins[:5]}"
+
+
+@pytest.mark.xfail(strict=True, reason="B9-11 (P2): trava ocupada no C4 de uma empresa vira ERROS_ARMAZENAMENTO em "
+                                       "_executar_rodada e derruba a rodada inteira do login; a empresa seguinte nem "
+                                       "tem os XMLs salvos, apesar da mensagem 'Os XMLs já estão salvos'")
+def test_trava_ocupada_no_c4_de_uma_empresa_nao_derruba_a_outra_empresa_da_rodada(tmp_path_factory, monkeypatch,
+                                                                                  renderizador_b):
+    """Rodada ATF com duas empresas do mesmo login (ordem: A com DANFE agrupado antigo a retirar, depois B). O timer
+    segura a trava da publicação além da espera. Só a parte de ATF é emulada (_rodada_com_caixa faz exatamente o
+    que as linhas de distribuição e resultado da rodada fazem). Oráculo: B conclui com o XML salvo; e nenhuma empresa
+    recebe a mensagem 'XMLs já estão salvos' sem os XMLs na pasta."""
+    from datetime import date
+    import arquivos
+    from armazenamento import ContextoArmazenamento
+    from atf_pb import Envio, Recolha
+    from robo_xml import Executor, Trabalho
+    from util import IE_EMPRESA, IE_OUTRA, nfe as nfe_util
+    raiz = tmp_path_factory.mktemp("rod").resolve()
+    org = "7b245ed0-a8a0-4242-bcf0-24c8eb2895c6"
+    empresas = {IE_EMPRESA: "11222333000181", IE_OUTRA: "12345678000195"}
+
+    def trabalho(ie):
+        ctx = ContextoArmazenamento("portal", org, "sefaz_pb", "ie", ie, f"Empresa {ie}", "7")
+        return Trabalho(ie, f"Empresa {ie}", "login-ficticio", "ficticia", ["nfe_saida"], date(2026, 11, 1),
+                        date(2026, 11, 30), empresas[ie], contexto=ctx)
+
+    def lote(ie, numeros):
+        return [(f"{ie}-{n}.xml", nfe_util(empresas[ie], "99888777000166", n, data="2026-11-10", ie_emit=ie, valor=10.0 * n))
+                for n in numeros]
+
+    executor = Executor({"pastas": {"destino": str(raiz)}, "atf": {"leituras_mensagens": 1}})
+
+    def rodada_emulada(self, trabalhos, marcador, envios_xml):
+        respostas = {(t.ie, "nfe_saida"): self._b9_lotes[t.ie] for t in trabalhos}
+        recolha = Recolha(respostas=respostas)
+        alvos = [arquivos.Alvo(t.ie, t.cnpj, t.tipos) for t in trabalhos]
+        envios = {k: Envio(*k) for k in respostas}
+        por_destino = self._salvar_recolha(trabalhos, alvos, recolha, salvar_empresas=False)
+        return [self._resultado(t, envios, por_destino, recolha, set(), {}, final=True) for t in trabalhos], True
+
+    monkeypatch.setattr(Executor, "_rodada_com_caixa", rodada_emulada)
+    monkeypatch.setattr(Executor, "_garantir_chrome", lambda self, diag: None)
+    monkeypatch.setattr(Executor, "_trava_publicacao", lambda self: entrega_drive.trava_publicacao(raiz, espera=0))
+    # 1) versão anterior: A tem DANFE agrupado com registro e hash (nota 1)
+    monkeypatch.setattr(drive_pdfs, "AGRUPADO_NFE_ATF", True)
+    executor._b9_lotes = {IE_EMPRESA: lote(IE_EMPRESA, [1])}
+    (r0,) = executor._executar_rodada([trabalho(IE_EMPRESA)])
+    assert r0.status == "concluido", r0.mensagem
+    # 2) V1: nota tardia em A (C4 precisa da trava) e primeira coleta de B, com o timer segurando a trava
+    monkeypatch.setattr(drive_pdfs, "AGRUPADO_NFE_ATF", False)
+    executor._b9_lotes = {IE_EMPRESA: lote(IE_EMPRESA, [1, 2]), IE_OUTRA: lote(IE_OUTRA, [1])}
+    (raiz / "_diagnostico").mkdir(exist_ok=True)
+    with trava_exclusiva(raiz / "_diagnostico" / entrega_drive.TRAVA_PUBLICACAO):
+        ra, rb = executor._executar_rodada([trabalho(IE_EMPRESA), trabalho(IE_OUTRA)])
+    xmls = [p.relative_to(raiz).as_posix() for p in raiz.rglob("*.xml") if "_diagnostico" not in p.parts]
+    salvos_b = [x for x in xmls if f"/ie_{IE_OUTRA}-" in x]
+    assert any(f"/ie_{IE_EMPRESA}-" in x for x in xmls), f"cenário inválido, XML de A não achado: {xmls}"
+    for r, salvos in ((ra, True), (rb, bool(salvos_b))):
+        assert not ("XMLs já estão salvos" in (r.mensagem or "") and not salvos), \
+            f"mensagem diz que os XMLs estão salvos, mas a pasta não tem XML: {r.status} {r.mensagem}"
+    assert rb.status == "concluido" and salvos_b, f"empresa B derrubada pela trava do C4 de A: {rb.status} {rb.mensagem}"
