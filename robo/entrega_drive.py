@@ -39,9 +39,14 @@ OCUPADO_PUBLICACAO = ('O envio ao Google Drive estava em andamento e a pasta des
                       'reorganizada agora. Os XMLs já estão salvos; agende de novo para concluir.')
 
 
+class PublicacaoOcupada(ArmazenamentoOcupado):
+    """A trava da publicação no Drive seguiu ocupada além da espera. Só ela fica restrita à empresa e ao tipo
+    (B9-11): quando é levantada, os XMLs do tipo já estão gravados (C10-P3-R2)."""
+
+
 @contextmanager
 def trava_publicacao(raiz, espera: float = ESPERA_TRAVA_SEGUNDOS, dormir=time.sleep, relogio=time.monotonic):
-    """A trava da publicação no Drive, esperando até `espera` segundos; depois disso, ArmazenamentoOcupado (transitório)."""
+    """A trava da publicação no Drive, esperando até `espera` segundos; depois disso, PublicacaoOcupada (transitório)."""
     diagnostico = criar_subpasta_validada(Path(raiz).resolve(), '_diagnostico')
     limite = relogio() + espera
     while True:
@@ -50,7 +55,7 @@ def trava_publicacao(raiz, espera: float = ESPERA_TRAVA_SEGUNDOS, dormir=time.sl
             trava.__enter__()
         except ArmazenamentoOcupado as erro:
             if relogio() >= limite:
-                raise ArmazenamentoOcupado(OCUPADO_PUBLICACAO) from erro
+                raise PublicacaoOcupada(OCUPADO_PUBLICACAO) from erro
             dormir(1)
             continue
         try:

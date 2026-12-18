@@ -676,9 +676,10 @@ class Executor:
             versoes = recolha.versoes_a_conferir.get(chave, [])
             try:
                 r = self._salvar_originais(t, tipo, baixados, versoes_a_conferir=versoes) if baixados or versoes or sem else None
-            except ArmazenamentoOcupado as erro:
+            except entrega_drive.PublicacaoOcupada as erro:
                 # B9-11: a trava da publicação ocupada (C4) é desta empresa e deste tipo; os XMLs dela já foram
-                # gravados antes da reorganização. As outras empresas e tipos da rodada seguem.
+                # gravados antes da reorganização. As outras empresas e tipos da rodada seguem. A trava da empresa
+                # (abrir_empresa) continua interrompendo a rodada: nesse caso nada foi gravado (C10-P3-R2).
                 log.warning("   %s %s: %s", t.nome, nome, erro)
                 detalhes[tipo] = {"arquivos": 0, "repetidos": 0, "notas": 0, "valor": 0.0, "sem_notas": False,
                                   "situacao": "erro", "mensagem": str(erro)}

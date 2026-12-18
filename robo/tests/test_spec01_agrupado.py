@@ -393,3 +393,29 @@ def test_trava_ocupada_no_c4_nao_conclui_o_tipo_e_avisa_em_portugues(tmp_path_fa
             salvos = b"".join(p.read_bytes() for p in mes.iterdir() if p.is_file() and p.suffix in (".xml", ".zip"))
     assert nfe_xml(2, 10.0) in salvos or b"2.xml" in salvos, "a mensagem diz que os XMLs estão salvos"
     assert "Google Drive" in str(erro.value) and "XMLs já estão salvos" in str(erro.value)
+
+
+@pytest.mark.parametrize("publicacao", [True, False])
+def test_so_a_trava_da_publicacao_fica_restrita_ao_tipo(tmp_path_factory, monkeypatch, publicacao):
+    """C10-P3-R2: a trava da publicação ocupada (XMLs já gravados) fica no tipo; a trava da empresa (abrir_empresa,
+    nada gravado) continua interrompendo a rodada, como antes do B9-11."""
+    import entrega_drive
+    from armazenamento import ArmazenamentoOcupado
+    from robo_xml import Executor
+    from test_conferencia_xml import _lote, _rodada
+    from xml_completo import nfe as nfe_completa
+    erro = (entrega_drive.PublicacaoOcupada(entrega_drive.OCUPADO_PUBLICACAO) if publicacao
+            else ArmazenamentoOcupado("Trava em uso em /pasta/da/empresa"))
+
+    def ocupado(self, *a, **k):
+        raise erro
+    monkeypatch.setattr(Executor, "_salvar_originais", ocupado)
+    raiz = tmp_path_factory.mktemp("xml")
+    if publicacao:
+        r, _ = _rodada(raiz, _lote(nfe_completa(numero=1, valor=100, itens=1)))
+        assert r.status == "erro" and r.detalhes["nfe_saida"]["situacao"] == "erro"
+        assert r.detalhes["nfe_saida"]["mensagem"] == entrega_drive.OCUPADO_PUBLICACAO
+    else:
+        with pytest.raises(ArmazenamentoOcupado) as pego:
+            _rodada(raiz, _lote(nfe_completa(numero=1, valor=100, itens=1)))
+        assert not isinstance(pego.value, entrega_drive.PublicacaoOcupada)
