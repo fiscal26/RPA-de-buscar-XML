@@ -24,6 +24,7 @@ ULTIMA_VALIDA = "drive-suspensos-ultima-valida.json"  # cópia guardada pela có
 REATIVADOS = "drive-reativados.json"
 DESDE = "drive-suspensos-desde.json"  # quando cada escritório entrou na lista (janela da cópia ao reativar)
 JANELA_DIAS = 35  # a mesma do --max-age da cópia periódica (servidor/drive.sh)
+DESCONHECIDO = "desconhecido"  # início da suspensão não observado: cópia do reativado sem janela
 IDADE_AVISO_MINUTOS = 60
 
 
@@ -67,11 +68,12 @@ def gravar(raiz: str | Path, suspensos: list[str], agora: datetime | None = None
     diag = _diagnostico(Path(raiz))
     caminho = arquivo_validado(diag, LISTA)
     novos = sorted({normalizar_id_contexto(x) for x in suspensos})
+    lista_ilegivel = False
     try:
         anterior = ler(caminho)
     except ListaSuspensosInvalida as erro:
         log.warning("Lista anterior de escritórios suspensos ilegível; nenhuma reativação deduzida: %s", erro)
-        anterior = None
+        anterior, lista_ilegivel = None, True
     reativados = sorted(set(anterior["suspensos"]) - set(novos)) if anterior else []
     momento = (agora or datetime.now(timezone.utc)).isoformat()
     desde = _ler_mapa(arquivo_validado(diag, DESDE), "desde")
@@ -87,11 +89,20 @@ def gravar(raiz: str | Path, suspensos: list[str], agora: datetime | None = None
             log.warning("Registro de reativados ilegível; recriado: %s", erro)
             pendentes, desde_pendentes = set(), {}
         for org in reativados:  # suspenso de novo e reativado antes da cópia: vale o início mais antigo
-            inicio = desde.get(org) or anterior["gerado_em"]
-            desde_pendentes[org] = min(x for x in (inicio, desde_pendentes.get(org)) if x)
+            desde_pendentes[org] = _mais_antigo(desde.get(org) or DESCONHECIDO, desde_pendentes.get(org))
         gravar_json_atomico(registro, {"reativados": sorted(pendentes | set(reativados)), "desde": desde_pendentes})
         log.info("Escritório(s) reativado(s): %s. Os arquivos guardados na VPS seguem para o Drive.", ", ".join(reativados))
-    novo_desde = {org: desde.get(org) or momento for org in novos}
+    # O que importa é quando a RETENÇÃO começou (o Drive deixou de receber o escritório), não quando a suspensão foi
+    # feita no portal. Ela começa quando o escritório entra na lista. O início é conhecido em dois casos: lista anterior
+    # válida sem o escritório (entrou agora) ou primeira lista desta versão (nenhuma lista nem última válida: até aqui
+    # nada era retido). Nos demais (já estava na lista anterior sem início registrado, por build anterior ou registro
+    # ilegível; lista anterior ilegível; lista ausente com última válida guardada), fica DESCONHECIDO e a cópia do
+    # reativado roda sem janela: o lado seguro (B, rodada 5). A data da lista não serve: é regravada a cada partida.
+    primeira_lista = anterior is None and not lista_ilegivel and not arquivo_validado(diag, ULTIMA_VALIDA).exists()
+    observado = primeira_lista or (anterior is not None)
+    novo_desde = {org: desde.get(org) or (momento if observado and (anterior is None or org not in anterior["suspensos"])
+                                          else DESCONHECIDO)
+                  for org in novos}
     if novo_desde != desde:
         gravar_json_atomico(arquivo_validado(diag, DESDE), {"desde": novo_desde})
     gravar_json_atomico(caminho, {"gerado_em": momento, "suspensos": novos})
@@ -136,11 +147,19 @@ def exclusoes(suspensos: list[str] | None) -> list[str]:
     return [f"/{PASTA_CONTEXTOS}/portal/org_{org}*/**\n" for org in sorted(suspensos or [])]
 
 
+def _mais_antigo(*valores: str | None) -> str:
+    """Início mais antigo entre os registrados; DESCONHECIDO vence (não se sabe quanto antes começou)."""
+    presentes = [v for v in valores if v]
+    if DESCONHECIDO in presentes:
+        return DESCONHECIDO
+    return min(presentes, key=datetime.fromisoformat)
+
+
 def _ler_mapa(caminho: Path, chave: str) -> dict[str, str]:
     try:
         dados = json.loads(caminho.read_text(encoding="utf-8")).get(chave) or {}
         return {normalizar_id_contexto(org): str(quando) for org, quando in dados.items()
-                if datetime.fromisoformat(str(quando)).tzinfo is not None}
+                if quando == DESCONHECIDO or datetime.fromisoformat(str(quando)).tzinfo is not None}
     except FileNotFoundError:
         return {}
     except (OSError, ValueError, TypeError, AttributeError) as erro:
@@ -154,7 +173,7 @@ def janela_do_reativado(raiz: str | Path, org: str, agora: datetime | None = Non
     Drive depois não volta. None se a data da suspensão não for conhecida (cópia sem janela, com aviso)."""
     registro = arquivo_validado(_diagnostico(Path(raiz)), REATIVADOS)
     inicio = _ler_mapa(registro, "desde").get(normalizar_id_contexto(org))
-    if inicio is None:
+    if inicio is None or inicio == DESCONHECIDO:
         return None
     decorrido = (agora or datetime.now(timezone.utc)) - datetime.fromisoformat(inicio)
     return int(max(decorrido.total_seconds(), 0)) + JANELA_DIAS * 86400

@@ -313,3 +313,22 @@ def test_inicio_da_suspensao_fica_o_mais_antigo_e_sai_com_a_conclusao(raiz):
     assert janela == 20 * 86400 + suspensos.JANELA_DIAS * 86400
     suspensos.concluir_reativado(raiz, A)
     assert suspensos.reativados_pendentes(raiz) == [] and suspensos.janela_do_reativado(raiz, A) is None
+
+
+def test_inicio_desconhecido_copia_sem_janela_e_o_guardado_chega(raiz, tmp_path):
+    """Ressalva do B (rodada 5) de ponta a ponta com o rclone: build anterior sem o registro do início, robô
+    reiniciado há 1 dia, reativado. O guardado de 60 dias chega (antes, a janela de 36 dias o deixava de fora)."""
+    guardado = _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
+    agora = datetime.now(timezone.utc)
+    (raiz / "_diagnostico").mkdir(exist_ok=True)
+    suspensos.gravar_json_atomico(raiz / "_diagnostico" / suspensos.LISTA,
+                                  {"gerado_em": (agora - timedelta(days=70)).isoformat(), "suspensos": [A]})
+    suspensos.gravar(raiz, [A], agora=agora - timedelta(days=1))
+    suspensos.gravar(raiz, [], agora=agora)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+    destino = tmp_path / "drive"
+    destino.mkdir()
+    assert drive_pdfs.copiar_reativados(raiz, str(destino), exclusoes) == 0
+    assert (destino / guardado.relative_to(raiz)).read_bytes() == guardado.read_bytes()
+    assert suspensos.reativados_pendentes(raiz) == []

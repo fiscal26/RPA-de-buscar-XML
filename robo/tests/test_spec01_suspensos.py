@@ -360,3 +360,63 @@ def test_gravacao_da_lista_e_atomica(raiz, monkeypatch):
     assert lista.read_bytes() == antes
     assert suspensos.ler(lista)["suspensos"] == [A]
     assert not [p for p in lista.parent.iterdir() if p.name.startswith(".v2-")]
+
+
+# ---------------------------------------------------------------- início da retenção desconhecido (B, rodada 5)
+def _desde(raiz):
+    return suspensos._ler_mapa(raiz / "_diagnostico" / suspensos.DESDE, "desde")
+
+
+def test_build_anterior_sem_inicio_registrado_reativa_sem_janela(raiz):
+    """Ressalva do B: lista de um build anterior com A, sem o registro do início; o robô reinicia (lista regravada)
+    e A é reativado. A data da lista é a da última partida, não o início: a cópia roda sem janela."""
+    agora = datetime.now(timezone.utc)
+    (raiz / "_diagnostico").mkdir(exist_ok=True)
+    suspensos.gravar_json_atomico(raiz / "_diagnostico" / suspensos.LISTA,
+                                  {"gerado_em": (agora - timedelta(days=70)).isoformat(), "suspensos": [A]})
+    suspensos.gravar(raiz, [A], agora=agora - timedelta(days=1))  # reinício do robô novo
+    assert _desde(raiz) == {A: suspensos.DESCONHECIDO}
+    assert suspensos.gravar(raiz, [], agora=agora) == [A]
+    assert suspensos.janela_do_reativado(raiz, A, agora=agora) is None
+
+
+def test_registro_do_inicio_ilegivel_nao_vira_agora(raiz):
+    agora = datetime.now(timezone.utc)
+    suspensos.gravar(raiz, [], agora=agora - timedelta(days=80))
+    suspensos.gravar(raiz, [A], agora=agora - timedelta(days=70))
+    (raiz / "_diagnostico" / suspensos.DESDE).write_text("{quebrado", encoding="utf-8")
+    suspensos.gravar(raiz, [A, B], agora=agora - timedelta(days=1))
+    assert _desde(raiz) == {A: suspensos.DESCONHECIDO, B: (agora - timedelta(days=1)).isoformat()}
+
+
+def test_lista_anterior_ilegivel_ou_ausente_com_ultima_valida_deixa_desconhecido(raiz):
+    agora = datetime.now(timezone.utc)
+    diag = raiz / "_diagnostico"
+    diag.mkdir(exist_ok=True)
+    (diag / suspensos.LISTA).write_text("{quebrado", encoding="utf-8")
+    suspensos.gravar(raiz, [A], agora=agora)
+    assert _desde(raiz) == {A: suspensos.DESCONHECIDO}
+    (diag / suspensos.LISTA).unlink()
+    (diag / suspensos.DESDE).unlink()
+    suspensos.gravar_json_atomico(diag / suspensos.ULTIMA_VALIDA, {"gerado_em": agora.isoformat(), "suspensos": [A]})
+    suspensos.gravar(raiz, [A], agora=agora)
+    assert _desde(raiz) == {A: suspensos.DESCONHECIDO}
+
+
+def test_primeira_lista_desta_versao_marca_o_inicio_da_retencao(raiz):
+    """Antes da primeira lista nada era retido (a cópia periódica entregava): a retenção começa agora."""
+    agora = datetime.now(timezone.utc)
+    suspensos.gravar(raiz, [A], agora=agora)
+    assert _desde(raiz) == {A: agora.isoformat()}
+
+
+def test_inicio_desconhecido_prevalece_ao_ressuspender(raiz):
+    agora = datetime.now(timezone.utc)
+    diag = raiz / "_diagnostico"
+    diag.mkdir(exist_ok=True)
+    suspensos.gravar_json_atomico(diag / suspensos.LISTA, {"gerado_em": agora.isoformat(), "suspensos": [A]})
+    suspensos.gravar(raiz, [A], agora=agora - timedelta(days=9))       # build anterior: desconhecido
+    suspensos.gravar(raiz, [], agora=agora - timedelta(days=8))        # reativado, cópia ainda não rodou
+    suspensos.gravar(raiz, [A], agora=agora - timedelta(days=5))       # suspenso de novo: início conhecido
+    suspensos.gravar(raiz, [], agora=agora)                            # reativado de novo
+    assert suspensos.janela_do_reativado(raiz, A, agora=agora) is None
