@@ -327,15 +327,15 @@ def test_c4_com_registro_legado_sem_hash_avisa_que_o_pdf_pode_estar_superado(tmp
 
 
 # ---------------------------------------------------------------- PO-78-27: unidade do timer com o rclone real
-@pytest.mark.xfail(strict=True, reason="B9-02 (P1): conflito --immutable em qualquer escritório faz o rclone sair com 6; "
-                                       "o systemd não roda o ExecStart --reativados e o reativado nunca recebe o guardado")
 @pytest.mark.skipif(not __import__("pathlib").Path("/usr/bin/rclone").is_file(), reason="rclone indisponível")
 def test_unidade_do_timer_com_conflito_imutavel_em_outro_escritorio_ainda_entrega_o_reativado(tmp_path_factory, tmp_path,
                                                                                              monkeypatch):
-    """Sequência do lotivisse-xml-drive.service como o systemd executa um oneshot: ExecStart em ordem, e o primeiro
-    que sai com código diferente de zero (sem prefixo '-') encerra a unidade. Cenário: escritório B tem um XML que já
-    está no Drive com outro conteúdo (o rclone com --immutable sai com 6); escritório A foi reativado e tem um XML de 60
-    dias guardado na VPS. Oráculo PO-78-27: o guardado de A chega ao Drive."""
+    """Sequência do lotivisse-xml-drive.service como o systemd executa um oneshot (systemd.service(5)): ExecStartPre e
+    ExecStart em ordem; o primeiro que sai com código diferente de zero sem o prefixo '-' encerra a sequência. A ordem
+    e os prefixos são lidos do próprio drive.sh (pré-condição adaptada na reverificação: não supõe mais a estrutura
+    antiga de dois ExecStart). Cenário: escritório B tem um XML que já está no Drive com outro conteúdo (o rclone com
+    --immutable sai com 6); escritório A foi reativado e tem um XML de 60 dias guardado na VPS.
+    Oráculo PO-78-27 (inalterado): o guardado de A chega ao Drive; o conflito de B não é sobrescrito."""
     import os
     import subprocess
     import time
@@ -346,29 +346,50 @@ def test_unidade_do_timer_com_conflito_imutavel_em_outro_escritorio_ainda_entreg
     config.touch()
     monkeypatch.setenv("RCLONE_CONFIG", str(config))
     texto = (Path(__file__).resolve().parents[2] / "servidor" / "drive.sh").read_text(encoding="utf-8")
-    unidade = texto[texto.index("[Service]"):texto.index("EOF", texto.index("[Service]"))]
-    execs = [l for l in unidade.splitlines() if l.startswith("ExecStart=")]
-    assert len(execs) == 2 and "rclone copy" in execs[0] and "--reativados" in execs[1]
-    assert not execs[0].startswith("ExecStart=-") and "SuccessExitStatus" not in unidade
+    inicio = texto.index("[Service]")
+    unidade = texto[inicio:texto.index("\nEOF", inicio)].replace("\\\n", " ")
+    passos = []  # (ignora_falha, tipo) na ordem do systemd, só ExecStartPre/ExecStart
+    for linha in unidade.splitlines():
+        diretiva, _, comando = linha.partition("=")
+        if diretiva not in ("ExecStartPre", "ExecStart"):
+            continue
+        tipo = ("mkdir" if "mkdir -p" in comando else "exclusoes" if "--exclusoes-copia" in comando
+                else "reativados" if "--reativados" in comando else "copia" if "/usr/bin/rclone copy" in comando else None)
+        assert tipo, f"passo da unidade sem emulação: {comando}"
+        passos.append((comando.startswith("-"), tipo))
+    assert {t for _, t in passos} == {"mkdir", "exclusoes", "reativados", "copia"}, passos
+    assert "SuccessExitStatus" not in unidade
     raiz = tmp_path_factory.mktemp("r")
     guardado = _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
     conflito = _arquivo_do_escritorio(raiz, B, "substituido.xml")
     suspensos.gravar(raiz, [A], agora=AGORA)
     suspensos.gravar(raiz, [], agora=AGORA)  # A reativado
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
-    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
     limite = time.time() - 300
-    for arq in (conflito,):
-        os.utime(arq, (limite, limite))
+    os.utime(conflito, (limite, limite))
     destino = tmp_path / "drive"
     alvo = destino / conflito.relative_to(raiz)
     alvo.parent.mkdir(parents=True)
     alvo.write_bytes(b"versao anterior ja no Drive")
+    codigos = []
     for _ in range(3):  # três execuções do timer
-        try:
-            _timer(raiz, destino, exclusoes)  # ExecStart 1 (check=True: código != 0 levanta)
-        except subprocess.CalledProcessError as erro:
-            assert erro.returncode == 6
-            continue  # systemd: unidade falha, ExecStart 2 não roda
-        drive_pdfs.copiar_reativados(raiz, str(destino), exclusoes)  # ExecStart 2
-    assert (destino / guardado.relative_to(raiz)).is_file(), "guardado do reativado nunca chega ao Drive"
+        for ignora, tipo in passos:
+            if tipo == "mkdir":
+                codigo = 0
+            elif tipo == "exclusoes":
+                drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+                codigo = 0
+            elif tipo == "reativados":
+                codigo = drive_pdfs.copiar_reativados(raiz, str(destino), exclusoes)
+            else:
+                try:
+                    _timer(raiz, destino, exclusoes)
+                    codigo = 0
+                except subprocess.CalledProcessError as erro:
+                    codigo = erro.returncode
+            codigos.append((tipo, codigo))
+            if codigo and not ignora:
+                break  # systemd: a unidade falha e os passos seguintes não rodam
+    assert ("copia", 6) in codigos, f"pré-condição: o conflito --immutable faz a cópia periódica sair com 6: {codigos}"
+    assert (destino / guardado.relative_to(raiz)).is_file(), f"guardado do reativado nunca chega ao Drive: {codigos}"
+    assert alvo.read_bytes() == b"versao anterior ja no Drive"
