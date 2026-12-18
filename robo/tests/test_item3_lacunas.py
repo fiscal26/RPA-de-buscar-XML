@@ -9,7 +9,7 @@ import nfe
 import nfe_emitidas as ne
 import test_nfce as tn
 import test_nfe_emitidas as tne
-from nfe_exemplo import chave as nchave, doczip, proc_evento, proc_nfe, ret_dist
+from nfe_exemplo import chave as nchave, contexto_recebidas, doczip, proc_evento, proc_nfe, ret_dist
 from test_item3_qualidade import Nfce, Nfe, SvrsRoteirizada, _empresa_docs, notas_do_mes, series_iniciais
 from test_nfe import AmbienteFalso, _cliente as _cliente_nfe
 
@@ -94,7 +94,7 @@ def test_queda_de_rede_numa_pagina_seguinte_preserva_o_avanco_das_anteriores(tmp
     """Mata: re-lançar o ErroSefaz de transporte depois de a página 1 já estar gravada (rodada perderia o NSU 2 -> 656)."""
     amb = AmbienteQueCai({0: ret_dist("138", 2, 9, [doczip(1, "procNFe_v4.00.xsd", proc_nfe(1)),
                                                       doczip(2, "procNFe_v4.00.xsd", proc_nfe(2))])}, cai_em=2)
-    r = nfe.monitorar(_cliente_nfe(amb), 0, tmp_path, "Padaria")
+    r = nfe.monitorar(_cliente_nfe(amb), 0, tmp_path, contexto_recebidas())
     assert r.ult_nsu == 2 and r.novas_completas == 2
     assert "leitura parou no NSU 2" in r.aviso and r.espera_minutos == 61
 
@@ -102,7 +102,7 @@ def test_queda_de_rede_numa_pagina_seguinte_preserva_o_avanco_das_anteriores(tmp
 def test_queda_de_rede_na_primeira_pagina_continua_sendo_erro_da_rodada(tmp_path):
     amb = AmbienteQueCai({}, cai_em=0)
     with pytest.raises(nfe.ErroSefaz):
-        nfe.monitorar(_cliente_nfe(amb), 0, tmp_path, "Padaria")
+        nfe.monitorar(_cliente_nfe(amb), 0, tmp_path, contexto_recebidas())
 
 
 def test_evento_que_nao_grava_nao_avanca_o_nsu(tmp_path, monkeypatch):
@@ -113,7 +113,7 @@ def test_evento_que_nao_grava_nao_avanca_o_nsu(tmp_path, monkeypatch):
     def falha(*a, **k):
         raise OSError("disco cheio")
     monkeypatch.setattr(nfe, "salvar_evento", falha)
-    r = nfe.monitorar(_cliente_nfe(amb), 0, tmp_path, "Padaria")
+    r = nfe.monitorar(_cliente_nfe(amb), 0, tmp_path, contexto_recebidas())
     assert r.ult_nsu == 1 and "NSU 2 não pôde ser gravado" in r.aviso and r.espera_minutos == 61
 
 
@@ -124,12 +124,12 @@ def test_documentos_fora_de_ordem_na_pagina_nao_fazem_o_nsu_pular_a_nota_que_fal
                                                     doczip(2, "procNFe_v4.00.xsd", proc_nfe(2))])})
     original = nfe.salvar_nota
 
-    def falha_na_segunda(destino, nome, cnpj, codigo, nota, xml, pdf=True):
+    def falha_na_segunda(destino, contexto, nota, xml, pdf=True):
         if nota.chave == nchave(2):
             raise OSError("disco cheio")
-        return original(destino, nome, cnpj, codigo, nota, xml, pdf)
+        return original(destino, contexto, nota, xml, pdf)
     monkeypatch.setattr(nfe, "salvar_nota", falha_na_segunda)
-    r = nfe.monitorar(_cliente_nfe(amb), 0, tmp_path, "Padaria")
+    r = nfe.monitorar(_cliente_nfe(amb), 0, tmp_path, contexto_recebidas())
     assert r.ult_nsu == 1 and r.espera_minutos == 61
 
 

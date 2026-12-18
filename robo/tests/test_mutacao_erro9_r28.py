@@ -158,10 +158,12 @@ def test_portal_devolver_monitor_zera_a_tentativa_e_concluir_envia_a_tentativa(m
 
     monkeypatch.setattr(robo_xml.requests, "request", lambda metodo, url, **kw: pedidos.append((metodo, url, kw)) or R())
     p = robo_xml.Portal("https://banco.invalid", "chave-ficticia")
-    p.devolver_monitor("m1")
+    # Spec 01 (desenho §2, C-01): devolver só a reserva desta tentativa, pela RPC; o PATCH antigo sem tentativa
+    # devolvia a reserva de outra execução. Contrato substituído na frente 01 (revisão pelo B na rodada 4).
+    p.devolver_monitor({"id": "m1", "tentativa_id": "tent-1"})
     metodo, url, kw = pedidos[-1]
-    assert metodo == "PATCH" and "status=eq.processando" in url
-    assert kw["json"] == {"status": "fila", "iniciado_em": None, "robo": None, "tentativa_id": None}
+    assert metodo == "POST" and url.endswith("/rest/v1/rpc/xml_nfe_devolver")
+    assert kw["json"] == {"p_id": "m1", "p_tentativa": "tent-1"}
     assert p.concluir_monitor("m1", {"status": "ok"}, "tent-1") == 3
     assert pedidos[-1][2]["json"]["p_tentativa"] == "tent-1"
     p.concluir_monitor("m1", {"status": "ok"})

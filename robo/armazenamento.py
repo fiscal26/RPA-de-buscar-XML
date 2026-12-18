@@ -21,10 +21,14 @@ PASTA_CONTEXTOS = "Arquivos por empresa v2"
 LIMITE_CAMINHO = 259
 RESERVA_ARQUIVOS = 80  # separadores, competência/serviço e nome do arquivo
 RESERVA_ARQUIVOS_ATF = 104  # competência, pasta com total, PDF e chave de acesso completa
+# NF-e recebidas: "/MMAAAA/NF-e Recebidas/Eventos/<chave 44>-<tpEvento 6>-<nSeqEvento até 2>.xml" = 89 (C-01b R26-1).
+# Exato, para não encurtar a raiz aceita pelas outras origens (o máximo do contexto continua o do ATF).
+RESERVA_ARQUIVOS_RECEBIDAS = 89
 # Em raízes com espaço, encurta o rótulo do escritório para caberem ambas as origens.
 _RESERVA_CONTEXTO = max(
     len("/sefaz_pb/ie_") + 9 + RESERVA_ARQUIVOS_ATF,
     len("/nfse_nacional/cnpj_") + 14 + RESERVA_ARQUIVOS,
+    len("/nfe_recebidas/cnpj_") + 14 + RESERVA_ARQUIVOS_RECEBIDAS,
 )
 # WinNT.h: IO_REPARSE_TAG_CLOUD e variantes _1 a _F nos bits da máscara.
 _TAG_CLOUD = 0x9000001A
@@ -68,7 +72,7 @@ class ContextoArmazenamento:
             raise IdentidadeArmazenamentoInvalida("Use o documento fiscal em dígitos ASCII, sem pontuação.")
         if (self.origem, self.tipo_documento) == ("sefaz_pb", "ie"):
             valido = ie_pb_valida(self.documento)
-        elif self.origem in ("nfse_nacional", "nfce_monitor", "nfe_emitidas") and self.tipo_documento == "cnpj":
+        elif self.origem in ("nfse_nacional", "nfce_monitor", "nfe_emitidas", "nfe_recebidas") and self.tipo_documento == "cnpj":
             valido = cnpj_valido(self.documento)
         else:
             raise IdentidadeArmazenamentoInvalida("Origem e tipo de documento incompatíveis.")
@@ -295,7 +299,12 @@ def abrir_empresa(destino: str | Path, contexto: ContextoArmazenamento, *, somen
     prefixo_contexto = "org" if contexto.tipo_contexto == "portal" else "contexto"
     id_contexto = f"{prefixo_contexto}_{contexto.contexto_id}"
     id_empresa = f"{contexto.tipo_documento}_{contexto.documento}"
-    reserva_empresa = RESERVA_ARQUIVOS_ATF if contexto.origem == "sefaz_pb" and gera_danfe_atf else RESERVA_ARQUIVOS
+    if contexto.origem == "sefaz_pb" and gera_danfe_atf:
+        reserva_empresa = RESERVA_ARQUIVOS_ATF
+    elif contexto.origem == "nfe_recebidas":
+        reserva_empresa = RESERVA_ARQUIVOS_RECEBIDAS
+    else:
+        reserva_empresa = RESERVA_ARQUIVOS
     reserva_contexto = len(f"/{contexto.origem}/{id_empresa}") + reserva_empresa
     if _unidades_windows(str(tipo / id_contexto)) + _RESERVA_CONTEXTO <= LIMITE_CAMINHO:
         reserva_contexto = max(reserva_contexto, _RESERVA_CONTEXTO)

@@ -24,7 +24,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from arquivos import pasta_competencia, pasta_empresa
+from armazenamento import (ArmazenamentoOcupado, ContextoArmazenamento, IdentidadeArmazenamentoInvalida, abrir_empresa,
+                           area_do_contexto, arquivo_validado, criar_subpasta_validada, pasta_da_competencia,
+                           publicar_arquivo)
 
 log = logging.getLogger("robo_xml")
 
@@ -42,7 +44,13 @@ CIENCIA = "210210"
 LIMITE_CONSULTAS_PONTUAIS = 20  # consChNFe e consNSU compartilham a cota por hora
 ESPERA_SEFAZ_MINUTOS = 61
 XML_FORA_PRAZO = "632"
+ORIGEM = "nfe_recebidas"
+CONFIRMAR_A_CADA_SEGUNDOS = 30  # antes de cada gravação; antes de cada ciência a confirmação é sempre feita
 _FUSO = timezone(timedelta(hours=-3))
+
+
+class ReservaMonitorPerdida(Exception):
+    """A tentativa deixou de valer (venceu, outra execução reservou ou o escritório foi suspenso): nenhum efeito novo."""
 
 
 class ErroSefaz(Exception):
@@ -196,6 +204,13 @@ def ler_evento(xml: bytes) -> tuple[str, str]:
     import xml.etree.ElementTree as ET
     raiz = ET.fromstring(xml)
     return _txt(raiz, "chNFe"), _txt(raiz, "tpEvento")
+
+
+def sequencia_evento(xml: bytes) -> str:
+    """nSeqEvento (1 a 20): duas CC-e da mesma nota não se sobrescrevem."""
+    import xml.etree.ElementTree as ET
+    seq = _txt(ET.fromstring(xml), "nSeqEvento")
+    return seq if re.fullmatch(r"[0-9]{1,2}", seq or "") else "1"
 
 
 # ====================================================================== assinatura (XMLDSig do evento)
@@ -519,31 +534,55 @@ def danfe(xml: bytes) -> bytes | None:
     return pdf_fiscal.gerar(xml, "55", rodape=pdf_fiscal.RODAPE_MONITOR)
 
 
-def _pasta_da_nota(destino, nome: str, cnpj: str, codigo: str, nota: Nota) -> Path:
-    mes = (nota.emissao or datetime.now(_FUSO).isoformat())[:7]
-    return pasta_empresa(destino, nome, cnpj, codigo) / pasta_competencia(mes) / PASTA_RECEBIDAS
+def _competencia(nota: Nota) -> str:
+    return (nota.emissao or datetime.now(_FUSO).isoformat())[:7]
 
 
-def salvar_nota(destino, nome: str, cnpj: str, codigo: str, nota: Nota, xml: bytes, pdf: bool = True) -> Path:
-    pasta = _pasta_da_nota(destino, nome, cnpj, codigo, nota)
-    pasta.mkdir(parents=True, exist_ok=True)
-    arquivo = pasta / f"{nota.chave}.xml"
-    arquivo.write_bytes(xml)
-    if pdf:
-        arq_pdf = pasta / f"{nota.chave}.pdf"
-        if not arq_pdf.exists():
-            conteudo = danfe(xml)
-            if conteudo:
-                arq_pdf.write_bytes(conteudo)
-        nota.pdf = arq_pdf.exists()
+def _pasta_recebidas(empresa: Path, competencia: str, *subpastas: str) -> Path:
+    return criar_subpasta_validada(pasta_da_competencia(empresa, competencia), PASTA_RECEBIDAS, *subpastas)
+
+
+def salvar_nota(destino, contexto: ContextoArmazenamento, nota: Nota, xml: bytes, pdf: bool = True) -> Path:
+    """Grava o XML na pasta do escritório (identidade org_id + CNPJ, R26). O DANFE é derivado: refeito quando o XML
+    vigente muda (PO-78-22); se não puder ser refeito, o PDF superado sai da pasta para não contradizer o XML."""
+    with abrir_empresa(destino, contexto) as empresa:
+        pasta = _pasta_recebidas(empresa, _competencia(nota))
+        arquivo = arquivo_validado(pasta, f"{nota.chave}.xml")
+        mudou = not arquivo.is_file() or arquivo.read_bytes() != xml
+        if mudou:
+            publicar_arquivo(arquivo, lambda tmp: tmp.write_bytes(xml))
+        if pdf:
+            arq_pdf = arquivo_validado(pasta, f"{nota.chave}.pdf")
+            if mudou or not arq_pdf.exists():
+                try:
+                    conteudo = danfe(xml)
+                except Exception as e:  # biblioteca de PDF: o XML já está gravado
+                    log.warning("   DANFE da NF-e final %s não gerado: %s", nota.chave[-8:], e)
+                    conteudo = None
+                if conteudo:
+                    publicar_arquivo(arq_pdf, lambda tmp: tmp.write_bytes(conteudo))
+                elif mudou:
+                    arq_pdf.unlink(missing_ok=True)
+            nota.pdf = arq_pdf.exists()
     return arquivo
 
 
-def salvar_evento(destino, nome: str, cnpj: str, codigo: str, chave: str, tipo: str, xml: bytes, emissao: str = ""):
+def salvar_evento(destino, contexto: ContextoArmazenamento, chave: str, tipo: str, xml: bytes, emissao: str = ""):
     nota = Nota(chave=chave, emissao=emissao or f"20{chave[2:4]}-{chave[4:6]}-01")
-    pasta = _pasta_da_nota(destino, nome, cnpj, codigo, nota) / "Eventos"
-    pasta.mkdir(parents=True, exist_ok=True)
-    (pasta / f"{chave}-{tipo}.xml").write_bytes(xml)
+    with abrir_empresa(destino, contexto) as empresa:
+        pasta = _pasta_recebidas(empresa, _competencia(nota), "Eventos")
+        arquivo = arquivo_validado(pasta, f"{chave}-{tipo}-{sequencia_evento(xml)}.xml")
+        publicar_arquivo(arquivo, lambda tmp: tmp.write_bytes(xml))
+
+
+def preservar_para_conferencia(destino, contexto: ContextoArmazenamento, doc: "Documento") -> Path:
+    """Erro determinístico (identidade, caminho, competência): o original fica na VPS, fora do Drive, e o NSU avança.
+    Segurar o NSU repetiria a mesma falha para sempre e travaria o monitor (C-01b R26-1)."""
+    area = area_do_contexto(destino, "_diagnostico", contexto.tipo_contexto, contexto.contexto_id, contexto.contexto_id)
+    pasta = criar_subpasta_validada(area, ORIGEM, f"cnpj_{contexto.documento}")
+    arquivo = arquivo_validado(pasta, f"nsu_{int(doc.nsu)}.xml")
+    publicar_arquivo(arquivo, lambda tmp: tmp.write_bytes(doc.xml))
+    return arquivo
 
 
 # ====================================================================== monitoramento de uma empresa
@@ -568,12 +607,32 @@ class ResultadoMonitor:
         return self.notas.setdefault(chave, Nota(chave=chave))
 
 
-def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, nome: str, codigo: str = "", ciencia: bool = True,
+def _confirmador(confirmar_reserva, relogio=time.monotonic):
+    """Confirma a reserva (contrato da Spec 01): sempre antes de evento fiscal; antes de gravação, no máximo a cada
+    CONFIRMAR_A_CADA_SEGUNDOS. Recusa vira ReservaMonitorPerdida e encerra a rodada sem novos efeitos."""
+    ultima = [None]
+
+    def confirmar(*, forcar: bool = False):
+        if confirmar_reserva is None:
+            return
+        agora = relogio()
+        if forcar or ultima[0] is None or agora - ultima[0] >= CONFIRMAR_A_CADA_SEGUNDOS:
+            if not confirmar_reserva():
+                raise ReservaMonitorPerdida
+            ultima[0] = agora
+    return confirmar
+
+
+def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArmazenamento, ciencia: bool = True,
               pendentes: list[dict] | None = None, pdf: bool = True, max_consultas: int = 60,
-              max_por_chave: int = LIMITE_CONSULTAS_PONTUAIS) -> ResultadoMonitor:
+              max_por_chave: int = LIMITE_CONSULTAS_PONTUAIS, confirmar_reserva=None) -> ResultadoMonitor:
     """Uma rodada do Monitor Fiscal para uma empresa: baixa tudo o que é novo desde ult_nsu, manifesta a ciência
-    nas notas que vieram só em resumo e busca o XML completo delas (as que ficaram para depois chegam na próxima)."""
-    cnpj = cliente.cnpj
+    nas notas que vieram só em resumo e busca o XML completo delas (as que ficaram para depois chegam na próxima).
+    Os arquivos vão para a pasta do escritório (contexto org_id + CNPJ). confirmar_reserva() -> bool é chamado antes
+    de cada ciência e antes das gravações; se recusar, ReservaMonitorPerdida sai daqui sem novos efeitos."""
+    if contexto.origem != ORIGEM or contexto.documento != cliente.cnpj:
+        raise IdentidadeArmazenamentoInvalida("Contexto de armazenamento incompatível com as NF-e recebidas deste CNPJ.")
+    confirmar = _confirmador(confirmar_reserva)
     res = ResultadoMonitor(ult_nsu=ult_nsu)
     resumos: dict[str, Nota] = {}
     aviso_nsu = ""
@@ -615,7 +674,7 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, nome: str, codigo: str
         ultimo_ok = res.ult_nsu
         falhou = None
         for doc in sorted(r.documentos, key=lambda d: d.nsu):
-            if not _guardar_documento(doc, res, resumos, destino, nome, cnpj, codigo, pdf):
+            if not _guardar_documento(doc, res, resumos, destino, contexto, pdf, confirmar):
                 falhou = doc
                 break
             ultimo_ok = max(ultimo_ok, doc.nsu)
@@ -644,6 +703,7 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, nome: str, codigo: str
     if ciencia and a_manifestar:
         for i in range(0, len(a_manifestar), 20):
             lote = a_manifestar[i:i + 20]
+            confirmar(forcar=True)  # evento fiscal: nunca com reserva perdida ou escritório suspenso
             try:
                 retorno = cliente.ciencia(lote)
             except ErroSefaz as e:
@@ -684,7 +744,10 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, nome: str, codigo: str
             log.warning("   %s (NF-e final %s)", aviso, chave[-8:])
             continue
         for doc in r.documentos:
-            _guardar_documento(doc, res, resumos, destino, nome, cnpj, codigo, pdf)
+            if not _guardar_documento(doc, res, resumos, destino, contexto, pdf, confirmar):
+                # gravação falhou (transitório): a chave continua pendente e volta na próxima rodada
+                res.aviso = res.aviso or "XML completo pela chave não gravado; fica para a próxima consulta"
+                res.espera_minutos = res.espera_minutos or ESPERA_SEFAZ_MINUTOS
     for chave, cstat in tentativas_xml.items():
         nota = res.nota(chave)
         nota.xml_consultado = True
@@ -712,9 +775,16 @@ def _contar_resumos(res: ResultadoMonitor, pendentes: list[dict]) -> int:
     return len(sem_xml | {p["chave"] for p in pendentes if p["chave"] not in res.notas})
 
 
-def _guardar_documento(doc: Documento, res: ResultadoMonitor, resumos: dict, destino, nome, cnpj, codigo, pdf) -> bool:
-    """Devolve False só quando a GRAVAÇÃO falhou (disco, pasta): aí o NSU não avança e a nota é pedida de novo.
-    Documento que não se lê (XML estranho) é pulado com aviso no log: pedir de novo não o consertaria."""
+def _avisar(res: ResultadoMonitor, texto: str) -> None:
+    res.aviso += f"{'. ' if res.aviso else ''}{texto}"
+
+
+def _guardar_documento(doc: Documento, res: ResultadoMonitor, resumos: dict, destino, contexto: ContextoArmazenamento,
+                       pdf: bool, confirmar=lambda **_: None) -> bool:
+    """Devolve False só quando a GRAVAÇÃO falhou por causa transitória (disco, pasta em uso): aí o NSU não avança e o
+    documento é pedido de novo. Erro determinístico de armazenamento (identidade, caminho, competência) preserva o
+    original fora do Drive e avisa, sem travar o NSU para sempre. Documento que não se lê é pulado com aviso no log.
+    ReservaMonitorPerdida nunca é engolida."""
     esquema = doc.esquema.lower()
     try:
         if esquema.startswith("resnfe"):
@@ -733,11 +803,8 @@ def _guardar_documento(doc: Documento, res: ResultadoMonitor, resumos: dict, des
                     nota.manifestada = anterior.manifestada
                     if anterior.situacao == "cancelada":
                         nota.situacao = "cancelada"
-                try:
-                    salvar_nota(destino, nome, cnpj, codigo, nota, doc.xml, pdf)
-                except OSError as e:
-                    log.warning("   documento NSU %s não gravado: %s", doc.nsu, e)
-                    return False
+                confirmar()
+                salvar_nota(destino, contexto, nota, doc.xml, pdf)
                 res.notas[nota.chave] = nota
                 resumos.pop(nota.chave, None)
                 res.novas_completas += 1
@@ -748,12 +815,23 @@ def _guardar_documento(doc: Documento, res: ResultadoMonitor, resumos: dict, des
                 res.canceladas += 1
                 resumos.pop(chave, None)
             if len(chave) == 44 and esquema.startswith("proceventonfe"):
-                try:
-                    salvar_evento(destino, nome, cnpj, codigo, chave, tipo, doc.xml,
-                                  res.notas[chave].emissao if chave in res.notas else "")
-                except OSError as e:
-                    log.warning("   evento NSU %s não gravado: %s", doc.nsu, e)
-                    return False
+                confirmar()
+                salvar_evento(destino, contexto, chave, tipo, doc.xml,
+                              res.notas[chave].emissao if chave in res.notas else "")
+    except ReservaMonitorPerdida:
+        raise
+    except (ArmazenamentoOcupado, OSError) as e:
+        log.warning("   documento NSU %s não gravado: %s", doc.nsu, e)
+        return False
+    except IdentidadeArmazenamentoInvalida as e:
+        try:
+            preservar_para_conferencia(destino, contexto, doc)
+        except (ArmazenamentoOcupado, OSError, IdentidadeArmazenamentoInvalida) as e2:
+            log.warning("   documento NSU %s não preservado para conferência: %s", doc.nsu, e2)
+            return False
+        log.warning("   documento NSU %s fora da pasta da empresa (%s); original preservado para conferência", doc.nsu, e)
+        _avisar(res, f"documento do NSU {doc.nsu} não coube na pasta da empresa e ficou preservado para conferência "
+                     "da LotiVisse")
     except Exception as e:  # um documento estranho não para o resto
         log.warning("   documento NSU %s (%s) ignorado: %s", doc.nsu, doc.esquema, e)
     return True

@@ -119,3 +119,16 @@ test("funções novas só para service_role", async () => {
     }
   } finally { await db.close(); }
 });
+
+test("R26: xml_nfe_pegar_monitor devolve o org_id de cada monitor (pasta por escritório, não pelo nome)", async () => {
+  const db = await banco();
+  try {
+    const mig = fs.readFileSync(path.join(__dirname, "../supabase/migrations/20261218110000_recebidas_por_escritorio.sql"), "utf8")
+      .replace(/\r\n/g, "\n");
+    assert.ok(schema.includes(mig), "migração 20261218110000 no schema.sql sem alteração");
+    const lote = await q(db, "select m.id, m.org_id, x.org_id as org_tabela from xml_nfe_pegar_monitor('r', 20) m join xml_nfe_monitor x on x.id=m.id");
+    assert.equal(lote.length, 2);
+    for (const l of lote) assert.equal(l.org_id, l.org_tabela);
+    assert.deepEqual(new Set(lote.map((l) => l.org_id)), new Set([A, B]));
+  } finally { await db.close(); }
+});

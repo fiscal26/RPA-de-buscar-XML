@@ -1060,7 +1060,7 @@ class Portal:
             "/rest/v1/rpc/xml_nfse_reservar_lote", "/rest/v1/rpc/xml_atualizar_tarefa_reservada",
             "/rest/v1/rpc/xml_devolver_tarefa_reservada", "/rest/v1/rpc/xml_atf_reservar_lote",
             "/rest/v1/rpc/xml_renovar_reservas_atf", "/rest/v1/rpc/xml_mei_registrar_tarefa_reservada",
-            "/rest/v1/rpc/xml_mei_registrar_contexto",
+            "/rest/v1/rpc/xml_mei_registrar_contexto", "/rest/v1/rpc/xml_nfe_confirmar", "/rest/v1/rpc/xml_nfe_devolver",
         ):
             raise ContratoPortalIndisponivel(f"Função {caminho.rsplit('/', 1)[-1]} indisponível. Confira o banco e a migração de integração.")
         if r.status_code >= 400:
@@ -1120,9 +1120,15 @@ class Portal:
         """Monitor Fiscal: empresas cuja consulta diária da NF-e venceu, com o certificado A1 cifrado."""
         return self._r("POST", "/rest/v1/rpc/xml_nfe_pegar_monitor", json={"p_robo": robo, "p_max": maximo}).json() or []
 
-    def devolver_monitor(self, mid: str):
-        self._r("PATCH", f"/rest/v1/xml_nfe_monitor?id=eq.{mid}&status=eq.processando",
-                json={"status": "fila", "iniciado_em": None, "robo": None, "tentativa_id": None}, headers={"Prefer": "return=minimal"})
+    def confirmar_monitor(self, m: dict) -> bool:
+        """NF-e recebidas: confirma e prorroga a reserva (tentativa vigente e escritório ativo)."""
+        return self._r("POST", "/rest/v1/rpc/xml_nfe_confirmar",
+                       json={"p_id": m["id"], "p_tentativa": m["tentativa_id"]}).json() is True
+
+    def devolver_monitor(self, m: dict) -> bool:
+        """Devolve à fila só a reserva desta tentativa (nunca a de outra execução)."""
+        return self._r("POST", "/rest/v1/rpc/xml_nfe_devolver",
+                       json={"p_id": m["id"], "p_tentativa": m["tentativa_id"]}).json() is True
 
     def concluir_monitor(self, mid: str, r: dict, tentativa: str | None = None) -> int:
         return self._r("POST", "/rest/v1/rpc/xml_nfe_concluir", json={
@@ -1520,8 +1526,39 @@ class Robo:
                 log.warning("   alerta MEI/NFS-e não pedido ao portal: %s", e)
 
     def _um_monitor(self, m: dict):
+        import nfe
+
+        if not m.get("tentativa_id") or not m.get("org_id"):
+            # sem identidade não há pasta por escritório (R26): nada de voltar à árvore antiga por nome
+            log.warning("Monitor Fiscal sem identidade de escritório ou de tentativa. Confira a migração da fila.")
+            return
+        trava = _trava_cnpj_recebidas(m["cnpj"])
+        if not trava.acquire(blocking=False):
+            # o mesmo CNPJ já está sendo consultado (outro escritório): duas consultas juntas arriscam o 656
+            try:
+                self.portal.devolver_monitor(m)
+            except Exception as e:
+                log.warning("   Monitor Fiscal de %s não devolvido: %s", m["nome"], e)
+            log.info("   Monitor Fiscal de %s: CNPJ já em consulta; volta à fila.", m["nome"])
+            return
+
+        def confirmar_reserva():
+            return not self.parar and self.portal.confirmar_monitor(m)
+
         try:
-            r = executar_monitor(self.cfg, m, self.privada)
+            try:
+                if not confirmar_reserva():
+                    raise nfe.ReservaMonitorPerdida
+                r = executar_monitor(self.cfg, m, self.privada, confirmar_reserva=confirmar_reserva)
+            finally:
+                trava.release()
+        except nfe.ReservaMonitorPerdida:
+            log.info("   Monitor Fiscal de %s perdeu a reserva; nada mais é gravado nesta execução.", m["nome"])
+            return
+        except ContratoPortalIndisponivel as erro:
+            log.error("%s", erro)
+            self.parar = True
+            return
         except Exception:
             log.exception("Erro inesperado no Monitor Fiscal de %s", m["nome"])
             r = {"status": "erro", "mensagem": "Falha inesperada na consulta; o robô tenta de novo em 1 hora.",
@@ -1687,7 +1724,7 @@ class Robo:
             log.info("NFS-e em andamento preservadas para conferência: %s", ", ".join(t["id"] for t in paralelas))
         for m in monitores:  # a consulta interrompida sai de novo na próxima volta do robô
             try:
-                self.portal.devolver_monitor(m["id"])
+                self.portal.devolver_monitor(m)
             except Exception:
                 pass
         with self._trava:  # Monitor NFC-e: a consulta interrompida sai de novo na próxima volta do robô
@@ -1847,7 +1884,21 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
                      qtd_xml=total, detalhes=detalhes, pasta=pasta)
 
 
-def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None) -> dict:
+_TRAVAS_CNPJ_RECEBIDAS: dict[str, threading.Lock] = {}
+_TRAVA_DAS_TRAVAS = threading.Lock()
+
+
+def _trava_cnpj_recebidas(cnpj: str) -> threading.Lock:
+    with _TRAVA_DAS_TRAVAS:
+        return _TRAVAS_CNPJ_RECEBIDAS.setdefault(cnpj, threading.Lock())
+
+
+def contexto_recebidas(m: dict) -> ContextoArmazenamento:
+    return ContextoArmazenamento("portal", m.get("org_id"), "nfe_recebidas", "cnpj", m.get("cnpj"),
+                                 m.get("nome") or "", m.get("codigo") or "", m.get("org_nome") or "")
+
+
+def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None, *, confirmar_reserva=None) -> dict:
     """Uma empresa do Monitor Fiscal: abre o A1 (só na memória), consulta o Ambiente Nacional da NF-e desde o
     último NSU e devolve o que gravar no portal (notas, NSU, situação e quando consultar de novo)."""
     import nfe
@@ -1881,9 +1932,9 @@ def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None) -> dict:
             sessao = sessao_falsa or nfse.sessao_com_certificado(ctx)
             cliente = nfe.ClienteNfe(sessao, m["cnpj"], uf=str(opc.get("uf_autor", "25")), ambiente=str(opc.get("ambiente", "1")),
                                      assinador=nfe.assinador_do_pfx(pfx, senha), dormir=time.sleep)
-            r = nfe.monitorar(cliente, int(m.get("ultimo_nsu") or 0), destino_da_tarefa(cfg, m), m["nome"], m.get("codigo") or "",
+            r = nfe.monitorar(cliente, int(m.get("ultimo_nsu") or 0), cfg["pastas"]["destino"], contexto_recebidas(m),
                               ciencia=bool(m.get("ciencia", True)), pendentes=m.get("pendentes") or [],
-                              pdf=bool(opc.get("pdf", True)))
+                              pdf=bool(opc.get("pdf", True)), confirmar_reserva=confirmar_reserva)
     except (nfse.ErroADN, nfe.ErroSefaz) as e:
         texto = str(e)
         if "certificado" in texto.lower():
