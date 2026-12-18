@@ -842,8 +842,9 @@ def _guardar_documento(doc: Documento, res: ResultadoMonitor, resumos: dict, des
             log.warning("   documento NSU %s não preservado para conferência: %s", doc.nsu, e2)
             return False
         log.warning("   documento NSU %s fora da pasta da empresa (%s); original preservado para conferência", doc.nsu, e)
-        _avisar(res, f"documento do NSU {doc.nsu} não coube na pasta da empresa e ficou preservado para conferência "
-                     "da LotiVisse")
+        # C10-P3(c): a recusa pode vir do tamanho do caminho, de uma competência duplicada ou de um link simbólico
+        _avisar(res, f"documento do NSU {doc.nsu} não pôde ser gravado na pasta da empresa e ficou preservado para "
+                     "conferência da LotiVisse")
     except Exception as e:  # um documento estranho não para o resto
         log.warning("   documento NSU %s (%s) ignorado: %s", doc.nsu, doc.esquema, e)
     return True
