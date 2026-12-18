@@ -1,0 +1,378 @@
+"""Spec 01, rodada 4: contraprovas adversariais do revisor B (papel B), com dados fictícios e serviços simulados.
+
+Cada teste descreve o cenário e o oráculo. Os que esperam falha no HEAD b64edb6 estão marcados com o achado.
+"""
+import json
+import re
+import threading
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import drive_pdfs
+import entrega_drive
+import nfe
+import suspensos
+from armazenamento import ArmazenamentoOcupado, PASTA_CONTEXTOS, trava_exclusiva
+from nfe_exemplo import DEST, chave, contexto_recebidas, doczip, pasta_recebidas, proc_evento, proc_nfe, ret_dist
+from test_nfe import AmbienteFalso, _cliente
+
+ORG_A = "0a0a0a0a-1111-4222-8333-444444444444"
+ORG_B = "0b0b0b0b-1111-4222-8333-444444444444"
+
+
+# ---------------------------------------------------------------- recebidas: confirmação com falha do portal
+@pytest.mark.xfail(strict=True, reason="B9-01 (P1): falha do portal ao confirmar é engolida e o NSU avança sem o arquivo")
+@pytest.mark.parametrize("erro", [RuntimeError("POST /rest/v1/rpc/xml_nfe_confirmar -> 503: indisponivel"),
+                                  ValueError("resposta do portal ilegível")])
+def test_falha_do_portal_ao_confirmar_antes_da_gravacao_nao_pula_o_nsu(tmp_path, erro):
+    """Portal responde 5xx (RuntimeError de Portal._r) na confirmação antes de gravar o 2º documento. Oráculo: ou o
+    documento é gravado, ou o NSU não passa dele (ele volta na próxima rodada). Nunca: NSU avançado sem o arquivo."""
+    amb = AmbienteFalso({0: ret_dist("138", 2, 2, [doczip(1, "procNFe_v4.00.xsd", proc_nfe(1)),
+                                                    doczip(2, "procNFe_v4.00.xsd", proc_nfe(2))])})
+    chamadas = []
+
+    def confirmar():
+        chamadas.append(1)
+        if len(chamadas) == 2:
+            raise erro
+        return True
+
+    relogio = iter(range(0, 10_000, 31))  # cada gravação já passou dos 30 s: confirma antes de cada uma
+    original = nfe._confirmador
+    nfe_confirmador = lambda c, relogio_=None: original(c, relogio=lambda: next(relogio))  # noqa: E731
+    try:
+        nfe._confirmador = nfe_confirmador
+        try:
+            r = nfe.monitorar(_cliente(amb), 0, tmp_path, contexto_recebidas(), confirmar_reserva=confirmar)
+        except Exception:
+            return  # erro propagado: nada concluído, NSU do banco intacto — aceitável
+    finally:
+        nfe._confirmador = original
+    gravada = (pasta_recebidas(tmp_path, "112026") / f"{chave(2)}.xml").exists()
+    assert gravada or r.ult_nsu < 2, f"NSU {r.ult_nsu} avançou sem gravar a nota do NSU 2 (perda silenciosa)"
+
+
+# ---------------------------------------------------------------- recebidas: nome de evento
+def test_evento_sem_nseq_vira_sequencia_1_e_nao_sobrescreve_a_sequencia_2(tmp_path):
+    """nSeqEvento ausente vira 1 (o leiaute proíbe zero à esquerda, por isso '01' não é cenário real)."""
+    ctx = contexto_recebidas()
+    sem = proc_evento(1, "110110").replace(b"<nSeqEvento>1</nSeqEvento>", b"")
+    seq2 = proc_evento(1, "110110").replace(b"<nSeqEvento>1</nSeqEvento>", b"<nSeqEvento>2</nSeqEvento>")
+    for xml in (sem, seq2):
+        nfe.salvar_evento(tmp_path, ctx, chave(1), "110110", xml)
+    eventos = pasta_recebidas(tmp_path, "112026") / "Eventos"
+    assert sorted(p.name for p in eventos.iterdir() if not p.name.startswith(".")) == \
+        [f"{chave(1)}-110110-1.xml", f"{chave(1)}-110110-2.xml"]
+    assert (eventos / f"{chave(1)}-110110-1.xml").read_bytes() == sem
+
+
+def test_evento_com_rotulos_longos_e_sequencia_20_grava_na_v2_e_avanca_o_nsu():
+    """Raiz curta como a de produção + código de 20 dígitos + nome de 82 caracteres + CC-e de sequência 20 (nome
+    mais longo possível). Oráculo: o evento fica na pasta v2 (não no _diagnostico), com caminho <= 259, e o NSU avança."""
+    import shutil
+    import tempfile
+    from pathlib import Path
+    raiz = Path(tempfile.mkdtemp(prefix="b9", dir="/tmp")) / "xml" / "arquivos"
+    try:
+        ctx = contexto_recebidas(codigo="9" * 20, nome="PADARIA E CONFEITARIA " + "X" * 60)
+        ev = proc_evento(1, "110110").replace(b"<nSeqEvento>1</nSeqEvento>", b"<nSeqEvento>20</nSeqEvento>")
+        amb = AmbienteFalso({0: ret_dist("138", 1, 1, [doczip(1, "procEventoNFe_v1.00.xsd", ev)])})
+        r = nfe.monitorar(_cliente(amb), 0, raiz, ctx)
+        assert r.ult_nsu == 1 and not r.aviso
+        (arq,) = list(raiz.rglob(f"{chave(1)}-110110-20.xml"))
+        assert "_diagnostico" not in arq.parts and len(str(arq)) <= 259
+    finally:
+        shutil.rmtree(raiz.parents[1])
+
+
+# ---------------------------------------------------------------- PO-78-27: lista de suspensos
+def test_lista_de_suspensos_com_uuid_em_maiusculas_exclui_a_pasta_v2(tmp_path):
+    """O banco devolve UUID em minúsculas, mas a lista pode vir de outra fonte em maiúsculas. Oráculo: o filtro
+    cobre a pasta org_<uuid minúsculo> criada pelo armazenamento."""
+    suspensos.gravar(tmp_path, [ORG_A.upper()])
+    regras = suspensos.exclusoes(suspensos.suspensos_para_copia(tmp_path))
+    assert regras == [f"/{PASTA_CONTEXTOS}/portal/org_{ORG_A}*/**\n"]
+
+
+def test_reativado_e_suspenso_de_novo_antes_do_timer_nao_copia_e_fica_pendente(tmp_path):
+    """Reativação seguida de nova suspensão antes da cópia única. Oráculo: nenhuma cópia do escritório, que continua
+    pendente para a próxima reativação; a cópia periódica o exclui."""
+    suspensos.gravar(tmp_path, [ORG_A, ORG_B])
+    assert suspensos.gravar(tmp_path, [ORG_B]) == [ORG_A]  # reativado
+    suspensos.gravar(tmp_path, [ORG_A, ORG_B])  # suspenso de novo no ciclo seguinte
+    chamadas = []
+    original = drive_pdfs._rclone
+    drive_pdfs._rclone = lambda *a: chamadas.append(a)
+    try:
+        exclusoes = tmp_path / "_diagnostico" / "drive-exclusoes.txt"
+        drive_pdfs.escrever_exclusoes_copia(tmp_path.resolve(), exclusoes)
+        assert drive_pdfs.copiar_reativados(tmp_path.resolve(), "gdrive:X", exclusoes) == 0
+    finally:
+        drive_pdfs._rclone = original
+    assert not chamadas
+    assert suspensos.reativados_pendentes(tmp_path) == [ORG_A]
+    assert f"org_{ORG_A}*/**" in exclusoes.read_text(encoding="utf-8")
+
+
+def test_reativacao_no_mesmo_ciclo_em_que_outro_e_suspenso(tmp_path):
+    """A reativado e B suspenso no mesmo ciclo. Oráculo: A reativado, B excluído, A não excluído."""
+    suspensos.gravar(tmp_path, [ORG_A])
+    assert suspensos.gravar(tmp_path, [ORG_B]) == [ORG_A]
+    lista = suspensos.suspensos_para_copia(tmp_path)
+    assert lista == [ORG_B] and suspensos.reativados_pendentes(tmp_path) == [ORG_A]
+
+
+def test_lista_corrompida_depois_de_valida_mantem_a_ultima_e_nao_deduz_reativacao(tmp_path):
+    suspensos.gravar(tmp_path, [ORG_A])
+    assert suspensos.suspensos_para_copia(tmp_path) == [ORG_A]  # guarda a última válida
+    (tmp_path / "_diagnostico" / suspensos.LISTA).write_text("{corrompida", encoding="utf-8")
+    assert suspensos.suspensos_para_copia(tmp_path) == [ORG_A]
+    assert suspensos.gravar(tmp_path, []) == []  # anterior ilegível: não inventa reativação de A
+    # Consequência registrada: A foi reativado no banco, mas a reativação não é detectada (cópia única perdida).
+
+
+@pytest.mark.xfail(strict=True, reason="B9-06 (P3): gerado_em sem fuso passa na validação e derruba a cópia")
+def test_lista_com_gerado_em_sem_fuso_nao_derruba_a_copia(tmp_path):
+    """gerado_em sem fuso (naive) e agora com fuso: a subtração levanta TypeError fora do tratamento."""
+    diag = tmp_path / "_diagnostico"
+    diag.mkdir()
+    (diag / suspensos.LISTA).write_text(json.dumps({"gerado_em": "2026-12-18T10:00:00", "suspensos": [ORG_A]}),
+                                        encoding="utf-8")
+    assert suspensos.suspensos_para_copia(tmp_path) == [ORG_A]
+
+
+# ---------------------------------------------------------------- 01-D: C4 e trava
+def test_trava_da_publicacao_ocupada_pela_entrega_no_mesmo_processo_espera_e_libera(tmp_path):
+    """fcntl.flock por descritor: outra thread do mesmo processo segurando a trava bloqueia o C4 até soltar."""
+    raiz = tmp_path.resolve()
+    diag = raiz / "_diagnostico"
+    diag.mkdir()
+    solta = threading.Event()
+    pegou = threading.Event()
+
+    def entrega():
+        with trava_exclusiva(diag / entrega_drive.TRAVA_PUBLICACAO):
+            pegou.set()
+            solta.wait(5)
+
+    t = threading.Thread(target=entrega)
+    t.start()
+    pegou.wait(5)
+    tempos = iter([0, 0.5, 1.0, 1.5, 2.0, 100.0])
+    dormidas = []
+    with pytest.raises(ArmazenamentoOcupado):
+        with entrega_drive.trava_publicacao(raiz, espera=60, dormir=dormidas.append, relogio=lambda: next(tempos)):
+            pass
+    assert dormidas, "não esperou: a trava não conflitou dentro do mesmo processo"
+    solta.set()
+    t.join()
+    with entrega_drive.trava_publicacao(raiz, espera=0):
+        pass
+
+
+# ---------------------------------------------------------------- 01-D: comportamento XML da V1 com a constante desligada
+# Os testes de conferência abaixo foram decorados com agrupado_nfe_atf_ligado porque usavam o PDF só para achar a
+# pasta; as asserções de XML (apuração, legado, Conferir XML) deixaram de rodar na configuração da V1. Aqui elas rodam
+# com a constante no valor do código-fonte, achando a pasta do tipo sem depender do PDF.
+def _pasta_tipo(mes):
+    (tipo,) = [p for p in mes.iterdir() if p.is_dir() and p.name.startswith("NF-e Saida")]
+    return tipo
+
+
+def test_v1_xml_legado_sem_chave_corrente_nao_entra_na_apuracao(tmp_path_factory):
+    from test_conferencia_xml import _lote, _rodada
+    from xml_completo import nfe as nfe_xml
+    assert drive_pdfs.AGRUPADO_NFE_ATF is False
+    raiz = tmp_path_factory.mktemp("xml")
+    nota_atual = nfe_xml(numero=1, valor=100, itens=1)
+    _, empresa = _rodada(raiz, _lote(nota_atual))
+    legado = _pasta_tipo(empresa / "112026") / "antigo.xml"
+    legado.write_bytes(nfe_xml(numero=2, valor=30, itens=1))
+    r, _ = _rodada(raiz, _lote(nota_atual))
+    assert r.status == "concluido" and r.qtd_xml == 1
+    assert r.detalhes["nfe_saida"]["valor"] == 100
+    assert legado.exists() and not (empresa / "Aviso do Sistema.txt").exists()
+
+
+@pytest.mark.parametrize("local", ["tipo", "raiz", "numerado"])
+def test_v1_legado_da_chave_corrente_continua_localizavel(tmp_path_factory, local):
+    from test_conferencia_xml import _lote, _rodada
+    from xml_completo import chave as chave_xml, nfe as nfe_xml
+    raiz = tmp_path_factory.mktemp("xml")
+    a, b = nfe_xml(numero=1, valor=100, itens=1), nfe_xml(numero=1, valor=150, itens=1)
+    limpa = nfe_xml(numero=2, valor=89, itens=1)
+    _, empresa = _rodada(raiz, _lote(limpa))
+    mes = empresa / "112026"
+    tipo = _pasta_tipo(mes)
+    controle = tipo / "informação do escritório.txt"
+    controle.write_bytes(b"arquivo do cliente")
+    nome = "NF-e Saida 2026-11 (2).xml" if local == "numerado" else "antigo.xml"
+    legado = (mes if local == "raiz" else tipo) / nome
+    legado.write_bytes(a)
+    sem_par = tipo / "sem-par.xml"
+    xml_sem_par = nfe_xml(numero=3, valor=666, itens=1)
+    sem_par.write_bytes(xml_sem_par)
+    if local == "numerado":
+        (mes / nome).write_bytes(b)
+    resultado, _ = _rodada(raiz, _lote(b))
+    assert resultado.status == "erro" and resultado.detalhes["nfe_saida"]["valor"] == 89
+    conferencia = empresa / "Conferir XML" / "112026" / chave_xml("55", 1)
+    assert {p.read_bytes() for p in conferencia.glob("*.xml")} == {a, b}
+    destino = mes / "NF-e Saida"
+    assert (destino / controle.name).read_bytes() == b"arquivo do cliente"
+    assert (destino / sem_par.name).read_bytes() == xml_sem_par
+    original = (mes / "NF-e Saida 2026-11 (3).xml" if local == "numerado"
+                else (mes if local == "raiz" else destino) / nome)
+    assert original.read_bytes() == a
+    assert not list(conferencia.rglob("*.pdf")), "agrupado desligado: nenhuma parte copiada para Conferir XML"
+
+
+# ---------------------------------------------------------------- 01-D: C4 com trava ocupada e com registro ilegível
+@pytest.fixture
+def renderizador_b(monkeypatch):
+    import arquivos
+    import pdf_fiscal
+    from test_rv78_integridade import Renderizador
+    monkeypatch.setattr(arquivos, "GERAR_PDF", True)
+    monkeypatch.setattr(pdf_fiscal, "gerar", Renderizador())
+
+
+def _agrupado_antigo(raiz, monkeypatch):
+    """Versão anterior (constante ligada): uma nota gera a parte do agrupado com registro e hash."""
+    from armazenamento import abrir_empresa
+    from test_rv78_integridade import CTX, _pdfs, _rodar
+    monkeypatch.setattr(drive_pdfs, "AGRUPADO_NFE_ATF", True)
+    with abrir_empresa(raiz, CTX) as empresa:
+        _rodar(empresa, [1])
+        (parte,) = _pdfs(empresa).glob("* - parte *.pdf")
+        nome_antes = _pdfs(empresa).parent.name
+    monkeypatch.setattr(drive_pdfs, "AGRUPADO_NFE_ATF", False)
+    return parte.name, nome_antes
+
+
+@pytest.mark.xfail(strict=True, reason="B9-03 (P2): trava ocupada cai no except genérico e o tipo conclui sem C4 nem renome")
+def test_c4_com_a_trava_da_publicacao_ocupada_nao_conclui_como_se_tivesse_renomeado(tmp_path_factory, monkeypatch,
+                                                                                   renderizador_b):
+    """O timer segura publicacao-drive.lock por mais que a espera (rclone copy longo). Oráculo: ou o tipo não conclui
+    (erro transitório, tenta de novo), ou conclui com a pasta pelo total novo e a parte superada fora da pasta ativa.
+    Nunca: concluir com a pasta no nome antigo (total errado) e o PDF superado ainda ativo, sem aviso."""
+    import arquivos
+    from armazenamento import abrir_empresa
+    from test_rv78_integridade import CTX, _rodar
+    raiz = tmp_path_factory.mktemp("c4t").resolve()
+    nome_parte, nome_antes = _agrupado_antigo(raiz, monkeypatch)
+    diag = raiz / "_diagnostico"
+    diag.mkdir(exist_ok=True)
+    original = arquivos.salvar_originais
+
+    def com_trava_curta(*a, **k):  # mesma trava do robô, sem esperar 60 s no teste
+        return original(*a, **k, trava_publicacao=lambda: entrega_drive.trava_publicacao(raiz, espera=0))
+    monkeypatch.setattr(arquivos, "salvar_originais", com_trava_curta)
+    with trava_exclusiva(diag / entrega_drive.TRAVA_PUBLICACAO):  # o timer está copiando
+        with abrir_empresa(raiz, CTX) as empresa:
+            try:
+                r = _rodar(empresa, [1, 2])
+            except Exception:
+                return  # não concluiu: aceitável (transitório)
+    pasta = __import__("pathlib").Path(r["pasta"])
+    ativa = (pasta / arquivos.PASTA_PDF / nome_parte).exists()
+    assert not (pasta.name == nome_antes and ativa), \
+        f"concluiu com a pasta antiga '{pasta.name}' e o DANFE superado ativo (r['notas']={r['notas']})"
+
+
+@pytest.mark.xfail(strict=True, reason="B9-04 (P2): sem registro legível o PDF antigo vai ao caminho renomeado sem aviso")
+def test_c4_com_registro_do_agrupado_ilegivel_avisa_que_o_pdf_pode_estar_superado(tmp_path_factory, monkeypatch,
+                                                                                 renderizador_b):
+    """Registro do agrupado corrompido: o C4 não prova autoria e mantém a parte (correto pelo desenho). Oráculo
+    mínimo: o escritório é avisado de que o DANFE agrupado não é gerado nesta versão (o PDF antigo segue no caminho
+    novo sem as notas novas)."""
+    import arquivos
+    from armazenamento import abrir_empresa
+    from test_rv78_integridade import CTX, _pdfs, _rodar
+    raiz = tmp_path_factory.mktemp("c4r").resolve()
+    nome_parte, _ = _agrupado_antigo(raiz, monkeypatch)
+    for registro in raiz.rglob(arquivos.CONJUNTO_PDF):
+        registro.write_text("{ilegível", encoding="utf-8")
+    with abrir_empresa(raiz, CTX) as empresa:
+        r = _rodar(empresa, [1, 2])
+        pasta = _pdfs(empresa).parent
+    assert r["notas"] == 2
+    if (pasta / arquivos.PASTA_PDF / nome_parte).exists():
+        aviso = pasta / arquivos.AVISO_DO_SISTEMA
+        assert aviso.exists() and "não é gerado nesta versão" in aviso.read_text(encoding="utf-8"), \
+            "PDF agrupado antigo (só a nota 1) segue ativo na pasta renomeada sem nenhum aviso"
+
+
+@pytest.mark.xfail(strict=True, reason="B9-04 (P2): registro sem hash leva o PDF antigo ao caminho renomeado sem aviso")
+def test_c4_com_registro_legado_sem_hash_avisa_que_o_pdf_pode_estar_superado(tmp_path_factory, monkeypatch,
+                                                                            renderizador_b):
+    """Registro de versão anterior sem partes_sha256 (caso G2 da suíte): o C4 mantém a parte (sem prova de autoria).
+    Oráculo mínimo: aviso ao escritório, pois o PDF antigo vai para o caminho renomeado pelo total novo."""
+    import arquivos
+    from armazenamento import abrir_empresa
+    from test_rv78_integridade import CTX, _pdfs, _rodar
+    raiz = tmp_path_factory.mktemp("c4h").resolve()
+    nome_parte, nome_antes = _agrupado_antigo(raiz, monkeypatch)
+    registros = list(raiz.rglob(arquivos.CONJUNTO_PDF))
+    assert registros
+    for registro in registros:
+        dados = json.loads(registro.read_text(encoding="utf-8"))
+        dados.pop("partes_sha256", None)
+        registro.write_text(json.dumps(dados), encoding="utf-8")
+    with abrir_empresa(raiz, CTX) as empresa:
+        r = _rodar(empresa, [1, 2])
+        pasta = _pdfs(empresa).parent
+    assert r["notas"] == 2 and pasta.name != nome_antes
+    if (pasta / arquivos.PASTA_PDF / nome_parte).exists():
+        aviso = pasta / arquivos.AVISO_DO_SISTEMA
+        assert aviso.exists() and "não é gerado nesta versão" in aviso.read_text(encoding="utf-8"), \
+            f"PDF agrupado antigo (só a nota 1) ativo em '{pasta.name}' sem aviso"
+
+
+# ---------------------------------------------------------------- PO-78-27: unidade do timer com o rclone real
+@pytest.mark.xfail(strict=True, reason="B9-02 (P1): conflito --immutable em qualquer escritório faz o rclone sair com 6; "
+                                       "o systemd não roda o ExecStart --reativados e o reativado nunca recebe o guardado")
+@pytest.mark.skipif(not __import__("pathlib").Path("/usr/bin/rclone").is_file(), reason="rclone indisponível")
+def test_unidade_do_timer_com_conflito_imutavel_em_outro_escritorio_ainda_entrega_o_reativado(tmp_path_factory, tmp_path,
+                                                                                             monkeypatch):
+    """Sequência do lotivisse-xml-drive.service como o systemd executa um oneshot: ExecStart em ordem, e o primeiro
+    que sai com código diferente de zero (sem prefixo '-') encerra a unidade. Cenário: escritório B tem um XML que já
+    está no Drive com outro conteúdo (o rclone com --immutable sai com 6); escritório A foi reativado e tem um XML de 60
+    dias guardado na VPS. Oráculo PO-78-27: o guardado de A chega ao Drive."""
+    import os
+    import subprocess
+    import time
+    from pathlib import Path
+    from test_spec01_suspensos import A, AGORA, B, _arquivo_do_escritorio
+    from test_spec01_suspensos_rclone import _timer
+    config = tmp_path / "rclone.conf"
+    config.touch()
+    monkeypatch.setenv("RCLONE_CONFIG", str(config))
+    texto = (Path(__file__).resolve().parents[2] / "servidor" / "drive.sh").read_text(encoding="utf-8")
+    unidade = texto[texto.index("[Service]"):texto.index("EOF", texto.index("[Service]"))]
+    execs = [l for l in unidade.splitlines() if l.startswith("ExecStart=")]
+    assert len(execs) == 2 and "rclone copy" in execs[0] and "--reativados" in execs[1]
+    assert not execs[0].startswith("ExecStart=-") and "SuccessExitStatus" not in unidade
+    raiz = tmp_path_factory.mktemp("r")
+    guardado = _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
+    conflito = _arquivo_do_escritorio(raiz, B, "substituido.xml")
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspensos.gravar(raiz, [], agora=AGORA)  # A reativado
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+    limite = time.time() - 300
+    for arq in (conflito,):
+        os.utime(arq, (limite, limite))
+    destino = tmp_path / "drive"
+    alvo = destino / conflito.relative_to(raiz)
+    alvo.parent.mkdir(parents=True)
+    alvo.write_bytes(b"versao anterior ja no Drive")
+    for _ in range(3):  # três execuções do timer
+        try:
+            _timer(raiz, destino, exclusoes)  # ExecStart 1 (check=True: código != 0 levanta)
+        except subprocess.CalledProcessError as erro:
+            assert erro.returncode == 6
+            continue  # systemd: unidade falha, ExecStart 2 não roda
+        drive_pdfs.copiar_reativados(raiz, str(destino), exclusoes)  # ExecStart 2
+    assert (destino / guardado.relative_to(raiz)).is_file(), "guardado do reativado nunca chega ao Drive"
