@@ -75,6 +75,7 @@ Wants=network-online.target
 Type=oneshot
 User=lotivisse
 EnvironmentFile=/etc/lotivisse/xml-drive.env
+# escritório suspenso (PO-78-27): drive-exclusoes.txt traz a pasta v2 dele; os arquivos ficam na VPS até a reativação
 # --min-age: arquivo ainda sendo gravado pelo robô fica para a próxima rodada; --max-age: só os últimos 35 dias
 # (o que o escritório apagar ou arquivar no Drive depois disso não volta); o diagnóstico (inclusive os registros e
 # rascunhos do robô em <tipo>/_diagnostico) e os temporários ".v2-*" de gravação não vão para o Drive
@@ -84,6 +85,8 @@ ExecStartPre=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publ
 ExecStart=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/rclone copy /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" --immutable --checksum --no-traverse --min-age 2m --max-age 35d --exclude "_diagnostico/**" --exclude ".v2-*" \
   --exclude-from /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt \
   --log-file /home/lotivisse/xml/drive.log --log-level NOTICE
+# PO-78-27: escritório reativado recebe uma cópia única da pasta v2 sem a janela de 35 dias (o que ficou na VPS)
+ExecStart=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --reativados /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt
 ExecStopPost=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}"
 EOF
 cat > /etc/systemd/system/lotivisse-xml-drive.timer <<'EOF'

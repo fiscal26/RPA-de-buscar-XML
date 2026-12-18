@@ -1,0 +1,305 @@
+"""Spec 01 / PO-78-27 — escritório suspenso não recebe nada novo no Drive; ao reativar, o guardado na VPS segue.
+Testes do autor (papel A) para as condições 27-1/27-2/27-3 do revisor C. O rclone real não está disponível aqui: as
+regras de filtro são avaliadas por um emulador da semântica documentada (primeira regra que casa; '*' não cruza '/',
+'**' cruza; '/' inicial ancora na raiz). A confirmação com rclone e Drive reais é item de homologação (Spec 06)."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+import drive_pdfs
+import suspensos
+from armazenamento import ContextoArmazenamento, abrir_empresa, criar_subpasta_validada, pasta_da_competencia
+
+A = "00000000-0000-4000-8000-0000000000a1"
+B = "00000000-0000-4000-8000-0000000000b1"
+AGORA = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def raiz(tmp_path_factory):
+    return tmp_path_factory.mktemp("r")
+
+
+def _arquivo_do_escritorio(raiz: Path, org: str, nome: str, dias: int = 0) -> Path:
+    ctx = ContextoArmazenamento("portal", org, "nfe_emitidas", "cnpj", "11222333000181", "Padaria", "15", "Contábil")
+    with abrir_empresa(raiz, ctx) as empresa:
+        pasta = criar_subpasta_validada(pasta_da_competencia(empresa, "2026-11"), "NF-e Emitidas")
+    arquivo = pasta / nome
+    arquivo.write_bytes(org.encode())
+    if dias:
+        antigo = time.time() - dias * 86400
+        os.utime(arquivo, (antigo, antigo))
+    return arquivo
+
+
+# ---------------------------------------------------------------- emulador das regras de filtro do rclone
+def _regex(padrao: str) -> re.Pattern:
+    ancorado = padrao.startswith("/")
+    corpo = re.escape(padrao.lstrip("/")).replace(r"\*\*", "\0").replace(r"\*", "[^/]*").replace("\0", ".*")
+    return re.compile(("^" if ancorado else r"(^|.*/)") + corpo + "$")
+
+
+def _copia(raiz: Path, regras: list[tuple[str, str]], max_age_dias: int | None = None) -> set[str]:
+    """Arquivos que 'rclone copy raiz' enviaria com as regras (+/-) na ordem dada e a janela de idade."""
+    compiladas = [(sinal, _regex(p)) for sinal, p in regras]
+    enviados = set()
+    for arq in raiz.rglob("*"):
+        if not arq.is_file():
+            continue
+        rel = arq.relative_to(raiz).as_posix()
+        if max_age_dias is not None and time.time() - arq.stat().st_mtime > max_age_dias * 86400:
+            continue
+        sinal = next((s for s, rx in compiladas if rx.match(rel)), "+")
+        if sinal == "+":
+            enviados.add(rel)
+    return enviados
+
+
+def _regras_do_timer(arquivo_exclusoes: Path) -> list[tuple[str, str]]:
+    """As do ExecStart principal de drive.sh: --exclude _diagnostico/** --exclude .v2-* --exclude-from <arquivo>."""
+    linhas = [x for x in arquivo_exclusoes.read_text(encoding="utf-8").splitlines() if x.strip()]
+    return [("-", "_diagnostico/**"), ("-", ".v2-*")] + [("-", x) for x in linhas]
+
+
+def _regras_do_filtro(arquivo: Path) -> list[tuple[str, str]]:
+    return [(x[0], x[2:]) for x in arquivo.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+def test_emulador_confere_com_a_semantica_documentada():
+    assert _regex("/Arquivos por empresa v2/portal/org_X*/**").match("Arquivos por empresa v2/portal/org_X--Esc/a/b.xml")
+    assert not _regex("/Arquivos por empresa v2/portal/org_X*/**").match("x/Arquivos por empresa v2/portal/org_X/a.xml")
+    assert _regex("_diagnostico/**").match("Arquivos por empresa v2/_diagnostico/portal/a.xml")
+    assert not _regex("/a/*.xml").match("a/b/c.xml")
+
+
+# ------------------------------------------------------------------------------------- lista (robô)
+def test_lista_e_gravada_com_data_e_detecta_reativacao(raiz):
+    assert suspensos.gravar(raiz, [A, B], agora=AGORA) == []
+    dados = json.loads((raiz / "_diagnostico" / suspensos.LISTA).read_text())
+    assert dados == {"gerado_em": AGORA.isoformat(), "suspensos": [A, B]}
+    assert suspensos.gravar(raiz, [B], agora=AGORA) == [A]
+    assert suspensos.reativados_pendentes(raiz) == [A]
+    assert suspensos.gravar(raiz, [], agora=AGORA) == [B]
+    assert suspensos.reativados_pendentes(raiz) == [A, B], "reativações se acumulam até a cópia"
+
+
+def test_lista_anterior_corrompida_nao_inventa_reativacao(raiz):
+    diag = raiz / "_diagnostico"
+    diag.mkdir()
+    (diag / suspensos.LISTA).write_text("{corrompido")
+    assert suspensos.gravar(raiz, [], agora=AGORA) == []
+    assert suspensos.reativados_pendentes(raiz) == []
+
+
+def test_id_invalido_no_banco_nao_grava_lista(raiz):
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    with pytest.raises(Exception):
+        suspensos.gravar(raiz, ["../../etc"], agora=AGORA)
+    assert json.loads((raiz / "_diagnostico" / suspensos.LISTA).read_text())["suspensos"] == [A]
+
+
+# ------------------------------------------------------------------------- lista (cópia periódica, 27-3)
+def test_lista_valida_e_usada_e_guardada_como_ultima(raiz):
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    assert suspensos.suspensos_para_copia(raiz, agora=AGORA) == [A]
+    assert (raiz / "_diagnostico" / suspensos.ULTIMA_VALIDA).is_file()
+
+
+@pytest.mark.parametrize("conteudo", ["{corrompido", '{"suspensos": "x", "gerado_em": "2026"}', '{"suspensos": ["nao-uuid"], "gerado_em": "2026-12-18T00:00:00+00:00"}'])
+def test_lista_ilegivel_usa_a_ultima_valida_e_nunca_vira_vazia(raiz, conteudo):
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspensos.suspensos_para_copia(raiz, agora=AGORA)
+    (raiz / "_diagnostico" / suspensos.LISTA).write_text(conteudo)
+    assert suspensos.suspensos_para_copia(raiz, agora=AGORA) == [A]
+
+
+def test_lista_ilegivel_sem_nenhuma_valida_impede_a_copia(raiz):
+    (raiz / "_diagnostico").mkdir()
+    (raiz / "_diagnostico" / suspensos.LISTA).write_text("{corrompido")
+    with pytest.raises(suspensos.ListaSuspensosInvalida):
+        suspensos.suspensos_para_copia(raiz, agora=AGORA)
+    with pytest.raises(suspensos.ListaSuspensosInvalida):  # o ExecStartPre falha: o rclone não roda nesta vez
+        drive_pdfs.escrever_exclusoes_copia(raiz, raiz / "_diagnostico" / "drive-exclusoes.txt")
+
+
+def test_lista_ausente_na_primeira_implantacao_copia_com_aviso(raiz, caplog):
+    assert suspensos.suspensos_para_copia(raiz, agora=AGORA) is None
+    assert "primeira implantação" in caplog.text
+
+
+def test_lista_ausente_depois_de_uma_valida_mantem_a_ultima(raiz):
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspensos.suspensos_para_copia(raiz, agora=AGORA)
+    (raiz / "_diagnostico" / suspensos.LISTA).unlink()
+    assert suspensos.suspensos_para_copia(raiz, agora=AGORA) == [A]
+
+
+def test_lista_antiga_avisa_que_o_robo_pode_estar_parado(raiz, caplog):
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    assert suspensos.suspensos_para_copia(raiz, agora=AGORA + timedelta(hours=2)) == [A]
+    assert "robô está parado" in caplog.text
+
+
+# --------------------------------------------------------------------- timer: suspenso não vai, ativo vai
+def test_timer_nao_copia_a_pasta_v2_do_suspenso_e_copia_a_dos_demais(raiz):
+    a = _arquivo_do_escritorio(raiz, A, "a.xml")
+    b = _arquivo_do_escritorio(raiz, B, "b.xml")
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+    enviados = _copia(raiz, _regras_do_timer(exclusoes), max_age_dias=35)
+    assert b.relative_to(raiz).as_posix() in enviados
+    assert a.relative_to(raiz).as_posix() not in enviados
+    assert a.read_bytes() == A.encode(), "nada é apagado na VPS"
+    assert not any(x.startswith("_diagnostico/") for x in enviados)
+
+
+def test_controle_sem_suspensao_o_timer_copia_os_dois(raiz):
+    a = _arquivo_do_escritorio(raiz, A, "a.xml")
+    suspensos.gravar(raiz, [], agora=AGORA)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+    assert a.relative_to(raiz).as_posix() in _copia(raiz, _regras_do_timer(exclusoes), max_age_dias=35)
+
+
+# ------------------------------------------------------------- reativação: cópia única sem a janela (27-1)
+class _Rclone:
+    def __init__(self, raiz, falhar=False):
+        self.raiz, self.falhar, self.chamadas = raiz, falhar, []
+
+    def __call__(self, *args):
+        assert args[0] == "copy" and "--max-age" not in args and "--immutable" in args and "--checksum" in args
+        filtro = Path(args[args.index("--filter-from") + 1])
+        self.chamadas.append((args, _copia(self.raiz, _regras_do_filtro(filtro))))
+        if self.falhar:
+            raise subprocess.CalledProcessError(1, "rclone")
+        return ""
+
+
+def _preparar_reativacao(raiz):
+    antigo = _arquivo_do_escritorio(raiz, A, "antigo.xml", dias=60)  # guardado durante a suspensão longa
+    _arquivo_do_escritorio(raiz, A, "diag.xml")
+    outro = _arquivo_do_escritorio(raiz, B, "b-antigo.xml", dias=60)
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspensos.gravar(raiz, [], agora=AGORA)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+    return antigo, outro, exclusoes
+
+
+def test_reativado_recebe_o_que_passou_da_janela_de_35_dias(raiz, monkeypatch):
+    antigo, outro, exclusoes = _preparar_reativacao(raiz)
+    # sem o passo novo, o timer comum nunca enviaria o arquivo de 60 dias (C-01b 27-1)
+    assert antigo.relative_to(raiz).as_posix() not in _copia(raiz, _regras_do_timer(exclusoes), max_age_dias=35)
+    rclone = _Rclone(raiz)
+    monkeypatch.setattr(drive_pdfs, "_rclone", rclone)
+    assert drive_pdfs.copiar_reativados(raiz, "gdrive:X", exclusoes) == 0
+    (_, enviados), = [c for c in rclone.chamadas]
+    assert antigo.relative_to(raiz).as_posix() in enviados
+    assert outro.relative_to(raiz).as_posix() not in enviados, "só a pasta do reativado"
+    assert not any("_diagnostico" in x or "/.v2-" in x for x in enviados)
+    assert suspensos.reativados_pendentes(raiz) == []
+    assert not list((raiz / "_diagnostico").glob("*.filtro"))
+    assert drive_pdfs.copiar_reativados(raiz, "gdrive:X", exclusoes) == 0 and len(rclone.chamadas) == 1
+
+
+def test_falha_na_copia_do_reativado_mantem_pendente(raiz, monkeypatch):
+    _, _, exclusoes = _preparar_reativacao(raiz)
+    monkeypatch.setattr(drive_pdfs, "_rclone", _Rclone(raiz, falhar=True))
+    assert drive_pdfs.copiar_reativados(raiz, "gdrive:X", exclusoes) == 1
+    assert suspensos.reativados_pendentes(raiz) == [A]
+
+
+def test_suspenso_de_novo_antes_da_copia_nao_recebe(raiz, monkeypatch):
+    _, _, exclusoes = _preparar_reativacao(raiz)
+    suspensos.gravar(raiz, [A], agora=AGORA)
+    rclone = _Rclone(raiz)
+    monkeypatch.setattr(drive_pdfs, "_rclone", rclone)
+    assert drive_pdfs.copiar_reativados(raiz, "gdrive:X", exclusoes) == 0
+    assert not rclone.chamadas and suspensos.reativados_pendentes(raiz) == [A]
+
+
+def test_reativacao_respeita_exclusoes_dos_planos(raiz, monkeypatch):
+    antigo, _, exclusoes = _preparar_reativacao(raiz)
+    rel = antigo.relative_to(raiz).as_posix()
+    exclusoes.write_text(exclusoes.read_text() + f"/{rel}\n")
+    rclone = _Rclone(raiz)
+    monkeypatch.setattr(drive_pdfs, "_rclone", rclone)
+    drive_pdfs.copiar_reativados(raiz, "gdrive:X", exclusoes)
+    assert rel not in rclone.chamadas[0][1]
+
+
+def test_drive_sh_tem_o_passo_de_reativados_sob_a_mesma_trava():
+    texto = (Path(__file__).resolve().parents[2] / "servidor" / "drive.sh").read_text(encoding="utf-8")
+    linha = next(x for x in texto.splitlines() if "--reativados" in x)
+    assert linha.startswith("ExecStart=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock")
+    assert texto.index("--max-age 35d") < texto.index("--reativados") < texto.index("ExecStopPost")
+
+
+# ------------------------------------------------------------------------------------- robô
+def test_robo_mantem_a_lista_anterior_se_o_banco_falhar(raiz):
+    import robo_xml
+
+    class Portal:
+        def __init__(self):
+            self.resposta = [A]
+
+        def escritorios_suspensos(self):
+            if isinstance(self.resposta, Exception):
+                raise self.resposta
+            return self.resposta
+    robo = robo_xml.Robo.__new__(robo_xml.Robo)
+    robo.cfg, robo.portal = {"pastas": {"destino": str(raiz)}}, Portal()
+    robo._gravar_suspensos()
+    antes = (raiz / "_diagnostico" / suspensos.LISTA).read_bytes()
+    robo.portal.resposta = RuntimeError("banco fora")
+    robo._gravar_suspensos()
+    assert (raiz / "_diagnostico" / suspensos.LISTA).read_bytes() == antes
+
+
+def test_portal_lista_os_suspensos_pelo_banco(monkeypatch):
+    import robo_xml
+    pedidos = []
+
+    class R:
+        status_code = 200
+        text = ""
+        def json(self): return [{"id": A}]
+    monkeypatch.setattr(robo_xml.requests, "request", lambda metodo, url, **kw: pedidos.append((metodo, url, kw)) or R())
+    assert robo_xml.Portal("https://banco.invalid", "chave-ficticia").escritorios_suspensos() == [A]
+    assert pedidos[0][1].endswith("/rest/v1/organizacoes") and pedidos[0][2]["params"]["ativo"] == "is.false"
+
+
+# ------------------------------------------------------------------- C-3: motivo da recusa na entrega
+def test_entrega_suspensa_registra_o_motivo_sem_apagar_o_pedido(raiz):
+    import uuid
+
+    import entrega_drive
+    entrega = entrega_drive.EntregaDrive(raiz, "gdrive:X")
+    tarefa = {"id": str(uuid.uuid4()), "tentativa_id": str(uuid.uuid4())}
+    entrega.registrar(tarefa, {"detalhes": {}}, {})
+    consultas = []
+    entrega.processar(lambda t, campos: False, motivo=lambda t: consultas.append(t) or "escritorio_inativo")
+    assert (entrega.suspensas / f"{tarefa['tentativa_id']}.json").is_file(), "pedido guardado para retomar"
+    linha = json.loads((entrega.fila / "recusas.jsonl").read_text().splitlines()[-1])
+    assert (linha["tarefa"], linha["tentativa"], linha["motivo"]) == (tarefa["id"], tarefa["tentativa_id"], "escritorio_inativo")
+    assert consultas == [{"id": tarefa["id"], "tentativa_id": tarefa["tentativa_id"]}]
+
+
+def test_motivo_indisponivel_nao_impede_a_suspensao(raiz):
+    import uuid
+
+    import entrega_drive
+    entrega = entrega_drive.EntregaDrive(raiz, "gdrive:X")
+    tarefa = {"id": str(uuid.uuid4()), "tentativa_id": str(uuid.uuid4())}
+    entrega.registrar(tarefa, {"detalhes": {}}, {})
+    entrega.processar(lambda t, campos: False, motivo=lambda t: (_ for _ in ()).throw(RuntimeError("404")))
+    assert (entrega.suspensas / f"{tarefa['tentativa_id']}.json").is_file()

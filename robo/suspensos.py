@@ -1,0 +1,136 @@
+"""PO-78-27: escritório suspenso não recebe nada novo no Drive, por nenhum caminho; ao reativar, o que ficou na VPS segue.
+
+O robô grava em <raiz>/_diagnostico a lista de escritórios suspensos (lida do banco na partida e a cada ciclo) e
+registra quem foi reativado. A cópia periódica (drive_pdfs.py, timer do systemd) exclui a pasta v2 dos suspensos e,
+para os reativados, faz uma cópia única sem a janela de 35 dias. Nada é apagado: os arquivos continuam na VPS.
+
+Latência máxima entre a suspensão e o fim das cópias periódicas (C-01b 27-2): um ciclo do robô (lista nova) mais uma
+execução do timer já em curso (10 min). O caminho por tarefa é bloqueado pelo banco na hora (migração 20261218100000).
+"""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+
+from armazenamento import PASTA_CONTEXTOS, arquivo_validado, criar_subpasta_validada, gravar_json_atomico, \
+    normalizar_id_contexto
+
+log = logging.getLogger("robo_xml")
+
+LISTA = "escritorios-suspensos.json"
+ULTIMA_VALIDA = "drive-suspensos-ultima-valida.json"  # cópia guardada pela cópia periódica
+REATIVADOS = "drive-reativados.json"
+IDADE_AVISO_MINUTOS = 60
+
+
+class ListaSuspensosInvalida(ValueError):
+    pass
+
+
+def _diagnostico(raiz: Path) -> Path:
+    return criar_subpasta_validada(Path(raiz).resolve(), "_diagnostico")
+
+
+def _validar(dados) -> dict:
+    if not isinstance(dados, dict) or not isinstance(dados.get("suspensos"), list) \
+            or not isinstance(dados.get("gerado_em"), str):
+        raise ListaSuspensosInvalida("Lista de escritórios suspensos sem o formato esperado.")
+    try:
+        datetime.fromisoformat(dados["gerado_em"])
+        suspensos = sorted({normalizar_id_contexto(x) for x in dados["suspensos"]})
+    except (TypeError, ValueError) as erro:
+        raise ListaSuspensosInvalida(str(erro)) from erro
+    return {"gerado_em": dados["gerado_em"], "suspensos": suspensos}
+
+
+def ler(caminho: Path) -> dict | None:
+    """None se o arquivo não existe; ListaSuspensosInvalida se existe e não se lê (nunca vira lista vazia)."""
+    try:
+        texto = caminho.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as erro:
+        raise ListaSuspensosInvalida(f"Lista de suspensos ilegível: {erro}") from erro
+    try:
+        return _validar(json.loads(texto))
+    except json.JSONDecodeError as erro:
+        raise ListaSuspensosInvalida(f"Lista de suspensos corrompida: {erro}") from erro
+
+
+def gravar(raiz: str | Path, suspensos: list[str], agora: datetime | None = None) -> list[str]:
+    """Grava a lista (atômica, com data e hora). Devolve os escritórios reativados desde a lista anterior, que ficam
+    registrados para a cópia única sem a janela de idade. Uma lista anterior ilegível não inventa reativações."""
+    diag = _diagnostico(Path(raiz))
+    caminho = arquivo_validado(diag, LISTA)
+    novos = sorted({normalizar_id_contexto(x) for x in suspensos})
+    try:
+        anterior = ler(caminho)
+    except ListaSuspensosInvalida as erro:
+        log.warning("Lista anterior de escritórios suspensos ilegível; nenhuma reativação deduzida: %s", erro)
+        anterior = None
+    reativados = sorted(set(anterior["suspensos"]) - set(novos)) if anterior else []
+    if reativados:
+        registro = arquivo_validado(diag, REATIVADOS)
+        try:
+            pendentes = set(json.loads(registro.read_text(encoding="utf-8")).get("reativados", []))
+        except FileNotFoundError:
+            pendentes = set()
+        except (OSError, ValueError, AttributeError) as erro:
+            log.warning("Registro de reativados ilegível; recriado: %s", erro)
+            pendentes = set()
+        gravar_json_atomico(registro, {"reativados": sorted(pendentes | set(reativados))})
+        log.info("Escritório(s) reativado(s): %s. Os arquivos guardados na VPS seguem para o Drive.", ", ".join(reativados))
+    momento = (agora or datetime.now(timezone.utc)).isoformat()
+    gravar_json_atomico(caminho, {"gerado_em": momento, "suspensos": novos})
+    return reativados
+
+
+def suspensos_para_copia(raiz: str | Path, agora: datetime | None = None) -> list[str] | None:
+    """Lista que a cópia periódica deve respeitar (C-01b 27-3):
+    - lista válida: usada e guardada como a última válida;
+    - lista ilegível: vale a última válida, com aviso; sem nenhuma válida, ListaSuspensosInvalida (não copia nada);
+    - lista ausente: vale a última válida; sem nenhuma, None (primeira implantação: copia normalmente, com aviso)."""
+    diag = _diagnostico(Path(raiz))
+    ultima = arquivo_validado(diag, ULTIMA_VALIDA)
+    try:
+        atual = ler(arquivo_validado(diag, LISTA))
+    except ListaSuspensosInvalida as erro:
+        reserva = ler(ultima)
+        if reserva is None:
+            raise
+        log.warning("Lista de suspensos ilegível; usando a última válida (%s): %s", reserva["gerado_em"], erro)
+        return reserva["suspensos"]
+    if atual is None:
+        reserva = ler(ultima)
+        if reserva is None:
+            log.warning("Lista de escritórios suspensos ainda não gravada pelo robô (primeira implantação): "
+                        "a cópia segue sem exclusão por suspensão.")
+            return None
+        log.warning("Lista de escritórios suspensos ausente; usando a última válida (%s).", reserva["gerado_em"])
+        return reserva["suspensos"]
+    idade = (agora or datetime.now(timezone.utc)) - datetime.fromisoformat(atual["gerado_em"])
+    if idade.total_seconds() > IDADE_AVISO_MINUTOS * 60:
+        log.warning("Lista de escritórios suspensos com %d min (o robô está parado?).", idade.total_seconds() // 60)
+    gravar_json_atomico(ultima, atual)
+    return atual["suspensos"]
+
+
+def exclusoes(suspensos: list[str] | None) -> list[str]:
+    """Filtros do rclone (ancorados na raiz) para a pasta v2 de cada escritório suspenso."""
+    return [f"/{PASTA_CONTEXTOS}/portal/org_{org}*/**\n" for org in sorted(suspensos or [])]
+
+
+def reativados_pendentes(raiz: str | Path) -> list[str]:
+    try:
+        dados = json.loads(arquivo_validado(_diagnostico(Path(raiz)), REATIVADOS).read_text(encoding="utf-8"))
+        return sorted({normalizar_id_contexto(x) for x in dados.get("reativados", [])})
+    except FileNotFoundError:
+        return []
+
+
+def concluir_reativado(raiz: str | Path, org: str) -> None:
+    registro = arquivo_validado(_diagnostico(Path(raiz)), REATIVADOS)
+    restantes = [x for x in reativados_pendentes(raiz) if x != normalizar_id_contexto(org)]
+    gravar_json_atomico(registro, {"reativados": restantes})

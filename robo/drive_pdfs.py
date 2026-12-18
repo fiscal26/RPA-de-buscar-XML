@@ -439,8 +439,44 @@ def escrever_exclusoes_copia(raiz: Path, destino: Path) -> None:
         mesmo_caminho = dados["ativos"].keys() & dados["antigos"].keys()
         for caminho in sorted(reservados | mesmo_caminho):
             exclusoes.append(f"/{mes}/{caminho}\n")
+    # PO-78-27: nada novo de escritório suspenso vai ao Drive pela cópia periódica (os arquivos ficam na VPS)
+    import suspensos
+    exclusoes.extend(suspensos.exclusoes(suspensos.suspensos_para_copia(raiz)))
     caminho = arquivo_validado(destino.parent, destino.name)
     publicar_arquivo(caminho, lambda temporario: temporario.write_text("".join(exclusoes), encoding="utf-8"))
+
+
+def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path) -> int:
+    """PO-78-27 (C-01b 27-1): na reativação, uma cópia única da pasta v2 do escritório SEM a janela de 35 dias, para
+    que o guardado durante a suspensão chegue ao Drive. Mantém --immutable/--checksum e as demais exclusões; o
+    escritório só sai da lista depois de a cópia terminar. Devolve 1 se alguma cópia falhou (tenta de novo depois)."""
+    import suspensos
+    pendentes = suspensos.reativados_pendentes(raiz)
+    if not pendentes:
+        return 0
+    ainda_suspensos = set(suspensos.suspensos_para_copia(raiz) or [])
+    regras = [f"- {linha.strip()}\n" for linha in arquivo_exclusoes.read_text(encoding="utf-8").splitlines() if linha.strip()]
+    regras += ["- _diagnostico/**\n", "- .v2-*\n"]
+    diag = criar_subpasta_validada(raiz, "_diagnostico")
+    falhou = 0
+    for org in pendentes:
+        if org in ainda_suspensos:  # suspenso de novo antes da cópia: espera a próxima reativação
+            continue
+        filtro = arquivo_validado(diag, f"drive-reativado-{org}.filtro")
+        conteudo = "".join(regras + [f"+ /{PASTA_CONTEXTOS}/portal/org_{org}*/**\n", "- **\n"])
+        publicar_arquivo(filtro, lambda temporario: temporario.write_text(conteudo, encoding="utf-8"))
+        try:
+            _rclone("copy", str(raiz), remoto, "--filter-from", str(filtro), "--immutable", "--checksum",
+                    "--no-traverse", "--min-age", "2m")
+        except (OSError, subprocess.SubprocessError) as erro:
+            log.warning("Cópia do escritório reativado %s ficou para a próxima rodada: %s", org, erro)
+            falhou = 1
+            continue
+        finally:
+            filtro.unlink(missing_ok=True)
+        suspensos.concluir_reativado(raiz, org)
+        log.info("Escritório reativado %s: arquivos guardados na VPS enviados ao Drive.", org)
+    return falhou
 
 
 if __name__ == "__main__":
@@ -448,6 +484,8 @@ if __name__ == "__main__":
     if sys.argv[1] == "--exclusoes-copia":
         escrever_exclusoes_copia(Path(sys.argv[2]).resolve(), Path(sys.argv[3]))
         sys.exit(0)
+    if sys.argv[1] == "--reativados":
+        sys.exit(copiar_reativados(Path(sys.argv[2]).resolve(), sys.argv[3], Path(sys.argv[4])))
     if ":" in sys.argv[2] and os.environ.get("DRIVE_RESERVA_PRIVADA") != "s":
         log.info("Retirada em espera. A reserva técnica precisa ser gravável somente pela conta do robô.")
         sys.exit(0)

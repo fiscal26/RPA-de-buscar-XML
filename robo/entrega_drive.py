@@ -8,6 +8,7 @@ import logging
 import os
 import subprocess
 from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from shutil import copyfile
 from tempfile import TemporaryDirectory
@@ -127,9 +128,29 @@ class EntregaDrive:
         try:
             caminho.replace(arquivo_validado(self.suspensas, caminho.name))
         except FileNotFoundError:
-            pass
+            return
+        self._registrar_recusa(caminho.name)
 
-    def processar(self, atualizar) -> None:
+    def _registrar_recusa(self, nome: str) -> None:
+        """Spec 01 (C-3): guarda o motivo da recusa para as Specs 02/04 decidirem entre retomar e descartar. Nada é
+        descartado aqui. O registro é separado do pedido para não recriar um pedido que a retomada acabou de mover."""
+        motivo = getattr(self, '_motivo', None)
+        if motivo is None:
+            return
+        try:
+            tentativa = str(UUID(Path(nome).stem))
+            pedido = json.loads(arquivo_validado(self.suspensas, nome).read_text(encoding='utf-8'))
+            tarefa = {'id': pedido['tarefa']['id'], 'tentativa_id': tentativa}
+            linha = {'tarefa': tarefa['id'], 'tentativa': tentativa, 'motivo': motivo(tarefa),
+                     'em': datetime.now(timezone.utc).isoformat()}
+            registro = arquivo_validado(self.fila, 'recusas.jsonl')
+            with open(registro, 'a', encoding='utf-8') as saida:
+                saida.write(json.dumps(linha, ensure_ascii=False) + '\n')
+        except Exception as erro:  # o motivo é informativo: a suspensão do pedido já aconteceu
+            log.warning('Motivo da recusa da entrega %s não registrado: %s', nome, erro)
+
+    def processar(self, atualizar, motivo=None) -> None:
+        self._motivo = motivo
         for caminho in sorted(self.fila.glob('*.json')):
             try:
                 self._processar_pedido(arquivo_validado(self.fila, caminho.name), atualizar)

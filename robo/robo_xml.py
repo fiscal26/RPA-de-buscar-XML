@@ -1116,6 +1116,18 @@ class Portal:
             raise RuntimeError(f"alertas MEI -> {r.status_code}: {r.text[:200]}")
         return r.json()
 
+    def escritorios_suspensos(self) -> list[str]:
+        """PO-78-27: escritórios suspensos (nada novo vai ao Drive deles, nem pela cópia periódica)."""
+        linhas = self._r("GET", "/rest/v1/organizacoes", params={"select": "id", "ativo": "is.false"}).json()
+        if not isinstance(linhas, list):
+            raise RuntimeError("Resposta inesperada ao listar escritórios suspensos.")
+        return [linha["id"] for linha in linhas]
+
+    def motivo_recusa(self, tarefa: dict) -> str | None:
+        """Por que a tentativa foi recusada (Spec 01, C-3): tentativa, escritorio_inativo, cancelada, inexistente."""
+        return self._r("POST", "/rest/v1/rpc/xml_tarefa_motivo_recusa",
+                       json={"p_tarefa": tarefa["id"], "p_tentativa": tarefa.get("tentativa_id")}).json()
+
     def pegar_monitor(self, robo: str, maximo: int) -> list[dict]:
         """Monitor Fiscal: empresas cuja consulta diária da NF-e venceu, com o certificado A1 cifrado."""
         return self._r("POST", "/rest/v1/rpc/xml_nfe_pegar_monitor", json={"p_robo": robo, "p_max": maximo}).json() or []
@@ -1257,6 +1269,7 @@ class Robo:
         log.info("Filas deste robô: %s", ", ".join({"sefaz": "SEFAZ (ATF)", "nfse": "NFS-e (Portal Nacional)"}[f] for f in filas))
         if "sefaz" in filas:
             self.enviar_historico_mei()
+        self._gravar_suspensos()  # antes do primeiro ciclo: a cópia periódica já parte da lista do banco (27-3)
         threading.Thread(target=self._batimento, name="sinal-de-vida", daemon=True).start()
         if self.entrega_drive is not None:
             threading.Thread(target=self._enviar_drive, name="entrega-drive", daemon=True).start()
@@ -1319,6 +1332,15 @@ class Robo:
                     self._finalizar(t, Resultado("erro", FALHA_NO_RETORNO))
             self.tarefas_atuais = []
 
+    def _gravar_suspensos(self):
+        """PO-78-27: lista de escritórios suspensos para a cópia periódica. Se o banco não responder, a lista anterior
+        continua valendo (nunca é trocada por uma vazia)."""
+        import suspensos
+        try:
+            suspensos.gravar(self.cfg["pastas"]["destino"], self.portal.escritorios_suspensos())
+        except Exception as e:
+            log.warning("Lista de escritórios suspensos não atualizada (vale a anterior): %s", e)
+
     def _batimento(self):
         """Sinal de vida ao portal a cada 30 s, também no meio de uma rodada: esperando o ATF entregar os XML em
         Minhas Mensagens, a rodada leva muitos minutos e o portal mostraria o robô como desligado."""
@@ -1334,6 +1356,7 @@ class Robo:
                 if not falhou:
                     log.warning("Sinal de vida ao portal falhou (o robô continua trabalhando): %s", e)
                 falhou = True
+            self._gravar_suspensos()
             if time.time() - getattr(self, "ultimo_saldo", 0.0) > SALDOS_SEGUNDOS:
                 self.ultimo_saldo = time.time()
                 try:
@@ -1347,7 +1370,7 @@ class Robo:
 
     def _enviar_drive(self):
         while not self.parar:
-            self.entrega_drive.processar(self.portal.atualizar_tarefa_reservada)
+            self.entrega_drive.processar(self.portal.atualizar_tarefa_reservada, motivo=self.portal.motivo_recusa)
             time.sleep(15)
 
     def _renovar_atf(self):
