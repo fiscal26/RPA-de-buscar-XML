@@ -312,8 +312,13 @@ def test_01d_plano_persistido_operador_desligamento_reinicio_e_timer(tmp_path_fa
     drive = DriveFicticio(destino, tmp_path_factory.mktemp("lixeira"))
     monkeypatch.setattr(subprocess, "run", drive)
 
-    # 1) Antes da decisão: agrupado ligado, entrega e nota tardia criam o plano de retirada persistido
+    # 1) Antes da decisão: agrupado ligado, entrega e nota tardia criam o plano de retirada persistido.
+    # Pré-condição adaptada na rodada 4 (dono do oráculo, B): desde PO-78-23 o agrupado só existe com
+    # drive_pdfs.AGRUPADO_NFE_ATF ligado; a versão anterior é simulada ligando-o aqui. O valor da V1 é o do código-fonte,
+    # restaurado na etapa 3 (se o fonte voltar a ligar o agrupado, o oráculo volta a falhar).
+    agrupado_v1 = drive_pdfs.AGRUPADO_NFE_ATF
     monkeypatch.setattr(arquivos, "GERAR_PDF", True)
+    monkeypatch.setattr(drive_pdfs, "AGRUPADO_NFE_ATF", True)
     with abrir_empresa(raiz, CTX) as empresa:
         _rodar(empresa, [1])
         _rodar_cte(empresa, [1])
@@ -335,6 +340,7 @@ def test_01d_plano_persistido_operador_desligamento_reinicio_e_timer(tmp_path_fa
     proprio.write_bytes(b"%PDF-1.4 escritorio")
 
     # 3) Desligamento (V1) + reinício do robô + nova tarefa com XML a entregar
+    monkeypatch.setattr(drive_pdfs, "AGRUPADO_NFE_ATF", agrupado_v1)
     _iniciar_robo_v1()
     with abrir_empresa(raiz, CTX) as empresa:
         _rodar(empresa, [1, 2, 3])
