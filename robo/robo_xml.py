@@ -674,7 +674,16 @@ class Executor:
             # Na releitura ainda pode chegar um XML que contradiga uma ausência da caixa.
             sem = envio.ok and (envio.sem_notas or (resposta == [] and (final or not faltam)))
             versoes = recolha.versoes_a_conferir.get(chave, [])
-            r = self._salvar_originais(t, tipo, baixados, versoes_a_conferir=versoes) if baixados or versoes or sem else None
+            try:
+                r = self._salvar_originais(t, tipo, baixados, versoes_a_conferir=versoes) if baixados or versoes or sem else None
+            except ArmazenamentoOcupado as erro:
+                # B9-11: a trava da publicação ocupada (C4) é desta empresa e deste tipo; os XMLs dela já foram
+                # gravados antes da reorganização. As outras empresas e tipos da rodada seguem.
+                log.warning("   %s %s: %s", t.nome, nome, erro)
+                detalhes[tipo] = {"arquivos": 0, "repetidos": 0, "notas": 0, "valor": 0.0, "sem_notas": False,
+                                  "situacao": "erro", "mensagem": str(erro)}
+                falhas.append(f"{nome}: {erro}")
+                continue
             conferencia_xml = r.get("conferencia_xml") if r else None
             ausencia_inconsistente = chave in recolha.ausencias_ambiguas
             detalhes[tipo] = {"arquivos": r["novos"] if r else 0, "repetidos": r["repetidos"] if r else 0,

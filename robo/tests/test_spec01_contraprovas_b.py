@@ -433,9 +433,6 @@ def test_reativado_com_acervo_grande_e_destino_lento_conclui_so_com_copia_integr
     assert not ruins, f"reativação concluída com {len(ruins)} arquivo(s) divergentes no destino: {ruins[:5]}"
 
 
-@pytest.mark.xfail(strict=True, reason="B9-11 (P2): trava ocupada no C4 de uma empresa vira ERROS_ARMAZENAMENTO em "
-                                       "_executar_rodada e derruba a rodada inteira do login; a empresa seguinte nem "
-                                       "tem os XMLs salvos, apesar da mensagem 'Os XMLs já estão salvos'")
 def test_trava_ocupada_no_c4_de_uma_empresa_nao_derruba_a_outra_empresa_da_rodada(tmp_path_factory, monkeypatch,
                                                                                   renderizador_b):
     """Rodada ATF com duas empresas do mesmo login (ordem: A com DANFE agrupado antigo a retirar, depois B). O timer
