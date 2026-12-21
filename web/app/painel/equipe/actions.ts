@@ -5,6 +5,7 @@ import { contexto } from "@/lib/sessao";
 import { clienteAdmin } from "@/lib/supabase/admin";
 import { corrigirNome } from "@/lib/nomes";
 import { emailConfigurado, enderecoSite, enviarEmail, linkCriarSenha } from "@/lib/email";
+import { ativoPedido } from "@/lib/suspensao";
 
 export type EstadoEquipe = { ok?: string; erro?: string } | undefined;
 
@@ -134,9 +135,11 @@ export async function alternarEscritorio(form: FormData) {
   const { admin } = await contexto();
   if (!admin) return;
   const id = String(form.get("id") ?? "");
-  const { data: org } = await clienteAdmin().from("organizacoes").select("ativo").eq("id", id).maybeSingle();
-  if (!org) return;
-  await clienteAdmin().from("organizacoes").update({ ativo: !org.ativo }).eq("id", id);
+  // PO-78-28: o formulário diz o que fazer (suspender, depois de confirmado no diálogo, ou liberar); reenviar o mesmo
+  // pedido não desfaz o anterior. Suspender deixa o escritório em "Suspensão em processamento" até o robô confirmar.
+  const ativo = ativoPedido(form.get("acao"));
+  if (!id || ativo === null) return;
+  await clienteAdmin().from("organizacoes").update({ ativo }).eq("id", id);
   revalidatePath("/painel/equipe");
 }
 

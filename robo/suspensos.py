@@ -28,6 +28,7 @@ DESDE = "drive-suspensos-desde.json"  # quando cada escritório entrou na lista 
 JANELA_DIAS = 35  # a mesma do --max-age da cópia periódica (servidor/drive.sh)
 DESCONHECIDO = "desconhecido"  # início da suspensão não observado: cópia do reativado sem janela
 IDADE_AVISO_MINUTOS = 60
+EXCLUSOES_COPIA = "drive-exclusoes.txt"  # o --exclude-from da cópia periódica (servidor/drive.sh)
 TRAVA_REGISTRO = "drive-suspensos.lock"  # robô (gravar) e timer (concluir) são processos diferentes (K-01)
 ESPERA_TRAVA_SEGUNDOS = 60
 
@@ -238,3 +239,25 @@ def concluir_reativado(raiz: str | Path, org: str) -> None:
         restantes = [x for x in reativados_pendentes(raiz) if x != normalizar_id_contexto(org)]
         desde = {k: v for k, v in _ler_mapa(registro, "desde").items() if k in restantes}
         gravar_json_atomico(registro, {"reativados": restantes, "desde": desde})
+
+
+def confirmar_efetivas(raiz: str | Path, pendentes: list[str]) -> list[str]:
+    """PO-78-28: dos escritórios em "Suspensão em processamento", os que já têm a suspensão valendo para tudo.
+
+    Só confirma com a trava da publicação livre (nenhuma cópia ao Drive em curso: a que já tinha começado termina
+    antes) e regrava, sob essa trava, o arquivo de exclusões que a próxima cópia periódica lê (o do passo anterior da
+    unidade pode ter sido preparado antes da lista nova). Daí em diante todo passo do timer, que toma a mesma trava,
+    exclui o escritório. Com a trava ocupada, devolve [] e a confirmação fica para o próximo sinal de vida."""
+    import drive_pdfs
+    import entrega_drive
+    raiz = Path(raiz).resolve()
+    diag = _diagnostico(raiz)
+    try:
+        with entrega_drive.trava_publicacao(raiz, espera=0):
+            atuais = set(suspensos_para_copia(raiz) or [])
+            efetivas = sorted({normalizar_id_contexto(o) for o in pendentes} & atuais)
+            if efetivas:
+                drive_pdfs.escrever_exclusoes_copia(raiz, arquivo_validado(diag, EXCLUSOES_COPIA))
+            return efetivas
+    except entrega_drive.PublicacaoOcupada:
+        return []

@@ -1138,6 +1138,18 @@ class Portal:
             raise RuntimeError("Resposta inesperada ao listar escritórios suspensos.")
         return [linha["id"] for linha in linhas]
 
+    def suspensoes_em_processamento(self) -> list[str]:
+        """PO-78-28: escritórios suspensos no portal cuja suspensão o robô ainda não confirmou como completa."""
+        linhas = self._r("GET", "/rest/v1/organizacoes",
+                         params={"select": "id", "ativo": "is.false", "suspensao_efetiva_em": "is.null"}).json()
+        if not isinstance(linhas, list):
+            raise RuntimeError("Resposta inesperada ao listar suspensões em processamento.")
+        return [linha["id"] for linha in linhas]
+
+    def confirmar_suspensoes(self, orgs: list[str]) -> int:
+        """PO-78-28: marca a suspensão como completa (só a de escritório ainda suspenso e não confirmado)."""
+        return self._r("POST", "/rest/v1/rpc/xml_confirmar_suspensoes", json={"p_orgs": list(orgs)}).json()
+
     def motivo_recusa(self, tarefa: dict) -> str | None:
         """Por que a tentativa foi recusada (Spec 01, C-3): tentativa, escritorio_inativo, cancelada, inexistente."""
         return self._r("POST", "/rest/v1/rpc/xml_tarefa_motivo_recusa",
@@ -1351,10 +1363,21 @@ class Robo:
         """PO-78-27: lista de escritórios suspensos para a cópia periódica. Se o banco não responder, a lista anterior
         continua valendo (nunca é trocada por uma vazia)."""
         import suspensos
+        raiz = self.cfg["pastas"]["destino"]
         try:
-            suspensos.gravar(self.cfg["pastas"]["destino"], self.portal.escritorios_suspensos())
+            suspensos.gravar(raiz, self.portal.escritorios_suspensos())
         except Exception as e:
             log.warning("Lista de escritórios suspensos não atualizada (vale a anterior): %s", e)
+            return
+        # PO-78-28: "Suspensão em processamento" passa a "Suspenso" quando a suspensão já vale para tudo
+        try:
+            pendentes = self.portal.suspensoes_em_processamento()
+            efetivas = suspensos.confirmar_efetivas(raiz, pendentes) if pendentes else []
+            if efetivas:
+                self.portal.confirmar_suspensoes(efetivas)
+                log.info("Suspensão completa de %d escritório(s): nada novo vai ao Drive deles.", len(efetivas))
+        except Exception as e:
+            log.warning("Suspensão em processamento ainda não confirmada no portal (tenta de novo): %s", e)
 
     def _batimento(self):
         """Sinal de vida ao portal a cada 30 s, também no meio de uma rodada: esperando o ATF entregar os XML em

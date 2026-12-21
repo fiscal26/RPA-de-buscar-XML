@@ -1,4 +1,6 @@
 import Tabela from "@/components/ui/Tabela";
+import BotaoConfirmar from "@/components/ui/BotaoConfirmar";
+import { CONFIRMAR_SUSPENSAO, situacaoEscritorio } from "@/lib/suspensao";
 import { redirect } from "next/navigation";
 import { contexto } from "@/lib/sessao";
 import { dataHoraBR, formatarDocumento } from "@/lib/documentos";
@@ -6,7 +8,7 @@ import { alternarAcesso, alternarEscritorio } from "./actions";
 import { ExcluirEscritorio, ExcluirPessoa, FormEscritorio, FormPessoa, FormSenha } from "./Formularios";
 
 type Pessoa = { id: string; org_id: string | null; nome: string; email: string; papel: string; ativo: boolean; criado_em: string };
-type Org = { id: string; nome: string; documento: string; ativo: boolean };
+type Org = { id: string; nome: string; documento: string; ativo: boolean; suspensao_efetiva_em?: string | null };
 
 const PAPEL: Record<string, string> = { admin: "Administrador", gestor: "Gestor", usuario: "Colaborador" };
 
@@ -16,7 +18,7 @@ export default async function Equipe() {
 
   const [{ data: p }, { data: o }] = await Promise.all([
     supabase.from("perfis").select("id, org_id, nome, email, papel, ativo, criado_em").order("nome"),
-    admin ? supabase.from("organizacoes").select("id, nome, documento, ativo").order("nome") : Promise.resolve({ data: [] }),
+    admin ? supabase.from("organizacoes").select("id, nome, documento, ativo, suspensao_efetiva_em").order("nome") : Promise.resolve({ data: [] }),
   ]);
   const pessoas = (p ?? []) as Pessoa[];
   const escritorios = (o ?? []) as Org[];
@@ -59,7 +61,7 @@ export default async function Equipe() {
               {admin && e && (
                 <p className="suave">
                   {e.documento ? `CNPJ ${formatarDocumento(e.documento)}. ` : ""}
-                  {e.ativo ? "Acesso liberado." : "Acesso suspenso: ninguém deste escritório consegue entrar."}
+                  {situacaoEscritorio(e).texto}
                 </p>
               )}
             </div>
@@ -67,9 +69,15 @@ export default async function Equipe() {
               <div className="acoes-linha">
                 <form action={alternarEscritorio}>
                   <input type="hidden" name="id" value={e.id} />
-                  <button type="submit" className="secundario pequeno">
-                    {e.ativo ? "Suspender escritório" : "Liberar escritório"}
-                  </button>
+                  <input type="hidden" name="acao" value={e.ativo ? "suspender" : "liberar"} />
+                  {e.ativo ? (
+                    <BotaoConfirmar className="secundario pequeno" titulo={`Deseja realmente suspender o escritório ${e.nome}?`}
+                      texto={CONFIRMAR_SUSPENSAO} confirmar="Suspender">
+                      Suspender escritório
+                    </BotaoConfirmar>
+                  ) : (
+                    <button type="submit" className="secundario pequeno">Liberar escritório</button>
+                  )}
                 </form>
                 <ExcluirEscritorio id={e.id} nome={e.nome} />
               </div>
