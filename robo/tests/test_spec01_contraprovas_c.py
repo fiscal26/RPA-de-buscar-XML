@@ -170,3 +170,44 @@ def test_cp_c6_preservado_das_recebidas_nao_vai_ao_drive(tmp_path):
     subprocess.run(comando, check=True, capture_output=True, timeout=60)
     copiados = [p for p in destino.rglob("*") if p.is_file()]
     assert copiados == [], copiados
+
+
+# ------------------------------------------------------------------ CP-K4D: K-04 no Drive (X03, PO-78-22)
+def _timer_periodico(raiz: Path, destino: Path, exclusoes: Path) -> subprocess.CompletedProcess:
+    sub, opcoes = _comando_drive()
+    comando = [str(RCLONE), sub, str(raiz), str(destino)]
+    for nome, valores in opcoes.items():
+        if nome in ("--log-file", "--log-level", "--min-age"):
+            continue
+        valores = [str(exclusoes)] if nome == "--exclude-from" else valores
+        comando += [x for v in valores for x in (nome, v)] if valores else [nome]
+    return subprocess.run(comando, capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.xfail(strict=True, reason="C11-P2-01: XML e DANFE refeitos na VPS (sem -> com protocolo) não substituem os já "
+                                       "copiados no Drive: --immutable mantém os superados e a cópia periódica sai com 6")
+@pytest.mark.skipif(not RCLONE.is_file(), reason="rclone indisponível")
+def test_cp_k4d_nota_que_ganha_protocolo_depois_de_copiada_fica_superada_no_drive(tmp_path, monkeypatch):
+    import re
+    import nfe
+    from nfe_exemplo import contexto_recebidas, proc_nfe
+    monkeypatch.setattr(nfe, "danfe", lambda xml: b"%PDF-" + (b"COM PROTOCOLO" if b"<nProt>" in xml else b"SEM VALOR FISCAL"))
+    raiz = tmp_path / "r"
+    raiz.mkdir()
+    completo = proc_nfe(1, valor=100.0)
+    corpo = re.search(rb"<NFe[ >].*?</NFe>", completo, re.S).group(0)
+    ctx = contexto_recebidas()
+    arquivo = nfe.salvar_nota(raiz, ctx, nfe.ler_nota(corpo), corpo)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+    destino = tmp_path / "drive"
+    destino.mkdir()
+    assert _timer_periodico(raiz, destino, exclusoes).returncode == 0
+    nfe.salvar_nota(raiz, ctx, nfe.ler_nota(completo), completo)  # a mesma nota chega com protocolo
+    segunda = _timer_periodico(raiz, destino, exclusoes)
+    rel = arquivo.relative_to(raiz)
+    print("código da cópia periódica:", segunda.returncode)
+    print("Drive: XML com protocolo?", (destino / rel).read_bytes() == completo,
+          "| PDF:", (destino / rel.with_suffix(".pdf")).read_bytes())
+    assert (destino / rel).read_bytes() == completo, "o Drive ficou com o XML sem protocolo"
+    assert (destino / rel.with_suffix(".pdf")).read_bytes() == b"%PDF-COM PROTOCOLO", "o Drive ficou com o DANFE superado"
