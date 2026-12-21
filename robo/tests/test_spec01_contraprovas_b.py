@@ -573,3 +573,107 @@ def test_conclusao_de_um_reativado_preserva_o_inicio_dos_outros(tmp_path):
     suspensos.concluir_reativado(tmp_path, A)
     assert suspensos.reativados_pendentes(tmp_path) == [B]
     assert suspensos.janela_do_reativado(tmp_path, B, agora=AGORA) == (70 + suspensos.JANELA_DIAS) * 86400
+
+
+def test_k04_falha_ao_retirar_o_pdf_superado_nao_deixa_o_xml_novo_ao_lado_dele(tmp_path, monkeypatch):
+    """Kit da PO, K-04 (PO-78-22, X03). Mata o mutante K11 (PDF retirado depois do XML novo): se a retirada do PDF
+    superado falhar, o XML novo ainda não pode estar publicado; senão a rodada seguinte acha o XML vigente com o PDF
+    antigo presente e não refaz o DANFE ("SEM VALOR FISCAL" fica valendo)."""
+    from pathlib import Path
+    monkeypatch.setattr(nfe, "danfe", lambda xml: b"%PDF-" + (b"COM PROTOCOLO" if b"<nProt>" in xml else b"SEM VALOR FISCAL"))
+    completo = proc_nfe(1, valor=100.0)
+    corpo = re.search(rb"<NFe[ >].*?</NFe>", completo, re.S).group(0)
+    ctx = contexto_recebidas()
+    arquivo = nfe.salvar_nota(tmp_path, ctx, nfe.ler_nota(corpo), corpo)
+    pdf = arquivo.with_suffix(".pdf")
+    assert pdf.read_bytes() == b"%PDF-SEM VALOR FISCAL"
+    retirar = Path.unlink
+
+    def falhar(caminho, *a, **k):
+        if Path(caminho) == pdf:
+            raise PermissionError("falha injetada ao retirar o PDF superado")
+        return retirar(caminho, *a, **k)
+    monkeypatch.setattr(Path, "unlink", falhar)
+    with pytest.raises(OSError):
+        nfe.salvar_nota(tmp_path, ctx, nfe.ler_nota(completo), completo)
+    monkeypatch.setattr(Path, "unlink", retirar)
+    nota = nfe.ler_nota(completo)
+    nfe.salvar_nota(tmp_path, ctx, nota, completo)  # rodada seguinte: o mesmo documento
+    assert arquivo.read_bytes() == completo
+    assert pdf.read_bytes() == b"%PDF-COM PROTOCOLO" and nota.pdf, f"DANFE ao lado do XML vigente: {pdf.read_bytes()!r}"
+
+
+_K_TIMER = """
+import random, subprocess, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import drive_pdfs as d
+raiz, dest, ex = Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
+random.seed(int(sys.argv[5]))
+for _ in range(10):
+    d.escrever_exclusoes_copia(raiz, ex)
+    time.sleep(random.random() * 0.05)
+    try:
+        d.copiar_reativados(raiz, dest, ex)
+    except Exception as e:  # a unidade tolera (ExecStartPre=-): fica para o próximo disparo
+        print("reativados falhou:", e, flush=True)
+    subprocess.run(["/usr/bin/rclone", "copy", str(raiz), dest, "--immutable", "--checksum", "--no-traverse",
+                    "--min-age", "2m", "--max-age", "35d", "--exclude", "_diagnostico/**", "--exclude", ".v2-*",
+                    "--exclude-from", str(ex)])
+"""
+_K_ROBO = """
+import json, random, sys, time
+sys.path.insert(0, sys.argv[1])
+import suspensos as s
+raiz, orgs = sys.argv[2], json.loads(sys.argv[3])
+random.seed(int(sys.argv[4]))
+lista, ordem = list(orgs), random.sample(orgs, len(orgs))
+for org in ordem:
+    lista.remove(org)
+    s.gravar(raiz, lista)
+    time.sleep(random.random() * 0.08)
+    if random.random() < 0.5:  # ressuspenso e reativado de novo no meio dos ciclos do timer
+        s.gravar(raiz, lista + [org])
+        time.sleep(random.random() * 0.05)
+        s.gravar(raiz, lista)
+"""
+
+
+@pytest.mark.skipif(not __import__("pathlib").Path("/usr/bin/rclone").is_file(), reason="rclone indisponível")
+@pytest.mark.parametrize("semente", [1, 4, 7])
+def test_k01_k02_robo_e_dois_timers_em_processos_reais_entregam_todo_reativado(tmp_path, monkeypatch, semente):
+    """Kit da PO, K-01/K-02 (PO-78-27, M05), com processos de verdade: um robô reativa (e às vezes ressuspende)
+    cinco escritórios em ordem aleatória, enquanto dois processos rodam os passos do timer em laço. Parados todos,
+    dois ciclos do timer. Oráculo: o XML de 40 dias de cada reativado está no destino com os mesmos bytes; nenhum
+    reativado foi esquecido. Em 7a7a4cb estas sementes perdem escritórios."""
+    import os
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+    from test_spec01_suspensos import _arquivo_do_escritorio
+    monkeypatch.setenv("RCLONE_CONFIG", str(tmp_path / "rclone.conf"))
+    (tmp_path / "rclone.conf").touch()
+    raiz, destino = tmp_path / "raiz", tmp_path / "drive"
+    raiz.mkdir()
+    destino.mkdir()
+    orgs = [f"00000000-0000-4000-8000-{i:012x}" for i in range(1, 6)]
+    notas = {org: _arquivo_do_escritorio(raiz, org, "nota.xml", dias=40) for org in orgs}
+    suspensos.gravar(raiz, orgs, agora=datetime.now(timezone.utc) - timedelta(days=45))
+    suspensos.gravar(raiz, orgs)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    robo = str(Path(drive_pdfs.__file__).resolve().parent)
+    processos = [subprocess.Popen([sys.executable, "-c", _K_TIMER, robo, str(raiz), str(destino), str(exclusoes),
+                                   str(semente * 10 + i)]) for i in range(2)]
+    time.sleep(0.05)
+    processos.append(subprocess.Popen([sys.executable, "-c", _K_ROBO, robo, str(raiz), json.dumps(orgs), str(semente)]))
+    for p in processos:
+        assert p.wait(timeout=240) == 0
+    for _ in range(2):
+        drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+        drive_pdfs.copiar_reativados(raiz, str(destino), exclusoes)
+    faltam = [org[-2:] for org, nota in notas.items()
+              if not (destino / nota.relative_to(raiz)).is_file()
+              or (destino / nota.relative_to(raiz)).read_bytes() != nota.read_bytes()]
+    assert not faltam, f"reativados sem o guardado no destino: {faltam}; pendentes {suspensos.reativados_pendentes(raiz)}"
+    assert suspensos.reativados_pendentes(raiz) == []
