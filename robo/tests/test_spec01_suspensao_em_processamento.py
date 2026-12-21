@@ -165,3 +165,41 @@ def test_portal_rest_das_suspensoes_em_processamento(monkeypatch):
     assert portal.confirmar_suspensoes([A]) == 1
     assert pedidos[1][0] == "POST" and pedidos[1][1].endswith("/rest/v1/rpc/xml_confirmar_suspensoes")
     assert pedidos[1][2]["json"] == {"p_orgs": [A]}
+
+
+# ------------------------------------------------- revisor C (C11, K-03 agravado): exclusões refeitas antes da cópia
+def _passos_da_unidade() -> list[str]:
+    """Os passos ExecStartPre/ExecStart de drive.sh, na ordem do systemd, como 'exclusoes', 'reativados' ou 'copia'."""
+    passos = []
+    for linha in DRIVE_SH.read_text(encoding="utf-8").splitlines():
+        if linha.startswith("ExecStartPre=") and "--exclusoes-copia" in linha:
+            passos.append("exclusoes")
+        elif linha.startswith("ExecStartPre=") and "--reativados" in linha:
+            passos.append("reativados")
+        elif linha.startswith("ExecStart=") and "/usr/bin/rclone copy" in linha:
+            passos.append("copia")
+    return passos
+
+
+def test_exclusoes_sao_refeitas_logo_antes_da_copia_periodica():
+    passos = _passos_da_unidade()
+    assert passos == ["exclusoes", "reativados", "exclusoes", "copia"], passos
+
+
+@rclone_real
+def test_suspenso_durante_a_copia_do_reativado_nao_entra_na_copia_periodica(raiz, tmp_path):
+    """A cópia do reativado não tem limite de tempo; a lista pode mudar enquanto ela roda. A cópia periódica do
+    mesmo disparo já respeita a lista nova (a janela de "Suspensão em processamento" não cresce com ela)."""
+    suspensos.gravar(raiz, [])
+    nota = _arquivo_do_escritorio(raiz, A, "nota.xml", dias=1)
+    destino = tmp_path / "drive"
+    destino.mkdir()
+    for passo in _passos_da_unidade():
+        if passo == "exclusoes":
+            drive_pdfs.escrever_exclusoes_copia(raiz, _exclusoes(raiz))
+        elif passo == "reativados":
+            drive_pdfs.copiar_reativados(raiz, str(destino), _exclusoes(raiz))
+            suspensos.gravar(raiz, [A])  # o robô grava a lista nova enquanto a cópia do reativado roda
+        else:
+            _timer(raiz, destino, _exclusoes(raiz))
+    assert not (destino / nota.relative_to(raiz)).exists()

@@ -87,6 +87,9 @@ ExecStartPre=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publ
 # escritório, código 6) não o impede, e uma falha dele não impede a cópia; o escritório fica pendente e volta no
 # próximo ciclo (B9-02). Depois das exclusões, que ele lê.
 ExecStartPre=-/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --reativados /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt
+# K-03 (revisor C, 21/12/2026): a cópia do reativado não tem limite de tempo e a lista pode mudar enquanto ela roda;
+# as exclusões são refeitas logo antes da cópia periódica (sem "-": se falhar, a cópia não roda com exclusões velhas).
+ExecStartPre=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --exclusoes-copia /home/lotivisse/xml/arquivos /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt
 ExecStart=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/rclone copy /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" --immutable --checksum --no-traverse --min-age 2m --max-age 35d --exclude "_diagnostico/**" --exclude ".v2-*" \
   --exclude-from /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt \
   --log-file /home/lotivisse/xml/drive.log --log-level NOTICE
