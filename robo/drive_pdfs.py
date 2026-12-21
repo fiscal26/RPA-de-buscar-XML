@@ -489,7 +489,12 @@ def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path) -> int:
     if not pendentes:
         return 0
     ainda_suspensos = set(suspensos.suspensos_para_copia(raiz) or [])
-    regras = [f"- {linha.strip()}\n" for linha in arquivo_exclusoes.read_text(encoding="utf-8").splitlines() if linha.strip()]
+    # K-02 (kit da PO, 21/12): as exclusões de suspensão do arquivo foram calculadas no passo anterior da unidade e
+    # podem estar velhas (o escritório reativado entre os passos continuava excluído, nada era copiado e a reativação
+    # era dada como concluída). Aqui valem só as exclusões dos planos; a suspensão é a da lista lida agora
+    # (`ainda_suspensos`), e o filtro de cada cópia só inclui a pasta do próprio escritório.
+    regras = [f"- {linha.strip()}\n" for linha in arquivo_exclusoes.read_text(encoding="utf-8").splitlines()
+              if linha.strip() and not suspensos.e_exclusao_de_suspensao(linha.strip())]
     regras += ["- _diagnostico/**\n", "- .v2-*\n"]
     diag = criar_subpasta_validada(raiz, "_diagnostico")
     falhou = 0

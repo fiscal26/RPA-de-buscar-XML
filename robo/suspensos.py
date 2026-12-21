@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import json
 import logging
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from armazenamento import PASTA_CONTEXTOS, arquivo_validado, criar_subpasta_validada, gravar_json_atomico, \
-    normalizar_id_contexto
+from armazenamento import PASTA_CONTEXTOS, ArmazenamentoOcupado, arquivo_validado, criar_subpasta_validada, \
+    gravar_json_atomico, normalizar_id_contexto, trava_exclusiva
 
 log = logging.getLogger("robo_xml")
 
@@ -26,6 +28,8 @@ DESDE = "drive-suspensos-desde.json"  # quando cada escritório entrou na lista 
 JANELA_DIAS = 35  # a mesma do --max-age da cópia periódica (servidor/drive.sh)
 DESCONHECIDO = "desconhecido"  # início da suspensão não observado: cópia do reativado sem janela
 IDADE_AVISO_MINUTOS = 60
+TRAVA_REGISTRO = "drive-suspensos.lock"  # robô (gravar) e timer (concluir) são processos diferentes (K-01)
+ESPERA_TRAVA_SEGUNDOS = 60
 
 
 class ListaSuspensosInvalida(ValueError):
@@ -34,6 +38,29 @@ class ListaSuspensosInvalida(ValueError):
 
 def _diagnostico(raiz: Path) -> Path:
     return criar_subpasta_validada(Path(raiz).resolve(), "_diagnostico")
+
+
+@contextmanager
+def _trava_do_registro(diag: Path, espera: float = None):
+    """K-01 (kit da PO, 21/12): o ler-alterar-gravar dos registros (lista, início da retenção e reativados) é feito
+    sob uma trava de arquivo entre processos. Sem ela, a conclusão de um reativado no timer apagava o reativado que o
+    robô acabara de registrar. Trechos curtos (sem cópia nem rede); a trava da publicação não serve, porque o robô
+    não a segura e a cópia a mantém presa."""
+    limite = time.monotonic() + (ESPERA_TRAVA_SEGUNDOS if espera is None else espera)
+    while True:
+        trava = trava_exclusiva(diag / TRAVA_REGISTRO)
+        try:
+            trava.__enter__()
+        except ArmazenamentoOcupado:
+            if time.monotonic() >= limite:
+                raise
+            time.sleep(0.05)
+            continue
+        break
+    try:
+        yield
+    finally:
+        trava.__exit__(None, None, None)
 
 
 def _validar(dados) -> dict:
@@ -66,6 +93,11 @@ def gravar(raiz: str | Path, suspensos: list[str], agora: datetime | None = None
     """Grava a lista (atômica, com data e hora). Devolve os escritórios reativados desde a lista anterior, que ficam
     registrados para a cópia única sem a janela de idade. Uma lista anterior ilegível não inventa reativações."""
     diag = _diagnostico(Path(raiz))
+    with _trava_do_registro(diag):
+        return _gravar(diag, suspensos, agora)
+
+
+def _gravar(diag: Path, suspensos: list[str], agora: datetime | None) -> list[str]:
     caminho = arquivo_validado(diag, LISTA)
     novos = sorted({normalizar_id_contexto(x) for x in suspensos})
     lista_ilegivel = False
@@ -147,6 +179,18 @@ def exclusoes(suspensos: list[str] | None) -> list[str]:
     return [f"/{PASTA_CONTEXTOS}/portal/org_{org}*/**\n" for org in sorted(suspensos or [])]
 
 
+def e_exclusao_de_suspensao(linha: str) -> bool:
+    """A linha é uma das geradas por `exclusoes` (pasta inteira de um escritório), e não a de um plano."""
+    prefixo, sufixo = f"/{PASTA_CONTEXTOS}/portal/org_", "*/**"
+    if not (linha.startswith(prefixo) and linha.endswith(sufixo)):
+        return False
+    try:
+        normalizar_id_contexto(linha[len(prefixo):-len(sufixo)])
+    except ValueError:
+        return False
+    return True
+
+
 def _mais_antigo(*valores: str | None) -> str:
     """Início mais antigo entre os registrados; DESCONHECIDO vence (não se sabe quanto antes começou)."""
     presentes = [v for v in valores if v]
@@ -188,7 +232,9 @@ def reativados_pendentes(raiz: str | Path) -> list[str]:
 
 
 def concluir_reativado(raiz: str | Path, org: str) -> None:
-    registro = arquivo_validado(_diagnostico(Path(raiz)), REATIVADOS)
-    restantes = [x for x in reativados_pendentes(raiz) if x != normalizar_id_contexto(org)]
-    desde = {k: v for k, v in _ler_mapa(registro, "desde").items() if k in restantes}
-    gravar_json_atomico(registro, {"reativados": restantes, "desde": desde})
+    diag = _diagnostico(Path(raiz))
+    with _trava_do_registro(diag):
+        registro = arquivo_validado(diag, REATIVADOS)
+        restantes = [x for x in reativados_pendentes(raiz) if x != normalizar_id_contexto(org)]
+        desde = {k: v for k, v in _ler_mapa(registro, "desde").items() if k in restantes}
+        gravar_json_atomico(registro, {"reativados": restantes, "desde": desde})
