@@ -555,10 +555,13 @@ def salvar_nota(destino, contexto: ContextoArmazenamento, nota: Nota, xml: bytes
         pasta = _pasta_recebidas(empresa, _competencia(nota))
         arquivo = arquivo_validado(pasta, f"{nota.chave}.xml")
         mudou = not arquivo.is_file() or arquivo.read_bytes() != xml
+        arq_pdf = arquivo_validado(pasta, f"{nota.chave}.pdf")
         if mudou:
+            # K-04 (kit da PO, 21/12): o PDF superado sai ANTES do XML novo. Se a troca do PDF falhar no meio, a rodada
+            # seguinte acha o XML já vigente e o PDF ausente, e refaz; nunca fica o DANFE antigo ao lado do XML novo.
+            arq_pdf.unlink(missing_ok=True)
             publicar_arquivo(arquivo, lambda tmp: tmp.write_bytes(xml))
         if pdf:
-            arq_pdf = arquivo_validado(pasta, f"{nota.chave}.pdf")
             if mudou or not arq_pdf.exists():
                 try:
                     conteudo = danfe(xml)

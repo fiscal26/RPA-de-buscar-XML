@@ -135,6 +135,36 @@ def test_danfe_refeito_quando_o_xml_muda_e_retirado_se_nao_puder_ser_refeito(tmp
     assert arquivo.read_bytes() == terceiro and not pdf.exists() and not n3.pdf
 
 
+def test_k04_falha_na_troca_do_danfe_nao_deixa_o_superado_valendo(tmp_path, monkeypatch):
+    """Kit da PO (21/12), K-04 / X03 / PO-78-22: a mesma NF-e chega sem protocolo e depois com protocolo (mesma chave,
+    corpo e valor). A troca do PDF falha no meio. Na rodada seguinte o XML já é o vigente: o DANFE precisa ser o dele
+    (ou não haver DANFE, sem marcar pdf), nunca o superado."""
+    import re
+    from pathlib import Path
+    monkeypatch.setattr(nfe, "danfe", lambda xml: b"%PDF-" + (b"COM PROTOCOLO" if b"<nProt>" in xml else b"SEM VALOR FISCAL"))
+    completo = proc_nfe(1, valor=100.0)
+    corpo = re.search(rb"<NFe[ >].*?</NFe>", completo, re.S).group(0)
+    ctx = contexto_recebidas()
+    arquivo = nfe.salvar_nota(tmp_path, ctx, nfe.ler_nota(corpo), corpo)
+    pdf = arquivo.with_suffix(".pdf")
+    assert pdf.read_bytes() == b"%PDF-SEM VALOR FISCAL"
+    substituir = Path.replace
+
+    def interromper(origem, destino):
+        if Path(destino) == pdf:
+            raise PermissionError("falha injetada ao trocar o PDF")
+        return substituir(origem, destino)
+    monkeypatch.setattr(Path, "replace", interromper)
+    with pytest.raises(OSError):
+        nfe.salvar_nota(tmp_path, ctx, nfe.ler_nota(completo), completo)
+    assert arquivo.read_bytes() == completo
+    assert not pdf.exists() or pdf.read_bytes() != b"%PDF-SEM VALOR FISCAL", "PDF superado ao lado do XML vigente"
+    monkeypatch.setattr(Path, "replace", substituir)
+    nota = nfe.ler_nota(completo)
+    nfe.salvar_nota(tmp_path, ctx, nota, completo)  # rodada seguinte: mesmo XML
+    assert pdf.read_bytes() == b"%PDF-COM PROTOCOLO" and nota.pdf
+
+
 def test_nada_novo_na_arvore_antiga_por_nome(tmp_path):
     amb = AmbienteFalso({0: ret_dist("138", 1, 1, [doczip(1, "procNFe_v4.00.xsd", proc_nfe(1))])})
     nfe.monitorar(_cliente(amb), 0, tmp_path, contexto_recebidas(), pdf=False)
