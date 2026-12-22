@@ -152,6 +152,8 @@ caixa, sem guardar senha/chave no registro. Não devolver tudo para pendente nem
 apagar `_caixas_atf` em lote. A fila pode retomar ATF após 90 minutos sem renovação.
 A reserva física da caixa continua até a conferência. Anexos que chegaram
 depois da perda da tentativa ficam na área interna da rodada para conferência.
+Exceção: se a parada foi decidida (escritório suspenso ou pedido cancelado) e todas
+as respostas já chegaram, a caixa é liberada, para o login voltar a coletar.
 
 Após interrupção, confira os documentos, a caixa e as tarefas com uma versão
 compatível com essas funções. Se houver reserva pendente, faça a conferência do

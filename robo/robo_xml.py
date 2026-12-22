@@ -113,15 +113,30 @@ class Trabalho:
     contexto: ContextoArmazenamento = field(kw_only=True)
     execucao_id: str = field(default_factory=lambda: str(uuid4()))
     renovar_reserva: Callable[[], bool] | None = field(default=None, kw_only=True, repr=False)
+    motivo_da_perda: Callable[[], str | None] | None = field(default=None, kw_only=True, repr=False)
     reserva_perdida: bool = field(default=False, init=False)
+    parada_decidida: bool = field(default=False, init=False)  # escritório suspenso ou pedido cancelado
 
     def __post_init__(self):
         self.tipos = arquivos.expandir_tipos(self.tipos)  # "cte" = CT-e Remetente + CT-e Destinatario
 
     def confirmar_reserva(self) -> bool:
         if self.renovar_reserva is not None and not self.reserva_perdida:
-            self.reserva_perdida = not self.renovar_reserva()
+            if not self.renovar_reserva():
+                self.perder_reserva()
         return not self.reserva_perdida
+
+    def perder_reserva(self):
+        """Guarda na hora se alguém decidiu parar: depois, uma reativação faria parecer tentativa vencida."""
+        if self.reserva_perdida:
+            return
+        self.reserva_perdida = True
+        try:
+            motivo = self.motivo_da_perda() if self.motivo_da_perda is not None else None
+        except Exception as e:  # sem saber o motivo, a caixa ATF fica para conferência
+            log.warning("   motivo da parada não obtido: %s", type(e).__name__)
+            return
+        self.parada_decidida = motivo in ("escritorio_inativo", "cancelada")
 
     @property
     def rotulo(self) -> str:
@@ -571,8 +586,9 @@ class Executor:
         if envio_incerto or faltam or recolha.incertas:
             return False
         ies_enviadas = {envio.ie for envio in envios.values() if envio.pode_gerar_mensagem}
-        # Uma tentativa vencida com documentos baixados ainda exige conferência.
-        return not any(t.reserva_perdida and t.ie in ies_enviadas for t in trabalhos)
+        # Uma tentativa vencida com documentos baixados ainda exige conferência. Quando alguém suspendeu o escritório
+        # ou cancelou, e tudo o que foi pedido já chegou, nada mais virá: presa, a caixa bloquearia o login de vez.
+        return not any(t.reserva_perdida and not t.parada_decidida and t.ie in ies_enviadas for t in trabalhos)
 
     def _salvar_recolha(self, trabalhos: list[Trabalho], alvos, recolha: Recolha, salvar_empresas: bool = True):
         """Salva os anexos de cada consulta e guarda os demais para conferência."""
@@ -1544,6 +1560,7 @@ class Robo:
                     contexto.documento, contexto.nome, login, senha, tipos, inicio, fim,
                     tarefa.get("cnpj") or "", contexto.codigo, contexto=contexto,
                     renovar_reserva=lambda tarefa=tarefa: self.portal.atualizar_tarefa_reservada(tarefa, {}),
+                    motivo_da_perda=lambda tarefa=tarefa: self.portal.motivo_recusa(tarefa),
                 )
                 trabalhos.append((tarefa, trabalho))
             self._executar_grupo_portal(trabalhos)
@@ -1831,7 +1848,8 @@ class Robo:
         if getattr(self, "entrega_drive", None) and tipo in TIPO_TELA and situacao == "concluido":
             situacao, mensagem = "aguardando_drive", entrega_drive.AGUARDANDO
         detalhes[tipo] = {"situacao": situacao, "mensagem": mensagem[:200]}
-        trabalho.reserva_perdida = not self.portal.atualizar_tarefa_reservada(tarefa, {"detalhes": detalhes})
+        if not self.portal.atualizar_tarefa_reservada(tarefa, {"detalhes": detalhes}):
+            trabalho.perder_reserva()
 
     def _mei(self, trabalho, resumo: dict):
         em_curso = self.em_curso.get(id(trabalho))
@@ -1839,7 +1857,7 @@ class Robo:
             registrados = self.portal.registrar_mei_tarefa(
                 em_curso[0], trabalho.contexto, resumo.get("historico") or {}, resumo.get("inicio_atividade"))
             if registrados is None:
-                trabalho.reserva_perdida = True
+                trabalho.perder_reserva()
                 return
             try:  # alerta de limite na hora (se falhar, sai no agendamento diário do portal)
                 r = self.portal.avisar_mei(trabalho.ie, org_id=trabalho.contexto.contexto_id)
