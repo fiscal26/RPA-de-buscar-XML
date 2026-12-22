@@ -129,7 +129,7 @@ class EntregaDrive:
         self.suspensas = criar_subpasta_validada(self.fila, 'suspensas')
         # Pedidos já no registro de entrega do banco (PO-78-31). O robô antigo não olha esta pasta.
         self.registradas = criar_subpasta_validada(self.diagnostico, 'entregas-v2')
-        self._suspensas_conferidas = False
+        self._suspensas_em = 0.0  # quando conferir de novo os pedidos guardados
         self._espera: dict[str, tuple[int, float]] = {}  # pedido -> (falhas seguidas, quando tentar de novo)
 
     def registrar(self, tarefa: dict, campos: dict, arquivos: dict[str, dict[str, str]]) -> None:
@@ -213,7 +213,7 @@ class EntregaDrive:
         """Uma passada. Com `banco` (registro de entrega), cada pedido local vai primeiro ao banco, o que libera a coleta
         seguinte do escritório, e só depois ao Drive. Banco sem o registro: fluxo anterior."""
         self._motivo = motivo
-        if banco is not None and not self._suspensas_conferidas:
+        if banco is not None and time.monotonic() >= self._suspensas_em:
             self._recuperar_suspensas()
         for caminho in sorted(self.fila.glob('*.json')):
             try:
@@ -236,7 +236,7 @@ class EntregaDrive:
                 log.exception('Falha ao processar a entrega registrada %s.', caminho.name)
 
     def _recuperar_suspensas(self) -> None:
-        """Uma vez por partida: um robô antigo na mesma pasta pode ter guardado o pedido de uma tarefa que ainda vale.
+        """Na partida e a cada 10 minutos: um robô antigo na mesma pasta pode ter guardado o pedido de uma tarefa que ainda vale.
         Tarefa em entrega não volta à coleta, e por isso só aqui ele seria encontrado de novo."""
         for caminho in sorted(self.suspensas.glob('*.json')):
             try:
@@ -247,7 +247,7 @@ class EntregaDrive:
                 continue
             except (KeyError, TypeError, ValueError):
                 log.exception('Pedido de entrega guardado ilegível: %s.', caminho.name)
-        self._suspensas_conferidas = True
+        self._suspensas_em = time.monotonic() + 600
 
     def levar_ao_banco(self, nome: str, banco) -> bool:
         """Registra o pedido no banco e o passa para a fila registrada. False: o pedido segue pelo fluxo anterior.

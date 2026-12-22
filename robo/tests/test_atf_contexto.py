@@ -332,6 +332,7 @@ def test_motor_nao_confunde_respostas_de_escritorios_com_mesma_caixa(cfg, monkey
 
     # Outro executor também deve respeitar a reserva gravada na mesma raiz.
     novo_robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
+    monkeypatch.setattr(novo_robo.portal, "adiar_tarefa", lambda *_: False)  # espera pela caixa esgotada
     novo_robo.processar([b])
     assert caixa.consultas == [IE_EMPRESA]
     assert atualizacoes["B"]["status"] == "erro" and "caixa ATF" in atualizacoes["B"]["mensagem"]

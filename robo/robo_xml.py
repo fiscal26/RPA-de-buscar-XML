@@ -79,6 +79,10 @@ class Resultado:
     pasta: str = ""
     pendente: bool = False           # falta XML: o robô lê a caixa mais uma vez no final da execução
     entrega: dict[str, dict[str, str]] = field(default_factory=dict)
+    caixa_ocupada: bool = False      # nada foi consultado: no portal, a tarefa volta à fila
+
+
+CAIXA_OCUPADA = "A caixa ATF está ocupada para este login. A consulta não foi enviada."
 
 
 @dataclass
@@ -310,9 +314,10 @@ class Executor:
                     marcador = reservar_caixa_atf(self.cfg["pastas"]["destino"], t0.login, t0.execucao_id)
                 except ArmazenamentoOcupado as erro:
                     log.warning("Consulta ATF não enviada: %s", erro)
-                    motivo = "A caixa ATF está ocupada para este login. A consulta não foi enviada."
+                    motivo = CAIXA_OCUPADA
                     detalhe = {"situacao": "erro", "motivo": "caixa_ocupada", "mensagem": "Caixa ATF ocupada: consulta não enviada."}
-                    return [Resultado("erro", motivo, detalhes={tipo: detalhe for tipo in t.tipos}) for t in trabalhos]
+                    return [Resultado("erro", motivo, detalhes={tipo: detalhe for tipo in t.tipos},
+                                      caixa_ocupada=True) for t in trabalhos]
             resultados, liberar = self._rodada_com_caixa(trabalhos, marcador, envios_xml)
         except BaseException:
             # Inclui a interrupção do robô antes do primeiro envio.
@@ -816,6 +821,10 @@ class Executor:
             status = "erro"
         else:
             status = "sem_notas"
+        if self.atf is not None and self.atf.bloqueada(t.ie):  # repetir sozinho não resolve: alguém precisa dar o acesso
+            for detalhe in detalhes.values():
+                if detalhe.get("situacao") == "erro":
+                    detalhe["motivo"] = "sem_acesso"
         if conferencias_xml:
             detalhes["conferencia_xml"] = {"competencia": f"{t.inicio:%Y-%m}", "servicos": conferencias_xml}
         return Resultado(status, msg[:1].upper() + msg[1:], total_notas, detalhes, pasta,
@@ -1097,6 +1106,7 @@ class Portal:
             "/rest/v1/rpc/xml_mei_registrar_contexto", "/rest/v1/rpc/xml_nfe_confirmar", "/rest/v1/rpc/xml_nfe_devolver",
             "/rest/v1/rpc/xml_entrega_registrar", "/rest/v1/rpc/xml_entrega_autorizar",
             "/rest/v1/rpc/xml_entrega_confirmar", "/rest/v1/rpc/xml_entrega_anotar",
+            "/rest/v1/rpc/xml_tarefa_adiar", "/rest/v1/rpc/xml_tarefa_confirmar_parada",
         ):
             raise ContratoPortalIndisponivel(f"Função {caminho.rsplit('/', 1)[-1]} indisponível. Confira o banco e a migração de integração.")
         if r.status_code >= 300:
@@ -1140,6 +1150,22 @@ class Portal:
             "p_tarefa": tarefa["id"], "p_tentativa": tarefa["tentativa_id"],
         })
         return resposta.json() is True
+
+    def adiar_tarefa(self, tarefa: dict, mensagem: str) -> bool:
+        """Volta à fila para tentar em alguns minutos. False: já esperou demais, a tentativa caiu ou o banco é antigo."""
+        try:
+            return self._r("POST", "/rest/v1/rpc/xml_tarefa_adiar", json={
+                "p_tarefa": tarefa["id"], "p_tentativa": tarefa["tentativa_id"], "p_mensagem": mensagem}).json() is True
+        except ContratoPortalIndisponivel:
+            return False
+
+    def confirmar_parada(self, tarefa: dict) -> None:
+        """A tentativa cancelada foi largada: a tela deixa de mostrar "Cancelando". Se falhar, o prazo da reserva resolve."""
+        try:
+            self._r("POST", "/rest/v1/rpc/xml_tarefa_confirmar_parada",
+                    json={"p_tarefa": tarefa["id"], "p_tentativa": tarefa["tentativa_id"]})
+        except Exception as e:
+            log.warning("   parada da tarefa %s não confirmada no portal: %s", tarefa["id"], type(e).__name__)
 
     # Registro de entrega (PO-78-31): a coleta termina no banco e a entrega no Drive segue sem ocupar a vaga dela.
     def _entrega(self, funcao: str, tarefa: dict, **campos) -> bool:
@@ -1645,6 +1671,7 @@ class Robo:
             return
         except ReservaTarefaPerdida:
             log.warning("   NFS-e %s: tentativa encerrada após perder a reserva.", t.get("nome"))
+            self.portal.confirmar_parada(t)
             return
         except ContratoPortalIndisponivel as erro:
             log.error("%s", erro)
@@ -1655,6 +1682,7 @@ class Robo:
             r = Resultado("erro", "Falha inesperada ao buscar as NFS-e. Agende de novo; se repetir, fale com a LotiVisse.")
         if not self._finalizar(t, r):
             log.warning("   NFS-e %s: resultado descartado após perder a reserva.", t.get("nome"))
+            self.portal.confirmar_parada(t)
             return
         log.info("   NFS-e %s -> %s: %s", t["nome"], r.status, r.mensagem)
 
@@ -1833,6 +1861,8 @@ class Robo:
                 t = self.aguardando.pop(id(trabalho), None)
                 if t is not None and self._finalizar(t, r):
                     log.info("   %s -> %s: %s", t["nome"], r.status, r.mensagem)
+                if t is not None and trabalho.parada_decidida:
+                    self.portal.confirmar_parada(t)
         if ler and not tudo:
             log.error("ERRO: o ATF não entregou todos os XML em Minhas Mensagens, nem na última leitura. "
                       "O robô parou de vez; o que funcionou foi salvo.")
@@ -1943,6 +1973,16 @@ class Robo:
 
 
     def _registrar_resultado(self, tarefa, trabalho, resultado):
+        if resultado.caixa_ocupada:
+            try:
+                if self.portal.adiar_tarefa(tarefa, "A caixa do ATF está em uso por outra consulta deste login. "
+                                                    "O robô tenta de novo em 10 minutos."):
+                    log.info("   %s: caixa do ATF em uso; volta à fila.", tarefa["nome"])
+                    self.tarefas_atuais = [x for x in self.tarefas_atuais if x.get("tentativa_id") != tarefa["tentativa_id"]]
+                    return
+            except Exception as e:  # nada foi consultado: vencida a reserva, a tarefa volta à fila sozinha
+                log.warning("   %s: não deu para devolver à fila (%s).", tarefa["nome"], type(e).__name__)
+                return
         if resultado.pendente:
             # A caixa continua pendente, inclusive quando o banco recusou a atualização.
             self.aguardando[id(trabalho)] = tarefa
@@ -1950,6 +1990,8 @@ class Robo:
                 tarefa, {"mensagem": resultado.mensagem[:500], "detalhes": resultado.detalhes})
         else:
             aceito = self._finalizar(tarefa, resultado)
+        if trabalho.parada_decidida:
+            self.portal.confirmar_parada(tarefa)
         if aceito:
             log.info("   %s -> %s: %s", tarefa["nome"], resultado.status, resultado.mensagem)
 
