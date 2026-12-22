@@ -677,3 +677,97 @@ def test_k01_k02_robo_e_dois_timers_em_processos_reais_entregam_todo_reativado(t
               or (destino / nota.relative_to(raiz)).read_bytes() != nota.read_bytes()]
     assert not faltam, f"reativados sem o guardado no destino: {faltam}; pendentes {suspensos.reativados_pendentes(raiz)}"
     assert suspensos.reativados_pendentes(raiz) == []
+
+
+@pytest.mark.skipif(not __import__("pathlib").Path("/usr/bin/rclone").is_file(), reason="rclone indisponível")
+def test_k03_falha_ao_refazer_as_exclusoes_antes_da_copia_impede_a_copia(tmp_path, monkeypatch):
+    """K-03 / PO-78-28 (e2e25af). Mata o mutante P7 (passo novo com '-'): X é suspenso enquanto a cópia do reativado
+    roda (depois do 1º --exclusoes-copia) e o passo que refaz as exclusões falha. A cópia periódica não pode rodar
+    com as exclusões velhas, que ainda não excluem X. Semântica oneshot: falha sem '-' encerra a sequência."""
+    from test_spec01_suspensos import _arquivo_do_escritorio
+    from test_spec01_suspensos_rclone import _envelhecer_minutos, _linhas_da_unidade, _timer
+    monkeypatch.setenv("RCLONE_CONFIG", str(tmp_path / "rclone.conf"))
+    (tmp_path / "rclone.conf").touch()
+    raiz, destino = tmp_path / "raiz", tmp_path / "drive"
+    raiz.mkdir()
+    destino.mkdir()
+    X = "00000000-0000-4000-8000-0000000000c1"
+    novo = _arquivo_do_escritorio(raiz, X, "novo.xml")
+    suspensos.gravar(raiz, [])
+    _envelhecer_minutos(raiz)
+    exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
+    passos_de_exclusao = 0
+    falhou, rodados = False, []
+    for diretiva, ignora, comando in _linhas_da_unidade():
+        if falhou and diretiva != "ExecStopPost":
+            continue
+        codigo = 0
+        if "--exclusoes-copia" in comando:
+            passos_de_exclusao += 1
+            if passos_de_exclusao == 1:
+                drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+                suspensos.gravar(raiz, [X])  # suspenso durante a cópia do reativado
+            else:
+                codigo = 1  # o passo que refaz as exclusões falha (disco, lista, trava)
+        elif "--reativados" in comando:
+            codigo = drive_pdfs.copiar_reativados(raiz, str(destino), exclusoes)
+        elif "/usr/bin/rclone copy" in comando:
+            _timer(raiz, destino, exclusoes)
+        rodados.append(f"{diretiva}{'(-)' if ignora else ''}:{codigo}")
+        if codigo and not ignora and diretiva != "ExecStopPost":
+            falhou = True
+    assert passos_de_exclusao == 2, f"a unidade deveria refazer as exclusões antes da cópia: {rodados}"
+    assert not (destino / novo.relative_to(raiz)).exists(), f"cópia periódica rodou com exclusões velhas: {rodados}"
+
+
+@pytest.mark.skipif(not __import__("pathlib").Path("/usr/bin/flock").is_file()
+                    or not __import__("pathlib").Path("/usr/bin/rclone").is_file(), reason="flock/rclone indisponível")
+@pytest.mark.parametrize("intervalo", range(5))
+def test_po_78_28_confirmacao_entre_os_passos_reais_do_timer_nada_vai_depois(tmp_path, monkeypatch, intervalo):
+    """PO-78-28 ("ou suspende tudo ou não suspende nada"), com processos reais: os passos da unidade rodam como no
+    drive.sh (flock -w 60 + drive_pdfs.py / rclone), e o robô grava a lista e confirma num dos intervalos. Uma
+    confirmação devolvida enquanto outro processo segura a trava da publicação é recusada ([]); depois de confirmar,
+    nenhum passo envia nada do escritório."""
+    import subprocess
+    import sys
+    from test_spec01_suspensos import _arquivo_do_escritorio
+    from test_spec01_suspensos_rclone import _envelhecer_minutos
+    monkeypatch.setenv("RCLONE_CONFIG", str(tmp_path / "rclone.conf"))
+    (tmp_path / "rclone.conf").touch()
+    raiz, destino = tmp_path / "raiz", tmp_path / "drive"
+    raiz.mkdir()
+    destino.mkdir()
+    X = "00000000-0000-4000-8000-0000000000c1"
+    arquivo = _arquivo_do_escritorio(raiz, X, "pendente.xml").relative_to(raiz)
+    suspensos.gravar(raiz, [])
+    _envelhecer_minutos(raiz)
+    trava = str(raiz / "_diagnostico" / entrega_drive.TRAVA_PUBLICACAO)
+    exclusoes = str(raiz / "_diagnostico" / "drive-exclusoes.txt")
+    robo = str(__import__("pathlib").Path(drive_pdfs.__file__).resolve().parent)
+    passos = {"exclusoes": [sys.executable, f"{robo}/drive_pdfs.py", "--exclusoes-copia", str(raiz), exclusoes],
+              "reativados": [sys.executable, f"{robo}/drive_pdfs.py", "--reativados", str(raiz), str(destino), exclusoes],
+              "copia": ["/usr/bin/rclone", "copy", str(raiz), str(destino), "--immutable", "--checksum", "--no-traverse",
+                        "--min-age", "2m", "--max-age", "35d", "--exclude", "_diagnostico/**", "--exclude", ".v2-*",
+                        "--exclude-from", exclusoes]}
+    ordem = ["exclusoes", "reativados", "exclusoes", "copia"]
+    # uma cópia em curso (outro processo) segura a trava: o robô não confirma
+    segura = subprocess.Popen(["/usr/bin/flock", trava, "sleep", "2"])
+    __import__("time").sleep(0.3)
+    Y = "00000000-0000-4000-8000-0000000000d1"  # outro escritório: X continua ativo (sem reativação a copiar)
+    suspensos.gravar(raiz, [Y])
+    assert suspensos.confirmar_efetivas(raiz, [Y]) == [], "confirmou com a trava da publicação ocupada"
+    segura.wait()
+    assert suspensos.reativados_pendentes(raiz) == []
+    confirmado_em, envios = None, []
+    for i, nome in enumerate(ordem + [None]):
+        if i == intervalo:
+            suspensos.gravar(raiz, [X, Y])
+            assert suspensos.confirmar_efetivas(raiz, [X]) == [X]
+            confirmado_em = i
+        if nome is None:
+            break
+        antes = (destino / arquivo).is_file()
+        subprocess.run(["/usr/bin/flock", "-w", "60", trava] + passos[nome], capture_output=True)
+        if not antes and (destino / arquivo).is_file():
+            envios.append(i)
+    assert not [i for i in envios if i >= confirmado_em], f"enviado depois da confirmação: passos {envios}"
