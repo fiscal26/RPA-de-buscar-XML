@@ -560,9 +560,12 @@ async function acessivel(page, seletor = 'main') {
     // página própria: a base fictícia recusa a escrita do pedido confirmado, e esse é o único erro aceito aqui
     const contexto = await navegador.newContext({ viewport: { width: 1440, height: 1000 } });
     const pagina = await contexto.newPage();
-    const falhas = [], envios = [];
+    const falhas = [], envios = [], outros = [];
     pagina.on('pageerror', (e) => falhas.push(e.message));
-    pagina.on('request', (r) => { if (r.method() === 'POST') envios.push(r.postData() ?? ''); });
+    pagina.on('request', (r) => {
+      if (r.method() !== 'POST') return;
+      if (r.headers()['next-action']) envios.push(r.postData() ?? ''); else outros.push(new URL(r.url()).pathname);
+    });
     await pagina.goto(`${url}/painel/equipe`);
     const botao = pagina.getByRole('button', { name: 'Suspender escritório' }).first();
     const dialogo = pagina.getByRole('dialog', { name: /Deseja realmente suspender o escritório/ });
@@ -576,15 +579,17 @@ async function acessivel(page, seletor = 'main') {
     await pagina.keyboard.press('Escape');
     await dialogo.waitFor({ state: 'hidden' });
     await aguardar(300);
-    assert.deepEqual(envios, [], 'desistir (Voltar ou Escape) não pode enviar o pedido');
+    assert.deepEqual([envios, outros], [[], []], 'desistir (Voltar ou Escape) não pode enviar o pedido');
     assert.deepEqual(falhas, []);
     await botao.click();
-    const resposta = pagina.waitForResponse((r) => r.request().method() === 'POST');
+    const resposta = pagina.waitForResponse((r) => Boolean(r.request().headers()['next-action']));
     await dialogo.getByRole('button', { name: 'Suspender', exact: true }).click();
     await resposta;
     await aguardar(300);
     assert.equal(envios.length, 1, 'confirmar envia o pedido uma vez');
     assert.match(envios[0], /suspender/);
+    // o painel de erros do modo de desenvolvimento do Next consulta a pilha do erro da base fictícia
+    assert.ok(outros.every((c) => c.startsWith('/__nextjs')), `POST inesperado: ${outros}`);
     assert.ok(falhas.every((f) => f === 'Comparação: escrita desativada'), `erro inesperado: ${falhas}`);
     await contexto.close();
   });
