@@ -170,9 +170,7 @@ test("Spec 02: reserva vencida libera o escritório (volta a ser reservável), r
 });
 
 // ---------------------------------------------------------------- Spec 02: janela de 30 min
-test("Spec 02: janela de 30 minutos nas fronteiras (29m59s bloqueia, 30m01s libera) e é por escritório, competência e origem", {
-  todo: "FAIL real em 23837f8: a última asserção (pedido concluído há menos de 30 min) não bloqueia. Regra a decidir na rodada de desenho da Spec 02, depois do contrato de tentativa da 01 (U06/U07: falha pode repetir; sucesso recente talvez não)",
-}, async () => {
+test("Spec 02: janela de 30 minutos nas fronteiras (29m59s bloqueia, 30m01s libera) e é por escritório, competência e origem", async () => {
   const db = await banco({ nfse: true });
   try {
     await agendar(db, A, m1);
@@ -197,9 +195,7 @@ test("Spec 02: janela de 30 minutos nas fronteiras (29m59s bloqueia, 30m01s libe
 });
 
 // ---------------------------------------------------------------- Spec 02: cancelamento
-test("Spec 02: cancelamento em andamento seguido de retorno tardio real (atualizar e devolver) não ressuscita nem altera a tarefa", {
-  todo: "FAIL real: N3 (cancelar em andamento com fronteira segura) não implementado; cancelamento só vale para tarefa pendente",
-}, async () => {
+test("Spec 02: cancelamento em andamento seguido de retorno tardio real (atualizar e devolver) não ressuscita nem altera a tarefa", async () => {
   const db = await banco();
   try {
     await agendar(db, A, m1);
@@ -230,9 +226,7 @@ test("Spec 02: cancelamento em andamento seguido de retorno tardio real (atualiz
   } finally { await db.close(); }
 });
 
-test("Spec 02: cancelar de outro escritório (não admin) não cancela; cancelamento da NFS-e em andamento também recusa o retorno tardio", {
-  todo: "FAIL real: N3 (cancelar em andamento) não implementado",
-}, async () => {
+test("Spec 02: cancelar de outro escritório (não admin) não cancela; cancelamento da NFS-e em andamento também recusa o retorno tardio", async () => {
   const db = await banco({ nfse: true });
   try {
     await agendar(db, A, m1, ["nfse_emitidas"], "nfse");
