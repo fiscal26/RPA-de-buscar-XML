@@ -150,6 +150,34 @@ caso("suspenso: nada é registrado, autorizado nem confirmado; liberado, conclui
   assert.equal((await tarefa(db, c)).status, "concluido");
 });
 
+caso("registro gravado, resposta perdida e escritório suspenso em seguida: repetir devolve true e a entrega segue após a liberação", async (db) => {
+  const c = await coletar(db);
+  await registrar(db, c, [arq("n.xml")]);
+  await db.query("update organizacoes set ativo=false where id=$1", [A]);
+  assert.equal(await registrar(db, c, [arq("n.xml")]), true);
+  assert.equal(await autorizar(db, c), false, "o registro repetido não autoriza envio");
+  await db.query("update organizacoes set ativo=true where id=$1", [A]);
+  assert.equal(await autorizar(db, c), true);
+});
+
+caso("suspenso antes do primeiro registro: recusado, sem criar entrega", async (db) => {
+  const c = await coletar(db);
+  await db.query("update organizacoes set ativo=false where id=$1", [A]);
+  assert.equal(await registrar(db, c, [arq("n.xml")]), false);
+  assert.equal(await entrega(db, arq("n.xml")), undefined);
+});
+
+caso("empresa apagada e recriada com a mesma inscrição: a coleta nova espera a entrega da mesma pasta", async (db) => {
+  const c = await coletar(db);
+  await registrar(db, c, [arq("n.xml")]);
+  await db.query("delete from xml_empresas");
+  await db.exec(`insert into xml_empresas(org_id,ie,cnpj,nome,acesso_id,tipos)
+    select '${A}','160100001','11222333000181','Emp 1',id,array['nfe_saida'] from xml_acessos`);
+  assert.equal((await coletar(db)).id, undefined);
+  await confirmar(db, c, arq("n.xml"));
+  assert.ok((await um(db, "select id from xml_atf_reservar_lote('r', '', 15)"))?.id);
+});
+
 caso("pedido apagado: a entrega que ninguém mais exige não fica pendente", async (db) => {
   const c = await coletar(db);
   await registrar(db, c, [arq("n.xml")]);

@@ -115,7 +115,7 @@ def test_arquivo_local_perdido_vira_conflito_com_aviso_e_nunca_e_confirmado(amb,
 
 
 @pytest.mark.parametrize("motivo, espera, guardado", [("escritorio_inativo", True, False), (None, True, False),
-                                                      ("cancelada", False, True), ("entregue", False, False)])
+                                                      ("tentativa", False, True), ("cancelada", False, False), ("entregue", False, False)])
 def test_sem_autorizacao_nada_sai_e_o_pedido_segue_o_motivo(amb, motivo, espera, guardado):
     amb.banco.autoriza = False
     amb.passar(motivo=lambda t: motivo)
@@ -154,3 +154,21 @@ def test_fim_da_coleta_registra_na_hora_e_falha_do_banco_nao_perde_o_pedido(amb,
     assert r._finalizar(T, res) is True
     assert amb.fila("entregas-atf") == [f"{T['tentativa_id']}.json"], "fica na fila local e a próxima passada registra"
     assert json.loads((amb.raiz / "_diagnostico/entregas-atf" / amb.fila("entregas-atf")[0]).read_text())["tarefa"]["id"] == T["id"]
+
+
+def test_registro_recusado_por_suspensao_espera_na_fila_e_segue_depois_da_liberacao(amb):
+    amb.banco.registra = False
+    amb.passar(motivo=lambda t: "escritorio_inativo")
+    assert amb.fila("entregas-atf") and not amb.fila("entregas-atf/suspensas") and amb.envios == []
+    amb.banco.registra = True
+    amb.passar()
+    assert len(amb.envios) == 3 and not amb.fila("entregas-atf") and not amb.fila("entregas-v2")
+
+
+@pytest.mark.parametrize("motivo, volta", [(None, True), ("tentativa", False), ("escritorio_inativo", False)])
+def test_pedido_guardado_por_robo_antigo_volta_na_partida_so_se_a_tarefa_ainda_vale(amb, motivo, volta):
+    [pedido] = (amb.raiz / "_diagnostico/entregas-atf").glob("*.json")
+    pedido.rename(pedido.parent / "suspensas" / pedido.name)
+    amb.passar(motivo=lambda t: motivo)
+    assert (len(amb.envios) == 3) is volta
+    assert bool(amb.fila("entregas-atf/suspensas")) is not volta

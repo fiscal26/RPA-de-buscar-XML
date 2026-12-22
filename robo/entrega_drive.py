@@ -27,7 +27,8 @@ from drive_pdfs import _listar_pdfs as listar_arquivos_remotos, _rclone as rclon
 log = logging.getLogger('robo')
 AGUARDANDO = 'Os arquivos do ATF foram salvos. Aguardando confirmação da entrega no Drive.'
 FALHA = 'Entrega no Drive pendente. O robô tentará novamente com os arquivos já coletados.'
-CONFLITO = 'Entrega pendente: há um arquivo diferente no destino. Confira o conflito no Drive.'
+CONFLITO = ('Entrega pendente: o Drive já tem um arquivo com o mesmo nome e conteúdo diferente. Mova ou renomeie o que '
+            'está lá para o robô enviar o novo.')
 AGUARDANDO_DANFE = 'Entrega pendente: o Drive ainda precisa reconciliar o conjunto de DANFEs.'
 LOCAL_MUDOU = 'Entrega pendente: um arquivo salvo foi alterado ou apagado antes do envio. Peça a coleta desta competência de novo.'
 DESTINO_MUDOU = 'O destino do Drive mudou durante a entrega.'
@@ -128,6 +129,7 @@ class EntregaDrive:
         self.suspensas = criar_subpasta_validada(self.fila, 'suspensas')
         # Pedidos já no registro de entrega do banco (PO-78-31). O robô antigo não olha esta pasta.
         self.registradas = criar_subpasta_validada(self.diagnostico, 'entregas-v2')
+        self._suspensas_conferidas = False
         self._espera: dict[str, tuple[int, float]] = {}  # pedido -> (falhas seguidas, quando tentar de novo)
 
     def registrar(self, tarefa: dict, campos: dict, arquivos: dict[str, dict[str, str]]) -> None:
@@ -211,6 +213,8 @@ class EntregaDrive:
         """Uma passada. Com `banco` (registro de entrega), cada pedido local vai primeiro ao banco, o que libera a coleta
         seguinte do escritório, e só depois ao Drive. Banco sem o registro: fluxo anterior."""
         self._motivo = motivo
+        if banco is not None and not self._suspensas_conferidas:
+            self._recuperar_suspensas()
         for caminho in sorted(self.fila.glob('*.json')):
             try:
                 if banco is not None and self.levar_ao_banco(caminho.name, banco):
@@ -230,6 +234,20 @@ class EntregaDrive:
                 continue
             except Exception:
                 log.exception('Falha ao processar a entrega registrada %s.', caminho.name)
+
+    def _recuperar_suspensas(self) -> None:
+        """Uma vez por partida: um robô antigo na mesma pasta pode ter guardado o pedido de uma tarefa que ainda vale.
+        Tarefa em entrega não volta à coleta, e por isso só aqui ele seria encontrado de novo."""
+        for caminho in sorted(self.suspensas.glob('*.json')):
+            try:
+                pedido = json.loads(caminho.read_text(encoding='utf-8'))
+                if self._motivo is not None and self._motivo(pedido['tarefa']) is None:
+                    caminho.replace(arquivo_validado(self.fila, caminho.name))
+            except FileNotFoundError:
+                continue
+            except (KeyError, TypeError, ValueError):
+                log.exception('Pedido de entrega guardado ilegível: %s.', caminho.name)
+        self._suspensas_conferidas = True
 
     def levar_ao_banco(self, nome: str, banco) -> bool:
         """Registra o pedido no banco e o passa para a fila registrada. False: o pedido segue pelo fluxo anterior.
@@ -257,7 +275,7 @@ class EntregaDrive:
             except FileNotFoundError:
                 pass
         else:
-            self._suspender(caminho)
+            self._recusada(caminho, pedido['tarefa'])
         return True
 
     def _entregar_registrada(self, caminho: Path, banco) -> None:
@@ -311,11 +329,13 @@ class EntregaDrive:
                     yield relativo, esperado, tipo
 
     def _recusada(self, caminho: Path, tarefa: dict) -> None:
-        """O banco não autorizou. Escritório suspenso: o pedido espera a liberação. Encerrado: sai da fila."""
+        """O banco não autorizou. Suspenso, ou motivo desconhecido: o pedido espera onde está. Encerrado: sai da fila; os
+        arquivos continuam no disco e o banco guarda o resultado de cada um."""
         motivo = self._motivo(tarefa) if self._motivo else None
-        if motivo == 'entregue':  # só a resposta da última confirmação tinha se perdido
+        if motivo in ('entregue', 'cancelada', 'inexistente'):
             caminho.unlink(missing_ok=True)
-        elif motivo in ('cancelada', 'inexistente', 'tentativa'):
+            self._espera.pop(caminho.name, None)
+        elif motivo == 'tentativa':  # a tarefa voltou à coleta: a reserva nova retoma estes arquivos
             self._suspender(caminho)
 
     def _processar_pedido(self, caminho: Path, atualizar) -> None:

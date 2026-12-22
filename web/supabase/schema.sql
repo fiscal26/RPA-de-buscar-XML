@@ -5153,7 +5153,7 @@ alter table public.xml_tarefas add column if not exists entrega_desfecho jsonb;
 create table if not exists public.xml_entregas (
   id            uuid primary key default gen_random_uuid(),
   org_id        uuid not null references public.organizacoes(id) on delete cascade,
-  empresa_id    uuid references public.xml_empresas(id) on delete set null,
+  ie            text not null,                     -- identidade da pasta: vale mesmo se a empresa for apagada e recriada
   competencia   date not null,
   servico       text not null,
   caminho       text not null,                     -- relativo à raiz dos arquivos, igual no Drive
@@ -5168,8 +5168,7 @@ create table if not exists public.xml_entregas (
   check ((estado = 'confirmada') = (confirmada_em is not null))
 );
 create unique index if not exists xml_entregas_uma_pendente_idx on public.xml_entregas (org_id, caminho) where estado = 'pendente';
-create index if not exists xml_entregas_pasta_idx on public.xml_entregas (org_id, empresa_id, competencia) where estado = 'pendente';
-create index if not exists xml_entregas_empresa_idx on public.xml_entregas (empresa_id);
+create index if not exists xml_entregas_pasta_idx on public.xml_entregas (org_id, ie, competencia) where estado = 'pendente';
 
 -- As tarefas que exigem o arquivo: o mesmo arquivo pedido duas vezes é enviado uma vez
 create table if not exists public.xml_entrega_tarefas (
@@ -5259,8 +5258,10 @@ begin
   end if;
 
   v_tarefa := public.xml_entrega_travar(p_tarefa, p_tentativa);
+  -- já registrada e só a resposta se perdeu: vale mesmo com o escritório suspenso nesse meio tempo (nada é enviado aqui)
+  if exists (select 1 from public.xml_tarefas t where t.id = p_tarefa and t.tentativa_id = p_tentativa
+                and t.entrega_desfecho is not null and t.status not in ('processando', 'cancelado')) then return true; end if;
   if v_tarefa.id is null then return false; end if;
-  if v_tarefa.entrega_desfecho is not null and v_tarefa.status not in ('processando', 'cancelado') then return true; end if;
   if v_tarefa.status <> 'processando' then return false; end if;
   select a.data_inicio into v_competencia from public.xml_agendamentos a where a.id = v_tarefa.agendamento_id;
 
@@ -5269,14 +5270,14 @@ begin
     from jsonb_to_recordset(p_arquivos) a(caminho text, md5 text)
    where e.org_id = v_tarefa.org_id and e.caminho = a.caminho and e.md5 <> a.md5 and e.estado in ('pendente', 'conflito');
 
-  insert into public.xml_entregas as e (org_id, empresa_id, competencia, servico, caminho, md5, tamanho)
-  select v_tarefa.org_id, v_tarefa.empresa_id, v_competencia, a.servico, a.caminho, a.md5, a.tamanho
+  insert into public.xml_entregas as e (org_id, ie, competencia, servico, caminho, md5, tamanho)
+  select v_tarefa.org_id, v_tarefa.ie, v_competencia, a.servico, a.caminho, a.md5, a.tamanho
     from jsonb_to_recordset(p_arquivos) a(servico text, caminho text, md5 text, tamanho bigint) order by a.caminho
   on conflict (org_id, caminho, md5) do update
      -- a confirmação do Drive vale por 1 hora: depois disso o arquivo pode ter sido apagado lá, e é conferido de novo
      set estado = case when e.confirmada_em > clock_timestamp() - interval '1 hour' then 'confirmada' else 'pendente' end,
          confirmada_em = case when e.confirmada_em > clock_timestamp() - interval '1 hour' then e.confirmada_em end,
-         empresa_id = excluded.empresa_id, competencia = excluded.competencia, servico = excluded.servico,
+         ie = excluded.ie, competencia = excluded.competencia, servico = excluded.servico,
          tamanho = excluded.tamanho, motivo = '', md5_observado = null;
 
   insert into public.xml_entrega_tarefas (entrega_id, tarefa_id)
@@ -5302,10 +5303,11 @@ end $$;
 
 -- Pergunta feita antes de cada arquivo: escritório ativo e tarefa ainda em entrega. Sem "true", nada é publicado.
 create or replace function public.xml_entrega_autorizar(p_tarefa uuid, p_tentativa uuid)
-returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-  select exists (select 1 from public.xml_tarefas t join public.organizacoes o on o.id = t.org_id and o.ativo
+returns boolean language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  return exists (select 1 from public.xml_tarefas t join public.organizacoes o on o.id = t.org_id and o.ativo
                   where t.id = p_tarefa and t.tentativa_id = p_tentativa and t.status = 'entregando');
-$$;
+end $$;
 
 -- O que o Drive informou para o arquivo. Conteúdo igual confirma; diferente vira conflito, sem sobrescrever. Resolvido
 -- o último arquivo, fecha todas as tarefas que o exigiam. Devolve true só com o conteúdo confirmado.
@@ -5431,7 +5433,7 @@ begin
        and t.nfse_empresa_id is null
        -- a pasta desta empresa, serviço e competência ainda tem arquivo a caminho do Drive: a coleta nova espera
        and not exists (select 1 from public.xml_entregas x
-                        where x.org_id = t.org_id and x.empresa_id = t.empresa_id and x.competencia = a.data_inicio
+                        where x.org_id = t.org_id and x.ie = t.ie and x.competencia = a.data_inicio
                           and x.estado = 'pendente'
                           and (x.servico = any(t.tipos) or ('cte' = any(t.tipos) and x.servico in ('cte_rem', 'cte_dest'))))
        and not exists (select 1 from public.xml_tarefas p
@@ -5453,7 +5455,7 @@ begin
        and t.nfse_empresa_id is null and a.data_inicio = g.data_inicio and a.data_fim = g.data_fim
        -- a pasta desta empresa, serviço e competência ainda tem arquivo a caminho do Drive: a coleta nova espera
        and not exists (select 1 from public.xml_entregas x
-                        where x.org_id = t.org_id and x.empresa_id = t.empresa_id and x.competencia = a.data_inicio
+                        where x.org_id = t.org_id and x.ie = t.ie and x.competencia = a.data_inicio
                           and x.estado = 'pendente'
                           and (x.servico = any(t.tipos) or ('cte' = any(t.tipos) and x.servico in ('cte_rem', 'cte_dest'))))
      order by a.executar_em, t.criado_em, t.id
