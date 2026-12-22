@@ -5894,6 +5894,7 @@ create or replace function public.xml_agendar_pedido(p_org uuid, p_criado_por uu
   p_nova_captura boolean, p_atuais uuid[] default null, p_acao text default null)
 returns uuid[] language plpgsql security invoker set search_path = public as $$
 declare v_mes date; v_ag uuid; v_ids uuid[]:='{}'; v_item record; v_total int; v_inseridas int; v_quando timestamptz; v_fim timestamptz; v_pedido jsonb;
+  v_antecipar uuid[]:='{}'; v_novos date[]:='{}'; v_cancelar uuid[] := case when p_acao = 'cancelar' then coalesce(p_atuais, '{}') else '{}' end;
 begin
   -- duas sessões do mesmo escritório não passam juntas pela checagem de repetição
   perform pg_advisory_xact_lock(hashtextextended('agendar:' || coalesce(p_org::text, ''), 0));
@@ -5919,44 +5920,31 @@ begin
   -- a repetição guarda CT-e em dois serviços; o pedido pode trazer um só: compara sempre pelos dois
   select jsonb_agg(jsonb_build_object('id', x.id, 'tipos', public.xml_tipos_expandidos(x.tipos))) into v_pedido
     from jsonb_to_recordset(p_empresas) x(id uuid, tipos text[]);
-  -- Pedidos em andamento que a pessoa mandou pausar ou cancelar: na mesma transação. Recusado o novo, nada muda neles.
   if p_acao is not null and p_acao not in ('pausar','cancelar') then raise exception 'Ação inválida'; end if;
-  for v_item in select u.id from unnest(p_atuais) u(id) where p_acao = 'cancelar' order by u.id loop
-    perform public.xml_pedido_cancelar(v_item.id, p_org);
-  end loop;
   for v_mes in select d::date from generate_series(p_inicio,p_fim,interval '1 month') d loop
     -- Repetição automática dos erros ainda não iniciada: igual ao pedido novo, ela mesma é antecipada. Senão, o que o
-    -- pedido novo vai coletar antes dela sai dela. Assim a mesma consulta não vai duas vezes à origem.
+    -- pedido novo vai coletar antes dela sai dela (no fim). Assim a mesma consulta não vai duas vezes à origem.
     v_quando := coalesce(p_executar, now()); v_ag := null;
     select g.id into v_ag from public.xml_agendamentos g
      where g.org_id = p_org and g.origem = p_origem and g.competencia = v_mes and g.reprocessamento_automatico
        and g.executar_em > now() and g.executar_em >= v_quando
+       and g.id <> all (v_cancelar) and not coalesce(g.reprocessamento_de = any (v_cancelar), false)
        and v_total = (select count(*) from public.xml_tarefas t where t.agendamento_id = g.id and t.status <> 'cancelado')
        and not exists (select 1 from jsonb_to_recordset(v_pedido) x(id uuid, tipos text[])
                         where not exists (select 1 from public.xml_tarefas t where t.agendamento_id = g.id and t.status = 'pendente'
                                              and t.empresa_id = x.id and t.tipos @> x.tipos and x.tipos @> t.tipos))
      order by g.executar_em limit 1;
     if v_ag is not null then
-      -- criado_em também: a janela de repetição conta do pedido de agora
-      update public.xml_agendamentos set executar_em = v_quando, criado_em = now(), pausado_em = null where id = v_ag;
-      v_ids := array_append(v_ids, v_ag);
+      v_antecipar := array_append(v_antecipar, v_ag); v_ids := array_append(v_ids, v_ag);
       continue;
     end if;
-    update public.xml_tarefas t
-       set tipos = case when t.tipos <@ x.tipos then t.tipos else array(select u.v from unnest(t.tipos) with ordinality u(v, o) where u.v <> all (x.tipos) order by u.o) end,
-           status = case when t.tipos <@ x.tipos then 'cancelado' else t.status end,
-           concluido_em = case when t.tipos <@ x.tipos then now() end,
-           mensagem = case when t.tipos <@ x.tipos then 'Substituída por um pedido novo.' else t.mensagem end
-      from public.xml_agendamentos g, jsonb_to_recordset(v_pedido) x(id uuid, tipos text[])
-     where t.agendamento_id = g.id and t.status = 'pendente' and t.empresa_id = x.id and t.tipos && x.tipos
-       and g.org_id = p_org and g.origem = p_origem and g.competencia = v_mes and g.reprocessamento_automatico
-       and g.executar_em > now() and g.executar_em >= v_quando;
+    v_novos := array_append(v_novos, v_mes);
     -- Basta uma empresa com tudo o que se pede dela ainda em andamento para o pedido ser repetido (F02-N1).
     -- A repetição automática que não começou não é um pedido em andamento.
     if exists (select 1 from public.xml_agendamentos g
                  join public.xml_tarefas t on t.agendamento_id = g.id and t.status in ('pendente', 'processando', 'entregando')
                  join jsonb_to_recordset(v_pedido) x(id uuid, tipos text[]) on x.id = coalesce(t.empresa_id, t.nfse_empresa_id) and public.xml_tipos_expandidos(t.tipos) @> x.tipos
-                where g.org_id = p_org and g.origem = p_origem and g.competencia = v_mes and g.criado_em > now() - interval '30 minutes'
+                where g.org_id = p_org and g.origem = p_origem and g.competencia = v_mes and g.criado_em > now() - interval '30 minutes' and g.id <> all (v_cancelar)
                   and not (g.reprocessamento_automatico and g.executar_em > now() and t.status = 'pendente')) then
       raise exception 'Pedido repetido: já existe um pedido igual feito há menos de 30 minutos. Cancele o anterior para pedir de novo.';
     end if;
@@ -5989,10 +5977,28 @@ begin
     if v_inseridas<>v_total then raise exception 'Cadastro de empresas alterado durante o agendamento; tente novamente'; end if;
     v_ids:=array_append(v_ids,v_ag);
   end loop;
-  -- Pausar fica para o fim: a trava da fila é de todos os escritórios e não pode durar as inclusões
-  for v_item in select u.id from unnest(p_atuais) u(id) where p_acao = 'pausar' order by u.id loop
-    perform public.xml_pedido_pausar(v_item.id, p_org);
+  -- Só aqui os pedidos que já existem mudam, com a trava da fila tomada antes de qualquer linha deles: quem reserva
+  -- segue a mesma ordem, e ninguém trava ninguém. No fim, porque a fila é de todos os escritórios e não pode esperar
+  -- as inclusões. Recusado o pedido novo, nada muda nos outros.
+  perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));
+  for v_item in select u.id from unnest(p_atuais) u(id) where p_acao is not null order by u.id loop
+    if p_acao = 'pausar' then perform public.xml_pedido_pausar(v_item.id, p_org); else perform public.xml_pedido_cancelar(v_item.id, p_org); end if;
   end loop;
+  -- criado_em também: a janela de repetição conta do pedido de agora
+  update public.xml_agendamentos set executar_em = v_quando, criado_em = now(), pausado_em = null where id = any(v_antecipar);
+  update public.xml_tarefas t
+     set tipos = case when t.tipos <@ x.tipos then t.tipos else array(select u.v from unnest(t.tipos) with ordinality u(v, o) where u.v <> all (x.tipos) order by u.o) end,
+         status = case when t.tipos <@ x.tipos then 'cancelado' else t.status end,
+         concluido_em = case when t.tipos <@ x.tipos then now() end,
+         mensagem = case when t.tipos <@ x.tipos then 'Substituída por um pedido novo.' else t.mensagem end
+    from public.xml_agendamentos g, jsonb_to_recordset(v_pedido) x(id uuid, tipos text[])
+   where t.agendamento_id = g.id and t.status = 'pendente' and t.empresa_id = x.id and t.tipos && x.tipos
+     and g.org_id = p_org and g.origem = p_origem and g.competencia = any(v_novos) and g.reprocessamento_automatico
+     and g.executar_em > now() and g.executar_em >= v_quando;
+  update public.xml_agendamentos g set total = c.n
+    from (select t.agendamento_id, count(*) n from public.xml_tarefas t where t.status <> 'cancelado' group by 1) c
+   where c.agendamento_id = g.id and g.total <> c.n and g.org_id = p_org and g.origem = p_origem and g.competencia = any(v_novos)
+     and g.reprocessamento_automatico and g.executar_em > now();
   return v_ids;
 end $$;
 
@@ -6006,8 +6012,11 @@ create or replace function public.xml_criar_reprocessamento_sefaz(p_id uuid, p_a
 returns uuid language plpgsql security invoker set search_path = public as $$
 declare v_ag record; v_filho record; v_id uuid; v_erros jsonb;
 begin
-  -- a pessoa pode clicar no instante em que a automática sai da fila: a trava da fila, sempre antes da outra, decide
-  if not p_automatico then perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas')); end if;
+  -- a pessoa pode clicar enquanto alguém agenda a mesma empresa ou a automática sai da fila: as mesmas travas, na mesma ordem
+  if not p_automatico then
+    perform pg_advisory_xact_lock(hashtextextended('agendar:' || a.org_id::text, 0)) from public.xml_agendamentos a where a.id = p_id;
+    perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));
+  end if;
   perform pg_advisory_xact_lock(hashtextextended('reprocessar-sefaz:' || p_id::text,0));
   select * into v_ag from public.xml_agendamentos where id=p_id and origem='sefaz';
   if not found then return null; end if;
@@ -6038,7 +6047,7 @@ begin
          and not (t.status in ('concluido','sem_notas') and t.detalhes='{}'::jsonb) -- sem detalhe não há indício de erro
          and exists (select 1 from public.xml_empresas e join public.xml_acessos c on c.id=e.acesso_id and c.org_id=e.org_id
                       where e.id=t.empresa_id and e.org_id=t.org_id and e.ie=t.ie)));
-  if v_erros is null then return v_id; end if;
+  if v_erros is null then return case when p_automatico then v_id end; end if;  -- a pessoa é avisada de que não há o que repetir
 
   if v_id is null then
     insert into public.xml_agendamentos(org_id,criado_por,competencia,executar_em,total,origem,nome_arquivo,reprocessamento_de,reprocessamento_automatico)

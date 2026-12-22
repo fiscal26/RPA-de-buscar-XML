@@ -195,6 +195,7 @@ comBanco('P2-2 e P3-5: pedido que cobre parte da automática é aceito na hora e
   const novo = await b.agendar(1, { nomes: ['E1'] });
   assert.notEqual(novo, auto);
   assert.deepEqual([await nomes(b.q, auto, 'cancelado'), await nomes(b.q, auto, 'pendente')], [['E1'], ['E2', 'E3']]);
+  assert.equal((await b.q('select total from xml_agendamentos where id=$1', [auto]))[0].total, 2, 'a lista conta só as que restam');
   assert.equal((await b.reservar()).length, 1, 'só a empresa pedida sai agora');
 });
 
@@ -228,7 +229,7 @@ comBanco('F02-N1: "Reprocessar agora" deixa de fora a empresa que já está em o
   assert.deepEqual(await nomes(b.q, auto, 'pendente'), ['E2', 'E3']);
   await b.q("update xml_tarefas set status='cancelado' where agendamento_id=$1", [auto]);
   await b.agendar(1, { nomes: ['E2', 'E3'] });
-  assert.equal((await b.q('select xml_reprocessar_erros_sefaz($1) r', [ag]))[0].r, auto, 'nada a repetir: a automática fica como está');
+  await assert.rejects(b.q('select xml_reprocessar_erros_sefaz($1) r', [ag]), /Aguarde o término/, 'nada a repetir: a pessoa é avisada');
   assert.deepEqual(await nomes(b.q, auto, 'pendente'), []);
 });
 
@@ -257,4 +258,11 @@ comBanco('P3-4: retomar recomeça a espera pela caixa do ATF', async (b) => {
   await b.q('select xml_pausar_agendamento($1,false)', [ag]);
   const [r] = await b.reservar();
   assert.equal((await b.q("select xml_tarefa_adiar($1,$2,'caixa') r", [r.id, r.tentativa_id]))[0].r, true);
+});
+
+comBanco('Cancelar o atual e pedir de novo igual à repetição automática dele: vira pedido novo, e a automática é cancelada junto', async (b) => {
+  const { ag, auto } = await comErros(b, { nomes: ['E1'] });
+  const novo = await b.agendar(1, { nomes: ['E1'], confirma: true, atuais: [ag], acao: 'cancelar' });
+  assert.notEqual(novo, auto);
+  assert.deepEqual([await b.situacoes(auto), await b.situacoes(novo)], [['cancelado'], ['pendente']]);
 });
