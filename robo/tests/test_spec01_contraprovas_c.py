@@ -260,7 +260,7 @@ def test_cp_s2_lista_de_reserva_nao_confirma_suspensao_que_o_robo_nao_gravou(tmp
             raise RuntimeError("banco fora do ar")
 
         def suspensoes_em_processamento(self):
-            return [A]
+            return {A: None}
 
         def confirmar_suspensoes(self, orgs):
             self.confirmados.append(orgs)

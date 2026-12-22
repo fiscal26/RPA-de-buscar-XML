@@ -4,8 +4,8 @@ O robô grava em <raiz>/_diagnostico a lista de escritórios suspensos (lida do 
 registra quem foi reativado. A cópia periódica (drive_pdfs.py, timer do systemd) exclui a pasta v2 dos suspensos e,
 para os reativados, faz uma cópia única sem a janela de 35 dias. Nada é apagado: os arquivos continuam na VPS.
 
-Latência máxima entre a suspensão e o fim das cópias periódicas (C-01b 27-2): um ciclo do robô (lista nova) mais uma
-execução do timer já em curso (10 min). O caminho por tarefa é bloqueado pelo banco na hora (migração 20261218100000).
+Latência máxima entre a suspensão e o fim das cópias periódicas (C-01b 27-2): com o robô ligado, até ele refazer a lista
+(30 s); com o robô parado, a validade da lista (3 min; depois nada é copiado para ninguém). A cópia já em curso termina. O caminho por tarefa é bloqueado pelo banco na hora (migração 20261218100000).
 """
 from __future__ import annotations
 

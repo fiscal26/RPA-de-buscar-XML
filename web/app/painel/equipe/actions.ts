@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { contexto } from "@/lib/sessao";
 import { clienteAdmin } from "@/lib/supabase/admin";
 import { corrigirNome } from "@/lib/nomes";
@@ -139,8 +140,13 @@ export async function alternarEscritorio(form: FormData) {
   // pedido não desfaz o anterior. Suspender deixa o escritório em "Suspensão em processamento" até o robô confirmar.
   const ativo = ativoPedido(form.get("acao"));
   if (!id || ativo === null) return;
-  await clienteAdmin().from("organizacoes").update({ ativo }).eq("id", id);
+  const { data, error } = await clienteAdmin().from("organizacoes").update({ ativo }).eq("id", id).select("id");
   revalidatePath("/painel/equipe");
+  if (error || !data?.length) {
+    console.error("situação do escritório:", error?.message ?? "escritório não encontrado");
+    redirect("/painel/equipe?falha=situacao");
+  }
+  redirect("/painel/equipe");
 }
 
 /** Exclui o acesso de vez (o login some e a pessoa não entra mais). Admin: qualquer pessoa; gestor: só colaboradores. */

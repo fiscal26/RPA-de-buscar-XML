@@ -97,6 +97,9 @@ def test_k03_depois_de_confirmada_nenhum_passo_do_timer_envia(raiz, tmp_path, co
 
 
 # ------------------------------------------------------------------------------------- robô
+MARCA = "2026-12-22T00:00:00.123456+00:00"
+
+
 class _Portal:
     def __init__(self, suspensos_banco, pendentes):
         self.suspensos_banco, self.pendentes, self.confirmados = suspensos_banco, pendentes, []
@@ -107,11 +110,12 @@ class _Portal:
     def suspensoes_em_processamento(self):
         if isinstance(self.pendentes, Exception):
             raise self.pendentes
-        return self.pendentes
+        return {org: MARCA for org in self.pendentes}
 
-    def confirmar_suspensoes(self, orgs):
-        self.confirmados.append(list(orgs))
-        return len(orgs)
+    def confirmar_suspensoes(self, marcas):
+        assert set(marcas.values()) == {MARCA}, "a confirmação devolve a marca lida antes da conferência"
+        self.confirmados.append(list(marcas))
+        return len(marcas)
 
 
 def _robo(raiz, portal):
@@ -155,16 +159,59 @@ def test_portal_rest_das_suspensoes_em_processamento(monkeypatch):
 
         def json(self):
             return self.corpo
-    respostas = iter([R([{"id": A}]), R(1)])
+    respostas = iter([R([{"id": A, "suspensa_em": MARCA}]), R(1)])
     monkeypatch.setattr(robo_xml.requests, "request",
                         lambda metodo, url, **kw: pedidos.append((metodo, url, kw)) or next(respostas))
     portal = robo_xml.Portal("https://banco.invalid", "chave-ficticia")
-    assert portal.suspensoes_em_processamento() == [A]
+    assert portal.suspensoes_em_processamento() == {A: MARCA}
     assert pedidos[0][1].endswith("/rest/v1/organizacoes")
-    assert pedidos[0][2]["params"] == {"select": "id", "ativo": "is.false", "suspensao_efetiva_em": "is.null"}
-    assert portal.confirmar_suspensoes([A]) == 1
+    assert pedidos[0][2]["params"] == {"select": "id,suspensa_em", "ativo": "is.false", "suspensao_efetiva_em": "is.null"}
+    assert portal.confirmar_suspensoes({A: MARCA}) == 1
     assert pedidos[1][0] == "POST" and pedidos[1][1].endswith("/rest/v1/rpc/xml_confirmar_suspensoes")
-    assert pedidos[1][2]["json"] == {"p_orgs": [A]}
+    assert pedidos[1][2]["json"] == {"p_orgs": [A], "p_suspensas_em": [MARCA]}
+    assert all(kw["timeout"] == robo_xml.PRAZO_SUSPENSOS for _, _, kw in pedidos), "prazo curto (a lista vale 3 min)"
+
+
+def test_banco_lento_na_lista_de_suspensos_nao_atrasa_o_sinal_de_vida(raiz, monkeypatch):
+    """O portal dá o robô como desligado depois de 120 s sem sinal: a lista roda em outra thread."""
+    import threading
+    import time
+
+    import robo_xml
+    robo = _robo(raiz, _Portal([], []))
+    robo.nome, robo.chrome_ok, robo.tarefas_atuais, robo.ultimo_sinal, robo.parar = "vps", True, [], 0.0, False
+    sinais, solta, dentro = [], threading.Event(), threading.Event()
+    robo.portal.sinal = lambda nome, info: sinais.append(info)
+    robo.portal.situacao_escritorios = lambda: (dentro.set(), solta.wait(5), ([], []))[2]
+    dormir = time.sleep
+    monkeypatch.setattr(robo_xml.time, "sleep", lambda s: dormir(0.001))
+    monkeypatch.setattr(robo, "_renovar_atf", lambda: None)
+    monkeypatch.setattr(robo_xml, "registrar_saldos", lambda *a: None)
+    threads = [threading.Thread(target=f, daemon=True) for f in (robo._batimento, robo._vigiar_suspensos)]
+    for t in threads:
+        t.start()
+    assert dentro.wait(5)
+    antes = len(sinais)
+    dormir(0.4)
+    assert len(sinais) > antes + 1, "o sinal de vida parou enquanto a lista esperava o banco"
+    assert "lista_drive_em" in sinais[-1]
+    robo.parar = True
+    solta.set()
+    for t in threads:
+        t.join(3)
+        assert not t.is_alive()
+
+
+def test_lista_boa_atualiza_a_hora_informada_ao_portal_e_falha_do_banco_nao(raiz):
+    portal = _Portal([], [])
+    robo = _robo(raiz, portal)
+    robo.lista_drive_em = "antes"
+    portal.situacao_escritorios = lambda: (_ for _ in ()).throw(RuntimeError("banco fora"))
+    robo._gravar_suspensos()
+    assert robo.lista_drive_em == "antes"
+    del portal.situacao_escritorios
+    robo._gravar_suspensos()
+    assert robo.lista_drive_em != "antes"
 
 
 # ------------------------------------------------- revisor C (C11, K-03 agravado): exclusões refeitas antes da cópia

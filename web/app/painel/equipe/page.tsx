@@ -1,6 +1,6 @@
 import Tabela from "@/components/ui/Tabela";
 import BotaoConfirmar from "@/components/ui/BotaoConfirmar";
-import { CONFIRMAR_SUSPENSAO, situacaoEscritorio } from "@/lib/suspensao";
+import { CONFIRMAR_SUSPENSAO, FALHA_ALTERAR_ESCRITORIO, situacaoEscritorio } from "@/lib/suspensao";
 import { redirect } from "next/navigation";
 import { contexto } from "@/lib/sessao";
 import { dataHoraBR, formatarDocumento } from "@/lib/documentos";
@@ -12,15 +12,16 @@ type Org = { id: string; nome: string; documento: string; ativo: boolean; suspen
 
 const PAPEL: Record<string, string> = { admin: "Administrador", gestor: "Gestor", usuario: "Colaborador" };
 
-export default async function Equipe() {
+export default async function Equipe({ searchParams }: { searchParams: Promise<{ falha?: string }> }) {
+  const { falha } = await searchParams;
   const { supabase, perfil, org, admin } = await contexto();
   if (!admin && perfil.papel !== "gestor") redirect("/painel");
 
   // "*" em escritórios: suspensao_efetiva_em (PO-78-28) pode ainda não existir no banco, e pedi-la pelo nome
   // derrubaria a consulta inteira.
-  const [{ data: p }, { data: o }] = await Promise.all([
+  const [{ data: p, error: erroPessoas }, { data: o, error: erroEscritorios }] = await Promise.all([
     supabase.from("perfis").select("id, org_id, nome, email, papel, ativo, criado_em").order("nome"),
-    admin ? supabase.from("organizacoes").select("*").order("nome") : Promise.resolve({ data: [] }),
+    admin ? supabase.from("organizacoes").select("*").order("nome") : Promise.resolve({ data: [], error: null }),
   ]);
   const pessoas = (p ?? []) as Pessoa[];
   const escritorios = (o ?? []) as Org[];
@@ -40,6 +41,11 @@ export default async function Equipe() {
           </p>
         </div>
       </div>
+
+      {falha === "situacao" && <p className="faixa erro" role="alert">{FALHA_ALTERAR_ESCRITORIO}</p>}
+      {(erroPessoas || erroEscritorios) && (
+        <p className="faixa erro" role="alert">Não consegui carregar a equipe completa. O que falta na tela não foi apagado. Recarregue a página.</p>
+      )}
 
       <div className={admin ? "duas-colunas" : ""}>
         {admin && (

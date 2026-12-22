@@ -5,6 +5,7 @@ import { competenciaBR, formatarDocumento, formatarIe, dataHoraBR } from "@/lib/
 import { NIVEIS, pct } from "@/lib/mei";
 import { carregarMeis } from "@/lib/mei-dados";
 import { situacaoValidade } from "@/lib/nfse";
+import { copiaDriveParadaDesde } from "@/lib/suspensao";
 import { expandirTipos, nomeTipo, ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
 import { resumoPainel, type AgendamentoPainel, type TarefaPainel } from "@/lib/painel";
 
@@ -113,8 +114,8 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
       .order("criado_em", { ascending: false }).limit(5000),
     supabase.from("xml_nfse_certificados").select("id, nome, cnpj, validade"),
     carregarMeis(supabase, ano).then((r) => r.erros.length ? [] : r.meis).catch(() => []),
-    admin ? supabase.from("xml_robos").select("id, ultimo_sinal").order("ultimo_sinal", { ascending: false }).limit(1).then((r) => r.data ?? [])
-          : Promise.resolve([] as { id: string; ultimo_sinal: string }[]),
+    admin ? supabase.from("xml_robos").select("id, ultimo_sinal, info").order("ultimo_sinal", { ascending: false }).limit(1).then((r) => r.data ?? [])
+          : Promise.resolve([] as { id: string; ultimo_sinal: string; info: unknown }[]),
     supabase.from("xml_nfe_monitor").select("id, org_id, cnpj, nome, status, mensagem, ultima_consulta").eq("ativo", true),
     supabase.from("xml_nfe_notas").select("org_id, cnpj, encontrada_em").gte("encontrada_em", ontem).limit(5000),
     carregarLembretesCadastroMei(supabase, podeCadastrarMei).catch(() => []),
@@ -203,8 +204,16 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
   if (admin && !(robo && Date.now() - Date.parse(robo.ultimo_sinal) < ROBO_ONLINE_SEGUNDOS * 1000)) {
     lista.push({ id: `robo:${robo?.ultimo_sinal ?? "nunca"}`, tipo: "robo", gravidade: "alerta",
       titulo: robo ? "Robô desligado" : "O robô ainda não se conectou",
-      texto: robo ? `Último sinal em ${dataHoraBR(robo.ultimo_sinal)}. Só o administrador vê este aviso.` : "Só o administrador vê este aviso.",
+      texto: robo ? `Último sinal em ${dataHoraBR(robo.ultimo_sinal)}. Sem o robô, nada é enviado ao Drive. Só o administrador vê este aviso.` : "Só o administrador vê este aviso.",
       link: "/painel/agendamentos", quando: robo?.ultimo_sinal ?? null });
+  } else if (admin) {
+    const desde = copiaDriveParadaDesde(robo.info, Date.now());
+    if (desde) {
+      lista.push({ id: `drive-parado:${desde}`, tipo: "robo", gravidade: "erro", titulo: "Envio ao Drive parado",
+        texto: `Desde ${dataHoraBR(desde)} o robô não consegue conferir os escritórios suspensos, e por segurança nada é enviado. `
+          + "Os arquivos ficam guardados no servidor. Chame o suporte. Só o administrador vê este aviso.",
+        link: "/painel/agendamentos", quando: desde });
+    }
   }
 
   const peso = (n: Notificacao) => (n.gravidade === "erro" ? 0 : 1);

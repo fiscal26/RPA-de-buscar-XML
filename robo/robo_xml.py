@@ -62,6 +62,7 @@ from navegador import Chrome, ChromeIndisponivel
 
 VERSAO = "0.5-atf-contexto"
 FALHA_NO_RETORNO = "O ATF não devolveu os XML. Tente agendar novamente mais tarde."
+PRAZO_SUSPENSOS = (5, 10)  # conexão e leitura: a lista de suspensos vale 3 min e é refeita a cada 30 s
 SALDOS_SEGUNDOS = 30 * 60  # leitura do saldo das APIs pagas (2Captcha) para o painel do administrador
 
 ERROS_ARMAZENAMENTO = (IdentidadeArmazenamentoInvalida, ArmazenamentoOcupado, OSError)
@@ -1070,7 +1071,8 @@ class Portal:
 
     def _r(self, metodo, caminho, **kw):
         cab = {**self.cabecalhos, **kw.pop("headers", {})}
-        r = requests.request(metodo, f"{self.url}{caminho}", headers=cab, timeout=self.timeout, **kw)
+        prazo = kw.pop("timeout", self.timeout)
+        r = requests.request(metodo, f"{self.url}{caminho}", headers=cab, timeout=prazo, **kw)
         if r.status_code == 404 and caminho in (
             "/rest/v1/rpc/xml_nfse_reservar_lote", "/rest/v1/rpc/xml_atualizar_tarefa_reservada",
             "/rest/v1/rpc/xml_devolver_tarefa_reservada", "/rest/v1/rpc/xml_atf_reservar_lote",
@@ -1137,6 +1139,7 @@ class Portal:
         linhas, total = [], None
         while total is None or len(linhas) < total:
             r = self._r("GET", "/rest/v1/organizacoes", headers={"Prefer": "count=exact"},
+                        timeout=PRAZO_SUSPENSOS,
                         params={"select": "id,ativo", "order": "id", "limit": "1000", "offset": str(len(linhas))})
             pagina, faixa = r.json(), r.headers.get("Content-Range", "").rpartition("/")[2]
             if not isinstance(pagina, list) or not faixa.isdigit():
@@ -1150,17 +1153,19 @@ class Portal:
             raise RuntimeError(f"Lista de escritórios incompleta ({len(por_id)} de {total}).")
         return [o for o, ativo in por_id.items() if not ativo], [o for o, ativo in por_id.items() if ativo]
 
-    def suspensoes_em_processamento(self) -> list[str]:
-        """PO-78-28: escritórios suspensos no portal cuja suspensão o robô ainda não confirmou como completa."""
-        linhas = self._r("GET", "/rest/v1/organizacoes",
-                         params={"select": "id", "ativo": "is.false", "suspensao_efetiva_em": "is.null"}).json()
+    def suspensoes_em_processamento(self) -> dict[str, str | None]:
+        """PO-78-28: escritórios suspensos cuja suspensão ainda não foi confirmada, com a marca de cada suspensão."""
+        linhas = self._r("GET", "/rest/v1/organizacoes", timeout=PRAZO_SUSPENSOS, params={
+            "select": "id,suspensa_em", "ativo": "is.false", "suspensao_efetiva_em": "is.null"}).json()
         if not isinstance(linhas, list):
             raise RuntimeError("Resposta inesperada ao listar suspensões em processamento.")
-        return [linha["id"] for linha in linhas]
+        return {linha["id"]: linha["suspensa_em"] for linha in linhas}
 
-    def confirmar_suspensoes(self, orgs: list[str]) -> int:
-        """PO-78-28: marca a suspensão como completa (só a de escritório ainda suspenso e não confirmado)."""
-        return self._r("POST", "/rest/v1/rpc/xml_confirmar_suspensoes", json={"p_orgs": list(orgs)}).json()
+    def confirmar_suspensoes(self, marcas: dict[str, str | None]) -> int:
+        """PO-78-28: marca a suspensão como completa. A marca é a lida antes da conferência: se o escritório foi
+        reativado e suspenso de novo nesse meio tempo, a suspensão nova não é confirmada."""
+        return self._r("POST", "/rest/v1/rpc/xml_confirmar_suspensoes", timeout=PRAZO_SUSPENSOS,
+                       json={"p_orgs": list(marcas), "p_suspensas_em": list(marcas.values())}).json()
 
     def motivo_recusa(self, tarefa: dict) -> str | None:
         """Por que a tentativa foi recusada (Spec 01, C-3): tentativa, escritorio_inativo, cancelada, inexistente."""
@@ -1280,6 +1285,7 @@ class Robo:
         self.tarefas_atuais: list[dict] = []
         self.aguardando: dict[int, dict] = {}  # trabalho -> tarefa à espera da última leitura das mensagens
         self.ultimo_sinal = 0.0
+        self.lista_drive_em = agora()  # até a primeira lista, conta da partida do robô
         self.ultimo_saldo = 0.0
         self.chrome_ok = True
         self.parar = False
@@ -1310,6 +1316,7 @@ class Robo:
             self.enviar_historico_mei()
         self._gravar_suspensos()  # antes do primeiro ciclo: a cópia periódica já parte da lista do banco (27-3)
         threading.Thread(target=self._batimento, name="sinal-de-vida", daemon=True).start()
+        threading.Thread(target=self._vigiar_suspensos, name="escritorios-suspensos", daemon=True).start()
         if self.entrega_drive is not None:
             threading.Thread(target=self._enviar_drive, name="entrega-drive", daemon=True).start()
         # NFS-e e Monitor Fiscal não usam o Chrome: cada fila tem a sua linha de trabalho, com várias empresas ao
@@ -1379,18 +1386,29 @@ class Robo:
             raiz = self.cfg["pastas"]["destino"]
             fora, ativos = self.portal.situacao_escritorios()
             suspensos.gravar(raiz, fora, ativos=ativos)
+            self.lista_drive_em = agora()
         except Exception as e:
             log.warning("Lista de escritórios suspensos não atualizada (vale a anterior): %s", e)
             return
         # PO-78-28: "Suspensão em processamento" passa a "Suspenso" quando a suspensão já vale para tudo
         try:
             pendentes = self.portal.suspensoes_em_processamento()
-            efetivas = suspensos.confirmar_efetivas(raiz, pendentes) if pendentes else []
+            efetivas = suspensos.confirmar_efetivas(raiz, list(pendentes)) if pendentes else []
             if efetivas:
-                self.portal.confirmar_suspensoes(efetivas)
-                log.info("Suspensão completa de %d escritório(s): nada novo vai ao Drive deles.", len(efetivas))
+                n = self.portal.confirmar_suspensoes({org: pendentes[org] for org in efetivas})
+                log.info("Suspensão completa de %s escritório(s): nada novo vai ao Drive deles.", n)
         except Exception as e:
             log.warning("Suspensão em processamento ainda não confirmada no portal (tenta de novo): %s", e)
+
+    def _vigiar_suspensos(self):
+        """Refaz a lista a cada 30 s. Fica fora do sinal de vida: com o banco lento, as consultas e a espera da trava
+        atrasariam o sinal e o portal mostraria o robô como desligado."""
+        while not self.parar:
+            for _ in range(30):
+                if self.parar:
+                    return
+                time.sleep(1)
+            self._gravar_suspensos()
 
     def _batimento(self):
         """Sinal de vida ao portal a cada 30 s, também no meio de uma rodada: esperando o ATF entregar os XML em
@@ -1407,7 +1425,6 @@ class Robo:
                 if not falhou:
                     log.warning("Sinal de vida ao portal falhou (o robô continua trabalhando): %s", e)
                 falhou = True
-            self._gravar_suspensos()
             if time.time() - getattr(self, "ultimo_saldo", 0.0) > SALDOS_SEGUNDOS:
                 self.ultimo_saldo = time.time()
                 try:
@@ -1435,7 +1452,9 @@ class Robo:
             retiradas = list(getattr(self, "em_paralelo", {}))  # cópia de uma vez (sob o GIL)
             paralelas = list(dict.fromkeys(tid for tid, _ in retiradas))
             self.portal.sinal(self.nome, {"chrome": self.chrome_ok,
-                                          "tarefas": [t["id"] for t in list(self.tarefas_atuais)] + paralelas})
+                                          "tarefas": [t["id"] for t in list(self.tarefas_atuais)] + paralelas,
+                                          # última lista de suspensos boa: sem ela, nada vai ao Drive (PO-78-28)
+                                          "lista_drive_em": getattr(self, "lista_drive_em", None)})
             self.ultimo_sinal = time.time()
 
     def processar(self, lote: list[dict]):
