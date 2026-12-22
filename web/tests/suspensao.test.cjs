@@ -30,3 +30,10 @@ test('a tela da equipe usa a confirmação e a ação explícita', () => {
   assert.doesNotMatch(acoes, /ativo: !org\.ativo/);
   assert.match(acoes, /ativoPedido\(form\.get\("acao"\)\)/);
 });
+
+// Portal publicado antes da migração 20261221100000: pedir a coluna nova pelo nome faz o banco recusar a consulta
+// inteira e a tela mostraria "nenhum escritório".
+test('a tela da equipe não depende da coluna nova existir no banco', () => {
+  const pagina = fs.readFileSync(require.resolve('../app/painel/equipe/page.tsx'), 'utf8');
+  assert.doesNotMatch(pagina, /\.select\("[^"]*suspensao_efetiva_em/);
+});

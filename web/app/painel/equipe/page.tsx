@@ -16,9 +16,11 @@ export default async function Equipe() {
   const { supabase, perfil, org, admin } = await contexto();
   if (!admin && perfil.papel !== "gestor") redirect("/painel");
 
+  // "*" em escritórios: suspensao_efetiva_em (PO-78-28) pode ainda não existir no banco, e pedi-la pelo nome
+  // derrubaria a consulta inteira.
   const [{ data: p }, { data: o }] = await Promise.all([
     supabase.from("perfis").select("id, org_id, nome, email, papel, ativo, criado_em").order("nome"),
-    admin ? supabase.from("organizacoes").select("id, nome, documento, ativo, suspensao_efetiva_em").order("nome") : Promise.resolve({ data: [] }),
+    admin ? supabase.from("organizacoes").select("*").order("nome") : Promise.resolve({ data: [] }),
   ]);
   const pessoas = (p ?? []) as Pessoa[];
   const escritorios = (o ?? []) as Org[];

@@ -556,6 +556,38 @@ async function acessivel(page, seletor = 'main') {
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
   });
+  await teste('Suspender escritório pede confirmação; desistir não envia nada e confirmar envia o pedido', async () => {
+    // página própria: a base fictícia recusa a escrita do pedido confirmado, e esse é o único erro aceito aqui
+    const contexto = await navegador.newContext({ viewport: { width: 1440, height: 1000 } });
+    const pagina = await contexto.newPage();
+    const falhas = [], envios = [];
+    pagina.on('pageerror', (e) => falhas.push(e.message));
+    pagina.on('request', (r) => { if (r.method() === 'POST') envios.push(r.postData() ?? ''); });
+    await pagina.goto(`${url}/painel/equipe`);
+    const botao = pagina.getByRole('button', { name: 'Suspender escritório' }).first();
+    const dialogo = pagina.getByRole('dialog', { name: /Deseja realmente suspender o escritório/ });
+    await botao.click();
+    await dialogo.waitFor();
+    assert.match(await dialogo.innerText(), /todos os trabalhos continuam/);
+    await acessivel(pagina, 'dialog[open]');
+    await dialogo.getByRole('button', { name: 'Voltar' }).click();
+    await dialogo.waitFor({ state: 'hidden' });
+    await botao.click();
+    await pagina.keyboard.press('Escape');
+    await dialogo.waitFor({ state: 'hidden' });
+    await aguardar(300);
+    assert.deepEqual(envios, [], 'desistir (Voltar ou Escape) não pode enviar o pedido');
+    assert.deepEqual(falhas, []);
+    await botao.click();
+    const resposta = pagina.waitForResponse((r) => r.request().method() === 'POST');
+    await dialogo.getByRole('button', { name: 'Suspender', exact: true }).click();
+    await resposta;
+    await aguardar(300);
+    assert.equal(envios.length, 1, 'confirmar envia o pedido uma vez');
+    assert.match(envios[0], /suspender/);
+    assert.ok(falhas.every((f) => f === 'Comparação: escrita desativada'), `erro inesperado: ${falhas}`);
+    await contexto.close();
+  });
   await teste('Gráfico do MEI tem altura limitada, texto no tamanho real e legenda fora das barras', async () => {
     for (const [width, height] of [[1024, 768], [1280, 800], [1920, 1080], [2560, 1440]]) {
       await page.setViewportSize({ width, height });
