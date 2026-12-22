@@ -556,6 +556,69 @@ async function acessivel(page, seletor = 'main') {
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
   });
+  await teste('Fila: pausar e retomar, cancelar em coleta, parada pendente e antecipar a repetição', async () => {
+    const contexto = await navegador.newContext({ viewport: { width: 1440, height: 1000 }, extraHTTPHeaders: { 'x-interface-fila': '1' }, reducedMotion: 'reduce' });
+    const p = await contexto.newPage();
+    const falhas = []; p.on('pageerror', (e) => falhas.push(e.message));
+    const capturar = async (nome) => { if (process.env.CAPTURAS) await p.screenshot({ path: path.join(process.env.CAPTURAS, `${nome}.png`), fullPage: true }); };
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f1`);
+    await p.getByText('Aguardando a entrega anterior: 2', { exact: true }).waitFor();
+    await capturar('andamento');
+    await p.getByRole('button', { name: 'Cancelar agendamento', exact: true }).click();
+    const dialogo = p.getByRole('dialog', { name: 'Cancelar este agendamento?' });
+    assert.match(await dialogo.innerText(), /2 empresas não serão coletadas, 1 empresa em coleta será interrompida e 1 empresa deixa de esperar o Drive\./);
+    await acessivel(p, 'dialog[open]'); await capturar('cancelar');
+    await p.keyboard.press('Escape');
+    await p.getByRole('button', { name: 'Pausar agendamento', exact: true }).click();
+    await p.getByText(/Pausando: 1 empresa que já começou está terminando\. 2 empresas esperam você retomar\./).waitFor();
+    await acessivel(p); await capturar('pausado');
+    await p.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await capturar('pausado-celular');
+    await p.getByRole('button', { name: 'Retomar agendamento', exact: true }).click();
+    await p.getByRole('button', { name: 'Pausar agendamento', exact: true }).waitFor();
+    await p.setViewportSize({ width: 1440, height: 1000 });
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f2`);
+    await p.getByText('Cancelando: 2', { exact: true }).waitFor();
+    assert.equal(await p.getByRole('button', { name: /Pausar|Cancelar/ }).count(), 0);
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f3`);
+    await p.getByRole('button', { name: 'Reprocessar agora (1)', exact: true }).waitFor();
+    await acessivel(p); await capturar('repeticao');
+    assert.deepEqual(falhas, []);
+    await contexto.close();
+  });
+  await teste('Agendar com outro pedido em andamento pergunta o que fazer; repetir pedido concluído pede confirmação', async () => {
+    const contexto = await navegador.newContext({ viewport: { width: 390, height: 844 }, extraHTTPHeaders: { 'x-interface-fila': '1' }, reducedMotion: 'reduce' });
+    const p = await contexto.newPage();
+    const envios = []; p.on('request', (r) => { if (r.headers()['next-action']) envios.push(r.postData() ?? ''); });
+    const conferir = async (n) => {
+      await p.goto(`${url}/painel/agendar?origem=sefaz&fonte=cadastro&org=org-1`);
+      for (let i = 0; i < n; i++) await p.locator('input[name=empresas]').nth(i).check();
+      await p.getByRole('button', { name: 'Conferir empresas', exact: true }).click();
+      await p.getByRole('group', { name: 'Já existe um pedido em andamento' }).waitFor();
+    };
+    await conferir(2);
+    assert.ok(await p.getByRole('radio', { name: 'Esperar terminar' }).isChecked(), 'esperar é o padrão: não mexe no que está rodando');
+    await p.getByRole('radio', { name: 'Cancelar o atual' }).focus();
+    await p.getByRole('radio', { name: 'Cancelar o atual' }).check();
+    await acessivel(p); assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.CAPTURAS) await p.locator('.conferencia-planilha').screenshot({ path: path.join(process.env.CAPTURAS, 'escolha-celular.png') });
+    await p.getByRole('button', { name: 'Confirmar agendamento', exact: true }).click();
+    const aviso = p.getByRole('group', { name: /Este pedido já foi concluído em 15\/11\/2026/ });
+    await aviso.waitFor(); assert.ok(await aviso.evaluate((e) => e === document.activeElement), 'o foco vai ao aviso');
+    assert.equal(await p.getByRole('button', { name: 'Confirmar agendamento' }).count(), 0); await acessivel(p);
+    if (process.env.CAPTURAS) await p.locator('.conferencia-planilha').screenshot({ path: path.join(process.env.CAPTURAS, 'nova-consulta-celular.png') });
+    assert.match(envios.at(-1), /"escolha":"cancelar"/); assert.match(envios.at(-1), /"novaCaptura":false/);
+    await aviso.getByRole('button', { name: 'Consultar de novo' }).click();
+    await p.getByRole('link', { name: /Acompanhar/ }).first().waitFor();
+    assert.match(envios.at(-1), /"novaCaptura":true/);
+    await conferir(3);
+    await p.getByRole('button', { name: 'Confirmar agendamento', exact: true }).click();
+    const recusa = p.locator('.faixa.erro').filter({ hasText: 'já está em andamento' });
+    await recusa.waitFor();
+    assert.doesNotMatch(await recusa.innerText(), /técnico/);
+    await contexto.close();
+  });
   await teste('Suspender escritório pede confirmação; desistir não envia nada e confirmar envia o pedido', async () => {
     // página própria: a base fictícia recusa a escrita do pedido confirmado, e esse é o único erro aceito aqui
     const contexto = await navegador.newContext({ viewport: { width: 1440, height: 1000 } });

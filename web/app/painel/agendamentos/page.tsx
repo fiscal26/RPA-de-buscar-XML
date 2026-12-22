@@ -9,7 +9,7 @@ import { EM_ANDAMENTO, ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
 
 type Agendamento = {
   id: string; nome_arquivo: string; competencia: string; origem: string;
-  executar_em: string; total: number; criado_em: string; organizacoes?: { nome: string } | null;
+  executar_em: string; pausado_em: string | null; total: number; criado_em: string; organizacoes?: { nome: string } | null;
 };
 type Contagem = { prontas: number; fila: number; problemas: number; xml: number };
 
@@ -17,7 +17,7 @@ export default async function Agendamentos() {
   const { supabase, admin } = await contexto();
   const { data } = await supabase
     .from("xml_agendamentos")
-    .select("id, nome_arquivo, competencia, origem, executar_em, total, criado_em, organizacoes(nome)")
+    .select("id, nome_arquivo, competencia, origem, executar_em, pausado_em, total, criado_em, organizacoes(nome)")
     .order("criado_em", { ascending: false })
     .limit(30);
   const agendamentos = (data ?? []) as unknown as Agendamento[];
@@ -84,7 +84,7 @@ export default async function Agendamentos() {
                       <td><DataHora iso={a.executar_em} /></td>
                       <td>
                         {c.prontas}/{a.total} prontas
-                        {c.fila > 0 && <span className="status st-fila" style={{ marginLeft: 6 }}>{c.fila} na fila</span>}
+                        {c.fila > 0 && <span className={`status ${a.pausado_em ? "st-alerta" : "st-fila"}`} style={{ marginLeft: 6 }}>{c.fila} {a.pausado_em ? (c.fila === 1 ? "pausada" : "pausadas") : "na fila"}</span>}
                         {c.problemas > 0 && <span className="status st-erro" style={{ marginLeft: 6 }}>{c.problemas} com problema</span>}
                       </td>
                       <td>{c.xml}</td>

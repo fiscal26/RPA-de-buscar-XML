@@ -40,16 +40,18 @@ export const SITUACAO: Record<string, { nome: string; classe: string }> = {
   fila: { nome: "Na fila", classe: "st-neutro" },
   andamento: { nome: "Em andamento", classe: "st-fila st-vivo" },
   aguardando: { nome: "Aguardando o ATF", classe: "st-alerta" },
+  espera_entrega: { nome: "Aguardando a entrega anterior", classe: "st-alerta" },
   aguardando_drive: { nome: "Aguardando o Drive", classe: "st-alerta" },
   concluido: { nome: "Concluído", classe: "st-ok" },
   sem_movimento: { nome: "Sem movimento", classe: "st-calmo" },
   superado: { nome: "Substituído", classe: "st-neutro" },
   erro: { nome: "Erro", classe: "st-erro" },
+  cancelando: { nome: "Cancelando", classe: "st-alerta" },
   cancelado: { nome: "Cancelado", classe: "st-neutro" },
 };
-export const SITUACOES_ABERTAS = ["fila", "andamento", "aguardando", "aguardando_drive"];
+export const SITUACOES_ABERTAS = ["fila", "andamento", "aguardando", "espera_entrega", "aguardando_drive", "cancelando"];
 
-type TarefaBase = { status: string; mensagem?: string; detalhes?: Record<string, { situacao?: string; mensagem?: string;
+type TarefaBase = { status: string; mensagem?: string; parada_ate?: string | null; tentar_novamente_em?: string | null; detalhes?: Record<string, { situacao?: string; mensagem?: string;
   arquivos?: number; repetidos?: number; sem_notas?: boolean }> };
 
 /** Situação de um serviço de uma empresa: a que o robô gravou, ou a deduzida da situação da empresa. */
@@ -59,8 +61,10 @@ export function situacaoTarefa(t: TarefaBase, tipo: string): { chave: string; me
   const aberta = EM_ANDAMENTO.includes(t.status);
   // a empresa já terminou, mas o serviço ficou "fazendo/aguardando": a execução parou no meio
   if (d?.situacao && (aberta || !SITUACOES_ABERTAS.includes(d.situacao))) return { chave: d.situacao, mensagem: d.mensagem ?? "" };
-  if (emCurso) return { chave: "fila", mensagem: "" };
-  if (t.status === "cancelado") return { chave: "cancelado", mensagem: "" };
+  // devolvida à fila com hora marcada (caixa do ATF ou pasta em uso): o motivo aparece junto
+  if (emCurso) return { chave: "fila", mensagem: t.tentar_novamente_em && Date.parse(t.tentar_novamente_em) > Date.now() ? t.mensagem ?? "" : "" };
+  // cancelada em coleta: só está parada quando o robô confirma ou quando vence o prazo da reserva
+  if (t.status === "cancelado") return { chave: t.parada_ate && Date.parse(t.parada_ate) > Date.now() ? "cancelando" : "cancelado", mensagem: "" };
   if (d && ((d.arquivos ?? 0) > 0 || (d.repetidos ?? 0) > 0)) return { chave: "concluido", mensagem: "" };
   if (d?.sem_notas || t.status === "sem_notas") return { chave: "sem_movimento", mensagem: "" };
   return { chave: "erro", mensagem: motivoDoTipo(t, tipo) };

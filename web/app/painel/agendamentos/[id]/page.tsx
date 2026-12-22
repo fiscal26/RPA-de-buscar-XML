@@ -9,14 +9,16 @@ import { contexto } from "@/lib/sessao";
 import { competenciaBR, dataHoraBR } from "@/lib/documentos";
 import { ORDEM_TAREFAS, SITUACAO, SITUACOES_ABERTAS, expandirTipos, situacaoTarefa } from "@/lib/xml";
 import { cancelarAgendamento } from "../../actions";
+import Pausa from "./Pausa";
 
 type Tarefa = {
   id: string; empresa_id: string | null; ie: string; nome: string; codigo: string; tipos: string[]; status: string; mensagem: string;
   detalhes: Record<string, { situacao?: string; mensagem?: string; importacao_xml?: SelecaoXml }>; concluido_em: string | null;
+  parada_ate: string | null; tentar_novamente_em: string | null;
 };
 
 // ordem dos contadores no topo
-const RESUMO = ["concluido", "sem_movimento", "erro", "superado", "aguardando_drive", "aguardando", "andamento", "fila", "cancelado"];
+const RESUMO = ["concluido", "sem_movimento", "erro", "superado", "aguardando_drive", "aguardando", "andamento", "espera_entrega", "fila", "cancelando", "cancelado"];
 
 export default async function DetalheAgendamento({ params, searchParams }: {
   params: Promise<{ id: string }>; searchParams: Promise<{ filtro?: string }>;
@@ -26,15 +28,24 @@ export default async function DetalheAgendamento({ params, searchParams }: {
   const filtro = pedido && SITUACAO[pedido] ? pedido : null;
   const { supabase } = await contexto();
   const { data: ag } = await supabase
-    .from("xml_agendamentos").select("id, nome_arquivo, competencia, executar_em, criado_em, origem").eq("id", id).maybeSingle();
+    .from("xml_agendamentos").select("id, org_id, nome_arquivo, competencia, executar_em, criado_em, origem, pausado_em").eq("id", id).maybeSingle();
   if (!ag) notFound();
   const { data } = await supabase
-    .from("xml_tarefas").select("id, empresa_id, ie, nome, codigo, tipos, status, mensagem, detalhes, concluido_em")
+    .from("xml_tarefas").select("id, empresa_id, ie, nome, codigo, tipos, status, mensagem, detalhes, concluido_em, parada_ate, tentar_novamente_em")
     .eq("agendamento_id", id).order("nome");
   const empresas = (data ?? []) as Tarefa[];
   const { data: repeticao, error: erroRepeticao } = ag.origem === "sefaz" ? await supabase.from("xml_agendamentos")
-    .select("id, executar_em, reprocessamento_automatico").eq("reprocessamento_de", id).maybeSingle()
+    .select("id, executar_em, reprocessamento_automatico, xml_tarefas(status)").eq("reprocessamento_de", id).maybeSingle()
     : { data: null, error: null };
+  const statusRepeticao = ((repeticao?.xml_tarefas ?? []) as { status: string }[]).map((t) => t.status);
+  const repeticaoCancelada = statusRepeticao.length > 0 && statusRepeticao.every((s) => s === "cancelado");
+  // a automática que ainda não começou pode ser trocada por "agora"
+  const antecipavel = !!repeticao?.reprocessamento_automatico && statusRepeticao.every((s) => s === "pendente" || s === "cancelado")
+    && (repeticaoCancelada || Date.parse(repeticao.executar_em) > Date.now());
+  // arquivos de um pedido anterior, na mesma pasta, ainda a caminho do Drive: a coleta nova espera por eles
+  const { data: entregas } = empresas.some((t) => t.status === "pendente") ? await supabase.from("xml_entregas")
+    .select("ie, servico").eq("org_id", ag.org_id).eq("competencia", ag.competencia).eq("estado", "pendente") : { data: null };
+  const aCaminho = new Set((Array.isArray(entregas) ? entregas : []).map((x) => `${x.ie} ${x.servico}`));
   const terminou = empresas.length > 0 && empresas.every((t) => !["pendente", "processando"].includes(t.status));
   const comErro = empresas.filter((t) => t.empresa_id && t.status !== "cancelado" && expandirTipos(t.tipos).some((tipo) => situacaoTarefa(t, tipo).chave === "erro")).length;
 
@@ -42,9 +53,11 @@ export default async function DetalheAgendamento({ params, searchParams }: {
   const colunas = ORDEM_TAREFAS.filter((tipo) => empresas.some((e) => expandirTipos(e.tipos).includes(tipo)));
   const linhas = empresas.map((e) => {
     const tipos = expandirTipos(e.tipos);
+    const espera = e.status === "pendente" && tipos.some((tipo) => aCaminho.has(`${e.ie} ${tipo}`));
     const celulas = colunas.map((tipo) => {
       if (!tipos.includes(tipo)) return null;
       const situacao = situacaoTarefa(e, tipo);
+      if (espera && situacao.chave === "fila") return { chave: "espera_entrega", mensagem: "Os arquivos do pedido anterior ainda vão para o Drive." };
       const selecao = e.detalhes?.[tipo]?.importacao_xml;
       if (situacao.chave === "concluido" && selecao?.selecionados && Object.keys(selecao.selecionados).length) {
         return { ...situacao, importacaoXml: selecao };
@@ -64,6 +77,14 @@ export default async function DetalheAgendamento({ params, searchParams }: {
   const entregando = empresas.filter((t) => t.status === "entregando").length;
   const coletando = empresas.filter((t) => t.status === "processando").length;
   const cancelar = cancelarAgendamento.bind(null, id);
+  const empresasTexto = (n: number, um: string, varios: string) => (n === 1 ? `1 empresa ${um}` : `${n} empresas ${varios}`);
+  const efeitos = [
+    pendentes > 0 && empresasTexto(pendentes, "não será coletada", "não serão coletadas"),
+    coletando > 0 && empresasTexto(coletando, "em coleta será interrompida", "em coleta serão interrompidas"),
+    entregando > 0 && empresasTexto(entregando, "deixa de esperar o Drive", "deixam de esperar o Drive"),
+  ].filter(Boolean) as string[];
+  const textoCancelar = `${efeitos.length > 1 ? `${efeitos.slice(0, -1).join(", ")} e ${efeitos.at(-1)}` : efeitos[0]}. `
+    + "O que já foi salvo não é apagado e ainda pode ir para o Drive pela cópia automática.";
 
   return (
     <>
@@ -78,18 +99,22 @@ export default async function DetalheAgendamento({ params, searchParams }: {
         <div className="acoes">
         {repeticao ? <p className="aviso-reprocessamento" role="status">
           {repeticao.reprocessamento_automatico ? "Reprocessamento automático" : "Reprocessamento"}
-          {` programado para ${dataHoraBR(repeticao.executar_em)} (Brasília). `}
+          {repeticaoCancelada ? " cancelado. " : ` programado para ${dataHoraBR(repeticao.executar_em)} (Brasília). `}
           <Link href={`/painel/agendamentos/${repeticao.id}`}>Acompanhar</Link>
-        </p> : !erroRepeticao && ag.origem === "sefaz" && terminou && comErro > 0
-          ? <ReprocessarErros id={id} empresas={comErro} /> : null}
+        </p> : null}
+        {!erroRepeticao && (!repeticao || antecipavel) && ag.origem === "sefaz" && terminou && comErro > 0
+          ? <ReprocessarErros id={id} empresas={comErro} agora={!!repeticao} /> : null}
         <a className="botao secundario" href={`/painel/agendamentos/${id}/planilha`} download
           title="As mesmas empresas e serviços, com a senha em branco (o portal já tem a senha guardada)">
           Baixar a planilha
         </a>
-        {entregando > 0 ? (
+        {pendentes + coletando > 0 && (ag.pausado_em || pendentes > 0) && (
+          <Pausa id={id} pausado={!!ag.pausado_em} />
+        )}
+        {entregando + coletando > 0 ? (
           <form action={cancelar}>
             <BotaoConfirmar className="perigo" titulo="Cancelar este agendamento?" confirmar="Cancelar agendamento" desistir="Manter" andamento="Cancelando..."
-              texto={`${pendentes > 0 ? `${pendentes === 1 ? "1 empresa não será coletada" : `${pendentes} empresas não serão coletadas`} e ` : ""}${entregando === 1 ? "1 empresa deixa" : `${entregando} empresas deixam`} de esperar o Drive. O que já foi salvo não é apagado e ainda pode ir para o Drive pela cópia automática.${coletando > 0 ? " A coleta em andamento termina normalmente." : ""}`}>
+              texto={textoCancelar}>
               Cancelar agendamento
             </BotaoConfirmar>
           </form>
@@ -103,6 +128,15 @@ export default async function DetalheAgendamento({ params, searchParams }: {
         </div>
       </div>
       <AutoRefresh ativo={abertas > 0} segundos={5} />
+      {ag.pausado_em && pendentes + coletando > 0 && (
+        <p className="faixa alerta" role="status">
+          {coletando > 0
+            ? `Pausando: ${empresasTexto(coletando, "que já começou está terminando", "que já começaram estão terminando")}. `
+            : `Pausado em ${dataHoraBR(ag.pausado_em)}. `}
+          {pendentes > 0 && `${empresasTexto(pendentes, "espera", "esperam")} você retomar. `}
+          As entregas no Drive continuam.
+        </p>
+      )}
 
       <ProgressoTarefas feitas={feitas} total={todas.length} abertas={abertas} erros={conta("erro")}>
         <ul className="contadores">
