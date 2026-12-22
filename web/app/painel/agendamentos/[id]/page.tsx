@@ -89,7 +89,7 @@ export default async function DetalheAgendamento({ params, searchParams }: {
         {entregando > 0 ? (
           <form action={cancelar}>
             <BotaoConfirmar className="perigo" titulo="Cancelar este agendamento?" confirmar="Cancelar agendamento" desistir="Manter" andamento="Cancelando..."
-              texto={`${pendentes > 0 ? `${pendentes === 1 ? "1 empresa não será coletada" : `${pendentes} empresas não serão coletadas`} e ` : ""}${entregando === 1 ? "1 empresa deixa" : `${entregando} empresas deixam`} de esperar o Drive. O que já foi salvo não é apagado e ainda será copiado para o Drive.${coletando > 0 ? " A coleta em andamento termina normalmente." : ""}`}>
+              texto={`${pendentes > 0 ? `${pendentes === 1 ? "1 empresa não será coletada" : `${pendentes} empresas não serão coletadas`} e ` : ""}${entregando === 1 ? "1 empresa deixa" : `${entregando} empresas deixam`} de esperar o Drive. O que já foi salvo não é apagado e ainda pode ir para o Drive pela cópia automática.${coletando > 0 ? " A coleta em andamento termina normalmente." : ""}`}>
               Cancelar agendamento
             </BotaoConfirmar>
           </form>
