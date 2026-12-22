@@ -7,7 +7,7 @@ import type { EscolhaAtual, PedidoAtual } from "@/lib/pedido";
 const OPCOES: { id: EscolhaAtual; titulo: string; texto: string }[] = [
   { id: "aguardar", titulo: "Esperar terminar", texto: "O pedido novo começa depois do atual." },
   { id: "pausar", titulo: "Pausar o atual", texto: "A empresa que já começou termina. As outras esperam até você retomar." },
-  { id: "cancelar", titulo: "Cancelar o atual", texto: "O que falta não será coletado. Os arquivos já salvos ficam." },
+  { id: "cancelar", titulo: "Cancelar o atual", texto: "O que falta coletar ou enviar ao Drive é cancelado. Os arquivos já salvos não são apagados." },
 ];
 
 /** Pergunta da PO (M02): com outro pedido em andamento, esperar, pausar ou cancelar. Um escritório roda um pedido por vez. */

@@ -193,9 +193,14 @@ export async function confirmarAgendamento(previa: Previa): Promise<Previa> {
   return { ok: `${agendamentoIds.length} ${agendamentoIds.length === 1 ? "competência agendada" : "competências agendadas"} para ${empresas.length} ${empresas.length === 1 ? "empresa" : "empresas"}.`, agendamentoId: agendamentoIds[0], agendamentoIds, competenciasAgendadas: competenciasPeriodo(competencia, competenciaFinal) };
 }
 
-export async function cancelarAgendamento(id: string) {
+export type EstadoCancelar = { erro?: string } | undefined;
+
+export async function cancelarAgendamento(_: EstadoCancelar, form: FormData): Promise<EstadoCancelar> {
   const { supabase } = await contexto();
-  await supabase.rpc("xml_cancelar_agendamento", { p_id: id });
+  const id = String(form.get("agendamento") ?? "");
+  if (!/^[\da-f-]{36}$/i.test(id)) return { erro: "Agendamento inválido." };
+  const { error } = await supabase.rpc("xml_cancelar_agendamento", { p_id: id });
+  if (error) return { erro: "Não foi possível cancelar. O agendamento continua como estava. Tente de novo." };
   revalidatePath(`/painel/agendamentos/${id}`);
   revalidatePath("/painel/agendamentos");
 }

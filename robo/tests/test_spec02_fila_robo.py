@@ -4,6 +4,7 @@ import json
 import pytest
 
 import entrega_drive
+import robo_xml
 from armazenamento import reservar_caixa_atf
 from test_atf_contexto import (CLIENTE, DONO, IE_EMPRESA, ORG_A, CaixaSimulada, cfg, linha, nfe,  # noqa: F401
                                registrar_atualizacao, robo_com_caixa)
@@ -68,3 +69,44 @@ def test_pedido_guardado_depois_da_partida_volta_a_fila_sem_reiniciar_o_robo(tmp
     relogio["v"] += 2
     entrega.processar(None, motivo=lambda t: None, banco=object())
     assert vistos == ["t1.json"]
+
+
+def test_pausa_depois_de_falha_de_rede_no_andamento_nao_prende_a_caixa(cfg, monkeypatch):  # noqa: F811
+    """O registro "consultando" falha; antes de enviar a consulta, ele vai de novo. A pausa então deixa a empresa terminar."""
+    caixa, atualizacoes, banco = CaixaSimulada(cfg), {}, {"detalhes": {}, "devolvida": False, "falhas": 1}
+    robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
+
+    def atualizar(t, d):
+        if d.get("detalhes") and banco["falhas"]:
+            banco["falhas"] -= 1
+            raise RuntimeError("rede")
+        banco["detalhes"] = d.get("detalhes") or banco["detalhes"]
+        return not banco["devolvida"] and registrar_atualizacao(atualizacoes, t, d)
+
+    def pausar():
+        banco["devolvida"] = banco["detalhes"] == {}  # a regra de xml_pedido_pausar
+        caixa.publicar("resposta", [("a.xml", nfe(DONO, CLIENTE, ie_emit=IE_EMPRESA))])
+    monkeypatch.setattr(robo.portal, "atualizar_tarefa_reservada", atualizar)
+    monkeypatch.setattr(robo.portal, "motivo_recusa", lambda t: "tentativa")
+    caixa.ao_consultar = pausar
+    robo.processar([linha("1", ORG_A, tipos=["nfe_saida"])])
+    assert len(caixa.consultas) == 1 and not banco["devolvida"]
+    assert atualizacoes["1"]["status"] == "concluido"
+
+
+@pytest.mark.parametrize("antes", [True, False])
+def test_cancelada_antes_de_comecar_ou_com_o_site_fora_do_ar_confirma_a_parada(cfg, monkeypatch, antes):  # noqa: F811
+    caixa, atualizacoes, confirmadas, cancelada = CaixaSimulada(cfg), {}, [], {"v": antes}
+    robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
+    monkeypatch.setattr(robo.portal, "atualizar_tarefa_reservada",
+                        lambda t, d: not cancelada["v"] and registrar_atualizacao(atualizacoes, t, d))
+    monkeypatch.setattr(robo.portal, "motivo_recusa", lambda t: "cancelada")
+    monkeypatch.setattr(robo.portal, "confirmar_parada", lambda t: confirmadas.append(t["id"]))
+
+    def entrar(*a, **k):
+        cancelada["v"] = True
+        raise robo_xml.SiteForaDoAr("fora")
+    if not antes:
+        monkeypatch.setattr(robo.executor, "_entrar", entrar)
+    robo.processar([linha("1", ORG_A, tipos=["nfe_saida"])])
+    assert caixa.consultas == [] and confirmadas == ["1"]

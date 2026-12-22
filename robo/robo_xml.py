@@ -1547,6 +1547,7 @@ class Robo:
                 self._finalizar(tarefa, Resultado("erro", f"Tarefa sem contexto válido: {erro}"))
                 continue
             if not self.portal.atualizar_tarefa_reservada(tarefa, {}):
+                self.portal.confirmar_parada(tarefa)
                 continue
             publicador = getattr(self, "entrega_drive", None)
             if publicador:
@@ -1585,12 +1586,18 @@ class Robo:
                 trabalho = Trabalho(
                     contexto.documento, contexto.nome, login, senha, tipos, inicio, fim,
                     tarefa.get("cnpj") or "", contexto.codigo, contexto=contexto,
-                    renovar_reserva=lambda tarefa=tarefa: self.portal.atualizar_tarefa_reservada(tarefa, {}),
+                    renovar_reserva=lambda tarefa=tarefa: self._renovar_reserva(tarefa),
                     motivo_da_perda=lambda tarefa=tarefa: self.portal.motivo_recusa(tarefa),
                 )
                 trabalhos.append((tarefa, trabalho))
             self._executar_grupo_portal(trabalhos)
         self.chrome_ok = True
+
+    def _renovar_reserva(self, tarefa: dict) -> bool:
+        """Antes de cada consulta ao ATF. O andamento vai junto, porque a rede pode ter falhado ao gravá-lo: sem ele, a
+        pausa acharia que a empresa não começou, e a consulta enviada ficaria sem dono na caixa do login."""
+        andamento = next((d for t, d in list(self.em_curso.values()) if t["tentativa_id"] == tarefa["tentativa_id"]), None)
+        return self.portal.atualizar_tarefa_reservada(tarefa, {"detalhes": andamento} if andamento else {})
 
     def _trava_da_empresa(self, chave: tuple) -> threading.Lock:
         """Serializa o cache da mesma identidade sem bloquear outro escritório."""
@@ -1990,6 +1997,8 @@ class Robo:
                 tarefa, {"mensagem": resultado.mensagem[:500], "detalhes": resultado.detalhes})
         else:
             aceito = self._finalizar(tarefa, resultado)
+        if not aceito and not resultado.pendente:
+            trabalho.perder_reserva()  # a rodada pode ter acabado em erro sem saber do cancelamento
         if trabalho.parada_decidida:
             self.portal.confirmar_parada(tarefa)
         if aceito:

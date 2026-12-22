@@ -68,6 +68,7 @@ export async function contexto() {
      return consulta(tabela, casos[tabela] ?? []);
    }, rpc: async (nome: string, p: Record<string, any>) => {
      if (nome === "xml_pedidos_atuais") return { data: [{ id: "00000000-0000-4000-8000-0000000000f1", competencia: "2026-10-01", origem: "sefaz", faltam: 2 }], error: null };
+     if (nome === "xml_cancelar_agendamento") return { data: null, error: { code: "08006", message: "falha técnica" } };
      if (nome === "xml_pausar_agendamento") { casos.xml_agendamentos.find((a) => a.id === p.p_id).pausado_em = p.p_pausar ? new Date().toISOString() : null; return { data: true, error: null }; }
      return interfaceDb.rpc(nome, p);
    } };

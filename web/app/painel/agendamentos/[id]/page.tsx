@@ -4,11 +4,10 @@ import ProgressoTarefas from "@/components/ui/ProgressoTarefas";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import AutoRefresh from "@/components/AutoRefresh";
-import BotaoConfirmar from "@/components/ui/BotaoConfirmar";
 import { contexto } from "@/lib/sessao";
 import { competenciaBR, dataHoraBR } from "@/lib/documentos";
 import { ORDEM_TAREFAS, SITUACAO, SITUACOES_ABERTAS, expandirTipos, situacaoTarefa } from "@/lib/xml";
-import { cancelarAgendamento } from "../../actions";
+import Cancelar from "./Cancelar";
 import Pausa from "./Pausa";
 
 type Tarefa = {
@@ -76,7 +75,6 @@ export default async function DetalheAgendamento({ params, searchParams }: {
   const pendentes = empresas.filter((t) => t.status === "pendente").length;
   const entregando = empresas.filter((t) => t.status === "entregando").length;
   const coletando = empresas.filter((t) => t.status === "processando").length;
-  const cancelar = cancelarAgendamento.bind(null, id);
   const empresasTexto = (n: number, um: string, varios: string) => (n === 1 ? `1 empresa ${um}` : `${n} empresas ${varios}`);
   const efeitos = [
     pendentes > 0 && empresasTexto(pendentes, "não será coletada", "não serão coletadas"),
@@ -111,20 +109,7 @@ export default async function DetalheAgendamento({ params, searchParams }: {
         {pendentes + coletando > 0 && (ag.pausado_em || pendentes > 0) && (
           <Pausa id={id} pausado={!!ag.pausado_em} />
         )}
-        {entregando + coletando > 0 ? (
-          <form action={cancelar}>
-            <BotaoConfirmar className="perigo" titulo="Cancelar este agendamento?" confirmar="Cancelar agendamento" desistir="Manter" andamento="Cancelando..."
-              texto={textoCancelar}>
-              Cancelar agendamento
-            </BotaoConfirmar>
-          </form>
-        ) : pendentes > 0 && (
-          <form action={cancelar}>
-            <button type="submit" className="perigo">
-              {pendentes === 1 ? "Cancelar a empresa que não começou" : `Cancelar as ${pendentes} empresas que não começaram`}
-            </button>
-          </form>
-        )}
+        {efeitos.length > 0 && <Cancelar id={id} texto={textoCancelar} />}
         </div>
       </div>
       <AutoRefresh ativo={abertas > 0} segundos={5} />

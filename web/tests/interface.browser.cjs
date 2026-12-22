@@ -568,7 +568,10 @@ async function acessivel(page, seletor = 'main') {
     const dialogo = p.getByRole('dialog', { name: 'Cancelar este agendamento?' });
     assert.match(await dialogo.innerText(), /2 empresas não serão coletadas, 1 empresa em coleta será interrompida e 1 empresa deixa de esperar o Drive\./);
     await acessivel(p, 'dialog[open]'); await capturar('cancelar');
-    await p.keyboard.press('Escape');
+    await dialogo.getByRole('button', { name: 'Cancelar agendamento', exact: true }).click();
+    const falhou = p.getByRole('alert').filter({ hasText: 'Não foi possível cancelar. O agendamento continua como estava.' });
+    await falhou.waitFor();
+    assert.doesNotMatch(await falhou.innerText(), /técnica/);
     await p.getByRole('button', { name: 'Pausar agendamento', exact: true }).click();
     await p.getByText(/Pausando: 1 empresa que já começou está terminando\. 2 empresas esperam você retomar\./).waitFor();
     await acessivel(p); await capturar('pausado');
