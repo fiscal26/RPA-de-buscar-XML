@@ -72,7 +72,8 @@ test('entregando com outra empresa coletando e outra na fila: o texto do cancela
     tarefa('4', 'entregando', { nfe_saida: { situacao: 'aguardando_drive' }, nfe_entrada: { situacao: 'aguardando_drive' } }),
   ];
   const html = await render();
-  assert.match(html, /data-texto="1 empresa não será coletada e 2 empresas deixam de esperar o Drive\.[^"]*A coleta em andamento termina normalmente\."/);
+  // D4: cancelar alcança também a empresa em coleta (antes: "A coleta em andamento termina normalmente.")
+  assert.match(html, /data-texto="1 empresa não será coletada, 1 empresa em coleta será interrompida e 2 empresas deixam de esperar o Drive\. O que já foi salvo não é apagado e ainda pode ir para o Drive pela cópia automática\."/);
   assert.match(html, /filtro=aguardando_drive[^>]*>[^<]*: 3</);
   assert.match(html, /filtro=fila[^>]*>[^<]*: 4</);
   assert.doesNotMatch(html, /data-reprocessar/, 'sem erro e com coleta em curso: nada a reprocessar');

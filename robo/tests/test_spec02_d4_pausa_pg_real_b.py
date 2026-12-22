@@ -1,7 +1,7 @@
 """Spec 02 / D4, P6 (revisor B, antes da implementação): pausar e reservar ao mesmo tempo, em PostgreSQL real com
 duas sessões. Ou a empresa já estava em coleta quando a pausa valeu, ou não sai. Nunca uma reserva gravada depois
 de "Pausado" (pausa gravada sem nenhuma empresa em coleta visível). Contrato: V1.0.0-SPEC02-DESENHO.md, D4.
-Falha esperada até xml_pausar_agendamento existir. Pulado sem /var/tmp/lvlab/pg17. Dados fictícios."""
+Pulado sem /var/tmp/lvlab/pg17. Dados fictícios."""
 from __future__ import annotations
 
 import time
@@ -10,7 +10,6 @@ import pytest
 
 from test_spec02_entrega_pg_real import A, Sessao, _banco, _psql, pg  # noqa: F401
 
-pytestmark = [pytest.mark.xfail(reason="D4: xml_pausar_agendamento ainda não existe", strict=True)]
 ADMIN = "create or replace function public.sou_admin() returns boolean language sql stable as 'select true';"
 
 

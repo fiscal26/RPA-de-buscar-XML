@@ -1,9 +1,8 @@
 """Spec 02 / D4, oráculos do revisor B no robô (antes da implementação). Contrato: V1.0.0-SPEC02-DESENHO.md,
 "Refutação do C (22/12) e ajustes": P8 e "Caixa ocupada: a tarefa volta à fila com tentar_novamente_em. Não vira
-erro". Dados fictícios, ATF simulado."""
+erro". Dados fictícios, ATF simulado. Escritos antes da implementação (444f1fa, falha esperada)."""
 from pathlib import Path
 
-import pytest
 
 from armazenamento import PASTA_CONTEXTOS, reservar_caixa_atf
 from test_atf_contexto import (CLIENTE, DONO, IE_EMPRESA, ORG_A, CaixaSimulada, cfg, linha, nfe,  # noqa: F401
@@ -29,7 +28,6 @@ def test_p8_cancelar_com_consulta_enviada_e_pedir_de_novo_com_o_mesmo_login(cfg,
     assert "status" not in atualizacoes["1"]
 
 
-@pytest.mark.xfail(reason="D4: caixa ocupada ainda termina a tarefa em erro", strict=True)
 def test_caixa_ocupada_nao_vira_erro(cfg, monkeypatch):  # noqa: F811
     """Ambíguo no desenho: não diz por qual função o robô devolve a tarefa à fila. O oráculo só exige que ela não
     seja publicada como erro nem como terminada."""

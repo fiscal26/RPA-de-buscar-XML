@@ -141,5 +141,6 @@ def test_reinicio_com_parada_decidida_e_resposta_pendente_mantem_a_caixa(cfg, mo
     caixa2, atualizacoes2 = CaixaSimulada(cfg), {}
     robo2 = robo_com_caixa(cfg, monkeypatch, caixa2, atualizacoes2)  # robô reiniciado
     caixa2.ao_consultar = lambda: caixa2.publicar("XML-C", [("c.xml", NOTA_A)])
+    monkeypatch.setattr(robo2.portal, "adiar_tarefa", lambda *_: False)  # espera pela caixa esgotada
     robo2.processar([linha("C", ORG_B, tipos=["nfe_saida"])])
     assert atualizacoes2["C"]["detalhes"]["nfe_saida"]["motivo"] == "caixa_ocupada"

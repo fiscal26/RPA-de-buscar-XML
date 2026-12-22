@@ -1,9 +1,11 @@
 // Spec 02 / D1, D3, D4 e D5: oráculos do revisor B escritos ANTES da implementação.
 // Contrato: docs/engineering/V1.0.0-SPEC02-DESENHO.md; onde divergir, vale "Refutação do C (22/12) e ajustes".
-// Caixa-preta: funções públicas e estado das tabelas. Os que dependem de código novo ficam como `todo` (falha
-// esperada), com o motivo; os marcados "já vale" passam hoje e não podem regredir. Dados fictícios, PGlite.
+// Caixa-preta: funções públicas e estado das tabelas. Escritos como `todo` em 444f1fa (falhavam pelo motivo certo);
+// marcas retiradas depois de conferidos contra a implementação. Dados fictícios, PGlite.
 // Nomes que o desenho dá e o teste usa: xml_agendamentos.pausado_em, xml_pausar_agendamento(id, pausar boolean),
-// xml_agendar_periodo(..., p_nova_captura boolean default false).
+// xml_agendar_pedido(os 9 argumentos de xml_agendar_periodo, p_nova_captura boolean sem padrão, p_atuais uuid[] default
+// null, p_acao text default null); a de 9 argumentos continua e chama a nova sem nova captura. Concluído há menos de
+// 30 min, sem confirmação: SQLSTATE PT409, com o término em DETAIL.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -55,15 +57,16 @@ const reservar = (db, max = 15, robo = "r1") => rows(db, "select id, tentativa_i
 const tarefas = (db, ag) => rows(db, "select t.id, t.status, t.tentativa_id, e.nome from xml_tarefas t join xml_empresas e on e.id=t.empresa_id where agendamento_id=$1 order by e.nome", [ag]);
 const agDe = async (db, id) => (await rows(db, "select agendamento_id a from xml_tarefas where id=$1", [id]))[0].a;
 const terminar = (db, t, status = "concluido") => rows(db, "select xml_atualizar_tarefa_reservada($1,$2,$3::jsonb) r", [t.id, t.tentativa_id, JSON.stringify({ status })]);
+// "consulta iniciada" = a tentativa já registrou andamento em detalhes (o robô grava "consultando no ATF" antes da 1ª consulta)
+const iniciar = (db, t) => rows(db, "select xml_atualizar_tarefa_reservada($1,$2,$3::jsonb) r", [t.id, t.tentativa_id,
+  JSON.stringify({ detalhes: { nfe_saida: { situacao: "andamento", mensagem: "consultando no ATF" } } })]);
 const pausar = (db, ag, p = true) => rows(db, "select xml_pausar_agendamento($1, $2) r", [ag, p]);
 const filhos = (db, ag) => rows(db, "select id, executar_em, reprocessamento_automatico from xml_agendamentos where reprocessamento_de=$1", [ag]);
 const falha = (detalhes) => JSON.stringify(detalhes);
 const SAIDA_OK_ENTRADA_ERRO = { nfe_saida: { situacao: "concluido", arquivos: 1 }, nfe_entrada: { situacao: "erro" } };
 
 // ======================================================================== D1
-test("D1: dois pedidos da mesma competência e do mesmo acesso: a reserva traz um só pedido; o outro sai depois", {
-  todo: "D1: o lote ainda junta tarefas de pedidos diferentes com o mesmo acesso e período",
-}, async () => {
+test("D1: dois pedidos da mesma competência e do mesmo acesso: a reserva traz um só pedido; o outro sai depois", async () => {
   const db = await banco(4);
   try {
     const ag1 = await agendar(db, mes(0), { nomes: ["Emp 01", "Emp 02"] });
@@ -79,9 +82,7 @@ test("D1: dois pedidos da mesma competência e do mesmo acesso: a reserva traz u
 });
 
 // ======================================================================== D3
-test("D3-1 (N1): pedido com uma empresa e um serviço em comum com outro em coleta há menos de 30 min é recusado", {
-  todo: "D3: hoje só recusa quando TODAS as empresas e serviços pedidos estão no pedido anterior",
-}, async () => {
+test("D3-1 (N1): pedido com uma empresa e um serviço em comum com outro em coleta há menos de 30 min é recusado", async () => {
   const db = await banco(3);
   try {
     await agendar(db, mes(0), { nomes: ["Emp 01", "Emp 02"] });
@@ -89,9 +90,7 @@ test("D3-1 (N1): pedido com uma empresa e um serviço em comum com outro em cole
   } finally { await db.close(); }
 });
 
-test("D3-1 / D1 (cenário 6): sobreposição com pedido de 30 min ou mais é aceita e a fila serializa: nunca a mesma empresa em coleta duas vezes", {
-  todo: "D1: hoje o lote junta as tarefas dos dois pedidos e a mesma empresa fica em coleta duas vezes (o robô recusa a rodada por IE duplicada)",
-}, async () => {
+test("D3-1 / D1 (cenário 6): sobreposição com pedido de 30 min ou mais é aceita e a fila serializa: nunca a mesma empresa em coleta duas vezes", async () => {
   const db = await banco(2);
   try {
     const ag1 = await agendar(db, mes(0));
@@ -107,25 +106,27 @@ test("D3-1 / D1 (cenário 6): sobreposição com pedido de 30 min ou mais é ace
   } finally { await db.close(); }
 });
 
-test("D3-2 (PO-78-29): pedido concluído há menos de 30 min: recusa com código próprio sem confirmação; com p_nova_captura é aceito", {
-  todo: "D3: hoje um pedido todo concluído não é considerado e a função não tem p_nova_captura",
-}, async () => {
+const pedido = (db, m, confirma, json) => rows(db,
+  "select xml_agendar_pedido($1::uuid, null, $2::date, $2::date, now(), 'sefaz', 'x', $3::jsonb, null, $4) r", [A, m, json, confirma]);
+
+test("D3-2 (PO-78-29): pedido concluído há menos de 30 min: recusa PT409 com o término em DETAIL; confirmado (xml_agendar_pedido com p_nova_captura) é aceito", async () => {
   const db = await banco(2);
   try {
     const ag1 = await agendar(db, mes(0));
     for (const t of await reservar(db)) await terminar(db, t, "concluido");
+    const fim = (await rows(db, "select max(concluido_em) f from xml_tarefas where agendamento_id=$1", [ag1]))[0].f;
     let concluido;
     await assert.rejects(agendar(db, mes(0)), (e) => { concluido = e; return /Pedido repetido/.test(e.message); },
       "a mensagem segue com 'Pedido repetido' (o teste da janela de 30 min, em regressao-mutacao-db, exige)");
-    const ativo = await rows(db, "select 1").then(async () => {
-      const ag2 = await agendar(db, mes(1));
-      try { await agendar(db, mes(1)); } catch (e) { return e; }
-      assert.fail(`pedido ativo repetido aceito (${ag2})`);
-    });
-    assert.notEqual(concluido.code, ativo.code, "a recusa do concluído tem código próprio, diferente da do pedido ativo");
-    const novo = (await rows(db, `select xml_agendar_periodo($1::uuid, null, $2::date, $2::date, now(), 'sefaz', 'x', $3::jsonb, null, p_nova_captura => true) r`,
-      [A, mes(0), await empresas(db, null)]))[0].r[0];
-    assert.ok(novo && novo !== ag1);
+    assert.equal(concluido.code, "PT409", "código próprio do pedido concluído");
+    assert.ok(concluido.detail && Math.abs(Date.parse(concluido.detail) - new Date(fim).getTime()) < 1000,
+      `DETAIL com o horário do término (${concluido.detail} x ${new Date(fim).toISOString()})`);
+    await agendar(db, mes(1));
+    await assert.rejects(agendar(db, mes(1)), (e) => /Pedido repetido/.test(e.message) && e.code !== "PT409",
+      "pedido ativo repetido: a recusa de antes, sem PT409");
+    await assert.rejects(pedido(db, mes(0), false, await empresas(db, null)), (e) => e.code === "PT409", "sem confirmação, a nova recusa igual");
+    const novo = (await pedido(db, mes(0), true, await empresas(db, null)))[0].r[0];
+    assert.ok(novo && novo !== ag1, "confirmado, é aceito");
   } finally { await db.close(); }
 });
 
@@ -139,25 +140,54 @@ test("D3-3 (já vale): repetição depois de erro, dentro dos 30 min, é aceita 
   } finally { await db.close(); }
 });
 
-test("D3-a: uma só xml_agendar_periodo, com p_nova_captura; a chamada de 9 argumentos agenda; só service_role executa", {
-  todo: "D3: hoje existe só a versão de 9 argumentos",
-}, async () => {
+test("D3-a: xml_agendar_periodo de 9 argumentos continua e agenda; xml_agendar_pedido é única, com p_nova_captura obrigatório; só service_role executa", async () => {
   const db = await banco(1);
   try {
-    const fns = await rows(db, `select p.oid::regprocedure::text f, pronargs n,
+    const fns = await rows(db, `select proname nome, pronargs n, pronargdefaults d, p.oid::regprocedure::text f,
         has_function_privilege('service_role', p.oid, 'execute') s, has_function_privilege('authenticated', p.oid, 'execute') a,
         has_function_privilege('anon', p.oid, 'execute') x
-      from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname='public' and proname='xml_agendar_periodo'`);
-    assert.equal(fns.length, 1, `uma versão só: ${fns.map((f) => f.f).join(", ")}`);
-    assert.equal(fns[0].n, 10);
-    assert.match(fns[0].f, /boolean\)$/);
-    assert.deepEqual([fns[0].s, fns[0].a, fns[0].x], [true, false, false]);
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname='public' and proname in ('xml_agendar_periodo', 'xml_agendar_pedido') order by proname`);
+    const por = Object.fromEntries(fns.map((f) => [f.nome, f]));
+    assert.equal(fns.length, 2, `uma versão de cada, sem sobrecarga que torne a chamada ambígua: ${fns.map((f) => f.f).join(", ")}`);
+    assert.equal(por.xml_agendar_periodo.n, 9, "a de 9 argumentos não muda (o teste periodo-db a recria assim)");
+    assert.equal(por.xml_agendar_pedido.n - por.xml_agendar_pedido.d, 10, "10 obrigatórios; o que vier depois tem padrão");
+    assert.match(por.xml_agendar_pedido.f, /^xml_agendar_pedido\(uuid,uuid,date,date,timestamp with time zone,text,text,jsonb,uuid,boolean[,)]/);
+    for (const f of fns) assert.deepEqual([f.s, f.a, f.x], [true, false, false], f.f);
     assert.ok(await agendar(db, mes(0)), "9 argumentos: o portal antigo continua agendando");
+    assert.ok((await pedido(db, mes(1), false, await empresas(db, null)))[0].r[0], "10 argumentos: agenda");
+  } finally { await db.close(); }
+});
+
+test("D3/D4 (atomicidade): cancelar o atual e pedir as mesmas empresas é aceito; pausar o atual e pedir as mesmas é recusado sem pausar; p_atuais de outro escritório não tem efeito", async () => {
+  const db = await banco(2);
+  try {
+    const json = await empresas(db, null);
+    const atual = await agendar(db, mes(0));
+    await assert.rejects(rows(db, `select xml_agendar_pedido($1::uuid, null, $2::date, $2::date, now(), 'sefaz', 'x', $3::jsonb, null, false,
+      p_atuais => array[$4::uuid], p_acao => 'pausar') r`, [A, mes(0), json, atual]), /Pedido repetido/, "pausar não tira as empresas do pedido atual");
+    assert.equal((await rows(db, "select pausado_em from xml_agendamentos where id=$1", [atual]))[0].pausado_em, null, "recusado: nada é pausado");
+    // outro escritório: o pedido de B nas mãos de A não é pausado nem cancelado
+    await como(db, UB);
+    await db.query(`insert into xml_empresas(org_id,ie,cnpj,nome,acesso_id,tipos) select $1,'160200001','11222333000999','Emp B',id,array['nfe_saida']
+      from xml_acessos where org_id=$1`, [B]);
+    const deB = (await rows(db, `select xml_agendar_periodo($1::uuid, null, $2::date, $2::date, now(), 'sefaz', 'x',
+      (select jsonb_agg(jsonb_build_object('id', id, 'tipos', array['nfe_saida'])) from xml_empresas where org_id=$1::uuid), null) r`, [B, mes(0)]))[0].r[0];
+    await como(db, UA);
+    await rows(db, `select xml_agendar_pedido($1::uuid, null, $2::date, $2::date, now(), 'sefaz', 'x', $3::jsonb, null, false,
+      p_atuais => array[$4::uuid], p_acao => 'cancelar') r`, [A, mes(1), json, deB]).catch(() => null);
+    assert.deepEqual((await rows(db, "select status from xml_tarefas where agendamento_id=$1", [deB])).map((x) => x.status), ["pendente"]);
+    assert.equal((await rows(db, "select pausado_em from xml_agendamentos where id=$1", [deB]))[0].pausado_em, null);
+    // cancelar o atual na mesma transação: as mesmas empresas são aceitas
+    const novo = (await rows(db, `select xml_agendar_pedido($1::uuid, null, $2::date, $2::date, now(), 'sefaz', 'x', $3::jsonb, null, false,
+      p_atuais => array[$4::uuid], p_acao => 'cancelar') r`, [A, mes(0), json, atual]))[0].r[0];
+    assert.ok(novo && novo !== atual);
+    assert.deepEqual([...new Set((await rows(db, "select status from xml_tarefas where agendamento_id=$1", [atual])).map((x) => x.status))], ["cancelado"]);
   } finally { await db.close(); }
 });
 
 async function pedidoComRepeticaoAutomatica(db) {
-  const ag = await agendar(db, mes(0));
+  const ag = await agendar(db, mes(0), { tipos: ["nfe_saida", "nfe_entrada"] }); // o erro fica num serviço do pedido
   for (const t of await reservar(db)) {
     await rows(db, "select xml_atualizar_tarefa_reservada($1,$2,$3::jsonb) r",
       [t.id, t.tentativa_id, JSON.stringify({ status: "erro", detalhes: SAIDA_OK_ENTRADA_ERRO })]);
@@ -165,9 +195,7 @@ async function pedidoComRepeticaoAutomatica(db) {
   return ag;
 }
 
-test("D3-b: pedido igual com repetição automática ainda não iniciada: ela é antecipada e o id dela volta, sem pedido novo", {
-  todo: "D3/D5: hoje nem a repetição automática nasce com menos de 15 erros, nem o agendar a antecipa",
-}, async () => {
+test("D3-b: pedido igual com repetição automática ainda não iniciada: ela é antecipada e o id dela volta, sem pedido novo", async () => {
   const db = await banco(2);
   try {
     const ag = await pedidoComRepeticaoAutomatica(db);
@@ -183,13 +211,12 @@ test("D3-b: pedido igual com repetição automática ainda não iniciada: ela é
 });
 
 // ======================================================================== D4
-test("P1: pausar com 1 empresa em coleta e 2 na fila: a primeira termina e é registrada, as outras não saem, a competência nova vem em seguida", {
-  todo: "D4: xml_pausar_agendamento e pausado_em ainda não existem",
-}, async () => {
+test("P1: pausar com 1 empresa em coleta e 2 na fila: a primeira termina e é registrada, as outras não saem, a competência nova vem em seguida", async () => {
   const db = await banco(3);
   try {
     const ag = await agendar(db, mes(1));
     const [t1] = await reservar(db, 1);
+    assert.deepEqual((await iniciar(db, t1)).map((x) => x.r), [true], "a primeira já começou a consulta");
     const nova = await agendar(db, mes(0));
     await pausar(db, ag);
     assert.ok((await rows(db, "select pausado_em from xml_agendamentos where id=$1", [ag]))[0].pausado_em);
@@ -198,33 +225,33 @@ test("P1: pausar com 1 empresa em coleta e 2 na fila: a primeira termina e é re
     const seguinte = await reservar(db, 15, "r3");
     assert.ok(seguinte.length > 0);
     assert.deepEqual(new Set(await Promise.all(seguinte.map((t) => agDe(db, t.id)))), new Set([nova]));
-    assert.deepEqual((await tarefas(db, ag)).map((t) => t.status), ["concluido", "pendente", "pendente"]);
+    const st = await tarefas(db, ag); // a reservada é a primeira da fila (criado_em, id), não a primeira pelo nome
+    assert.deepEqual(st.map((t) => t.status).sort(), ["concluido", "pendente", "pendente"]);
+    assert.equal(st.find((t) => t.id === t1.id).status, "concluido");
   } finally { await db.close(); }
 });
 
-test("P2: retomar coleta só as que faltavam, uma vez cada, na ordem original", {
-  todo: "D4: xml_pausar_agendamento ainda não existe",
-}, async () => {
+test("P2: retomar coleta só as que faltavam, uma vez cada, na ordem original", async () => {
   const db = await banco(3);
   try {
     const ag = await agendar(db, mes(0));
     const [t1] = await reservar(db, 1);
+    assert.deepEqual((await iniciar(db, t1)).map((x) => x.r), [true], "a primeira já começou a consulta");
     await pausar(db, ag);
-    await terminar(db, t1);
+    assert.deepEqual((await terminar(db, t1)).map((x) => x.r), [true], "a iniciada termina e é registrada");
     assert.deepEqual(await reservar(db), []);
     await pausar(db, ag, false);
     assert.equal((await rows(db, "select pausado_em from xml_agendamentos where id=$1", [ag]))[0].pausado_em, null);
     const r = await reservar(db, 15, "r2");
-    const nomes = (await tarefas(db, ag)).filter((t) => r.some((x) => x.id === t.id)).map((t) => t.nome);
-    assert.deepEqual(nomes, ["Emp 02", "Emp 03"]);
+    // a reservada antes da pausa é a primeira da fila (criado_em, id), não a primeira pelo nome
+    const fila = (await rows(db, "select id from xml_tarefas where agendamento_id=$1 and id<>$2 order by criado_em, id", [ag, t1.id])).map((x) => x.id);
+    assert.deepEqual(r.map((x) => x.id), fila, "só as que faltavam, na ordem da fila");
     for (const t of r) await terminar(db, t);
     assert.deepEqual(await reservar(db, 15, "r3"), [], "nenhuma é coletada de novo");
   } finally { await db.close(); }
 });
 
-test("P5: robô morto com o pedido pausado: continua pausado; a reserva vencida volta para a fila e não é reservada", {
-  todo: "D4: xml_pausar_agendamento ainda não existe",
-}, async () => {
+test("P5: robô morto com o pedido pausado: continua pausado; a reserva vencida volta para a fila e não é reservada", async () => {
   const db = await banco(2);
   try {
     const ag = await agendar(db, mes(0));
@@ -239,9 +266,7 @@ test("P5: robô morto com o pedido pausado: continua pausado; a reserva vencida 
   } finally { await db.close(); }
 });
 
-test("P7: outro escritório não pausa, não retoma e não cancela", {
-  todo: "D4: xml_pausar_agendamento ainda não existe",
-}, async () => {
+test("P7: outro escritório não pausa, não retoma e não cancela", async () => {
   const db = await banco(2);
   try {
     const ag = await agendar(db, mes(0));
@@ -259,9 +284,7 @@ test("P7: outro escritório não pausa, não retoma e não cancela", {
   } finally { await db.close(); }
 });
 
-test("P9: lote de 15 com só a primeira consultada: pausar devolve as 14 à fila na ordem e o pedido novo vem depois da primeira", {
-  todo: "D4: xml_pausar_agendamento ainda não existe. Suposição a confirmar no desenho: 'consulta enviada' = algum serviço com situação 'andamento' ou 'aguardando' nos detalhes",
-}, async () => {
+test("P9: lote de 15 com só a primeira consultada: pausar devolve as 14 à fila na ordem e o pedido novo vem depois da primeira", async () => {
   const db = await banco(15);
   try {
     const ag = await agendar(db, mes(1));
@@ -289,9 +312,7 @@ test("P9: lote de 15 com só a primeira consultada: pausar devolve as 14 à fila
   } finally { await db.close(); }
 });
 
-test("P10: pausar com entrega pendente e pedir a mesma pasta: a entrega termina e o pedido novo segue", {
-  todo: "D4: xml_pausar_agendamento ainda não existe",
-}, async () => {
+test("P10: pausar com entrega pendente e pedir a mesma pasta: a entrega termina e o pedido novo segue", async () => {
   const db = await banco(1);
   try {
     const ag = await agendar(db, mes(0));
@@ -321,9 +342,7 @@ async function pedidoComErros(db, n, { status = "erro", detalhes = SAIDA_OK_ENTR
   return ag;
 }
 for (const n of [1, 14]) {
-  test(`D5: ${n} empresa(s) em erro criam uma repetição automática às 22h só com os serviços em erro`, {
-    todo: "D5: hoje só com 15 ou mais",
-  }, async () => {
+  test(`D5: ${n} empresa(s) em erro criam uma repetição automática às 22h só com os serviços em erro`, async () => {
     const db = await banco(n);
     try {
       const ag = await pedidoComErros(db, n);
@@ -353,9 +372,7 @@ test("D5 (já vale): 15 em erro criam uma; a repetição que falha não gera out
 });
 
 for (const status of ["senha_invalida", "certificado"]) {
-  test(`D5: ${status} não entra na repetição automática (15 empresas), mas a manual aceita`, {
-    todo: "D5: hoje a automática repete qualquer status de erro",
-  }, async () => {
+  test(`D5: ${status} não entra na repetição automática (15 empresas), mas a manual aceita`, async () => {
     const db = await banco(15);
     try {
       const ag = await pedidoComErros(db, 15, { status, detalhes: { nfe_saida: { situacao: "erro" }, nfe_entrada: { situacao: "erro" } } });
@@ -366,9 +383,7 @@ for (const status of ["senha_invalida", "certificado"]) {
   });
 }
 
-test("D5: 'Repetir agora' com a automática ainda não iniciada antecipa a mesma, sem criar outra; duas vezes não duplica", {
-  todo: "D5: hoje a manual devolve a automática sem antecipar",
-}, async () => {
+test("D5: 'Repetir agora' com a automática ainda não iniciada antecipa a mesma, sem criar outra; duas vezes não duplica", async () => {
   const db = await banco(15);
   try {
     const ag = await pedidoComErros(db, 15);
@@ -381,9 +396,7 @@ test("D5: 'Repetir agora' com a automática ainda não iniciada antecipa a mesma
   } finally { await db.close(); }
 });
 
-test("D5, disparo: atualizar tarefa já terminada (sem sair de pendente ou processando) não cria repetição", {
-  todo: "D5: hoje o gatilho dispara em qualquer atualização de status ou detalhes fora de pendente/processando",
-}, async () => {
+test("D5, disparo: atualizar tarefa já terminada (sem sair de pendente ou processando) não cria repetição", async () => {
   const db = await banco(15);
   try {
     const ag = await agendar(db, mes(0), { tipos: ["nfe_saida", "nfe_entrada"] });
@@ -395,9 +408,7 @@ test("D5, disparo: atualizar tarefa já terminada (sem sair de pendente ou proce
   } finally { await db.close(); }
 });
 
-test("D5-b: cancelar o pedido cancela a repetição automática ainda não iniciada", {
-  todo: "D5: hoje cancelar um pedido terminado não alcança a repetição",
-}, async () => {
+test("D5-b: cancelar o pedido cancela a repetição automática ainda não iniciada", async () => {
   const db = await banco(15);
   try {
     const ag = await pedidoComErros(db, 15);
@@ -408,9 +419,7 @@ test("D5-b: cancelar o pedido cancela a repetição automática ainda não inici
   } finally { await db.close(); }
 });
 
-test("D5-a: tarefa de pedido criado antes da migração não cria repetição ao terminar depois dela", {
-  todo: "D5: hoje qualquer pedido cria (com 15 erros)",
-}, async () => {
+test("D5-a: tarefa de pedido criado antes da migração não cria repetição ao terminar depois dela", async () => {
   // a migração do D5 é a mais nova que mexe na repetição automática; o banco "antigo" é o schema até ela
   const migracao = fs.readdirSync(path.join(pasta, "migrations")).sort().reverse()
     .map((f) => fs.readFileSync(path.join(pasta, "migrations", f), "utf8"))
