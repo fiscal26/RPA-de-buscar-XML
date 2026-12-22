@@ -488,18 +488,19 @@ def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path) -> int:
     pendentes = suspensos.reativados_pendentes(raiz)
     if not pendentes:
         return 0
-    ainda_suspensos = set(suspensos.suspensos_para_copia(raiz) or [])
     # K-02 (kit da PO, 21/12): as exclusões de suspensão do arquivo foram calculadas no passo anterior da unidade e
     # podem estar velhas (o escritório reativado entre os passos continuava excluído, nada era copiado e a reativação
-    # era dada como concluída). Aqui valem só as exclusões dos planos; a suspensão é a da lista lida agora
-    # (`ainda_suspensos`), e o filtro de cada cópia só inclui a pasta do próprio escritório.
+    # era dada como concluída). Aqui valem só as exclusões dos planos; a suspensão é a da lista lida antes
+    # de cada escritório, e o filtro de cada cópia só inclui a pasta do próprio escritório.
     regras = [f"- {linha.strip()}\n" for linha in arquivo_exclusoes.read_text(encoding="utf-8").splitlines()
               if linha.strip() and not suspensos.e_exclusao_de_suspensao(linha.strip())]
     regras += ["- _diagnostico/**\n", "- .v2-*\n"]
     diag = criar_subpasta_validada(raiz, "_diagnostico")
     falhou = 0
     for org in pendentes:
-        if org in ainda_suspensos:  # suspenso de novo antes da cópia: espera a próxima reativação
+        # C12-P2-01: a lista é relida antes de cada escritório; a cópia de outro reativado pode ter levado horas e o
+        # robô pode ter gravado uma suspensão nova nesse meio tempo (PO-78-28: nenhum envio novo desde o pedido)
+        if org in set(suspensos.suspensos_para_copia(raiz) or []):  # suspenso de novo: espera a próxima reativação
             continue
         filtro = arquivo_validado(diag, f"drive-reativado-{org}.filtro")
         conteudo = "".join(regras + [f"+ /{PASTA_CONTEXTOS}/portal/org_{org}*/**\n", "- **\n"])

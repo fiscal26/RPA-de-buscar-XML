@@ -273,9 +273,7 @@ def test_cp_s2_lista_de_reserva_nao_confirma_suspensao_que_o_robo_nao_gravou(tmp
     assert suspensos.confirmar_efetivas(raiz, [A]) == []
 
 
-@pytest.mark.xfail(strict=True, reason="C12-P2-01: a cópia dos reativados lê a lista de suspensos uma vez só; o "
-                   "escritório suspenso enquanto a cópia de outro reativado roda tem a cópia dele iniciada depois da "
-                   "suspensão (trabalho novo em 'Suspensão em processamento', PO-78-27/28)")
+# C12-P2-01: corrigido (a lista é relida antes de cada escritório reativado).
 def test_cp_s3_suspenso_durante_a_copia_de_outro_reativado_nao_tem_a_propria_copia_iniciada(tmp_path, monkeypatch):
     raiz = tmp_path / "r"
     raiz.mkdir()
