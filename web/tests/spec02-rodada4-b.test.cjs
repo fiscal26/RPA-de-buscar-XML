@@ -262,3 +262,49 @@ test("pedido feito antes da migração (repete_erros falso) não ganha repetiç�
     assert.ok((await rows(db, "select xml_criar_reprocessamento_sefaz($1, false) r", [ag]))[0].r);
   } finally { await db.close(); }
 });
+
+test("CT-e: pedido igual com CT-e ainda em andamento é repetido (a comparação expande cte em cte_rem e cte_dest)", async () => {
+  const db = await banco();
+  try {
+    const cte = async () => rows(db, `select xml_agendar_pedido($1::uuid, null, $2::date, $2::date, now(), 'sefaz', 'x', $3::jsonb, null, true) r`,
+      [A, mes(), JSON.stringify((await rows(db, "select id from xml_empresas where org_id=$1 order by nome", [A])).map((x) => ({ id: x.id, tipos: ["cte"] })))]);
+    await cte();
+    await assert.rejects(cte(), /Pedido repetido/);
+  } finally { await db.close(); }
+});
+
+test("\"Reprocessar agora\": pedido igual marcado para amanhã não está em andamento e não tira a empresa da repetição", async () => {
+  const db = await banco();
+  try {
+    const ag = await pedido(db, A);
+    for (const t of await rows(db, "select id, tentativa_id from xml_atf_reservar_lote('r1', '', 15)")) {
+      await rows(db, "select xml_atualizar_tarefa_reservada($1,$2,$3::jsonb)", [t.id, t.tentativa_id,
+        JSON.stringify({ status: "erro", detalhes: { nfe_saida: { situacao: "erro", mensagem: "falha fictícia" } } })]);
+    }
+    await rows(db, `select xml_agendar_pedido($1::uuid, null, $2::date, $2::date, now() + interval '2 days', 'sefaz', 'x', $3::jsonb, null, true)`,
+      [A, mes(), await empresasA(db)]);
+    const [r] = await rows(db, "select xml_criar_reprocessamento_sefaz($1, false) r", [ag]);
+    assert.ok(r.r);
+    assert.equal((await rows(db, "select count(*)::int n from xml_tarefas where agendamento_id=$1 and status='pendente'", [r.r]))[0].n, 2);
+  } finally { await db.close(); }
+});
+
+test("pedido novo de um mês não tira serviços da repetição automática de outro mês", async () => {
+  const db = await banco();
+  try {
+    const mesAtras = (n) => { const h = new Date(); return new Date(Date.UTC(h.getUTCFullYear(), h.getUTCMonth() - n, 1)).toISOString().slice(0, 10); };
+    const pedir = async (m) => (await rows(db, `select xml_agendar_pedido($1::uuid, null, $2::date, $2::date, now(), 'sefaz', 'x', $3::jsonb, null, true) r`,
+      [A, m, await empresasA(db)]))[0].r[0];
+    const antigo = await pedir(mesAtras(3));
+    for (const t of await rows(db, "select id, tentativa_id from xml_atf_reservar_lote('r1', '', 15)")) {
+      await rows(db, "select xml_atualizar_tarefa_reservada($1,$2,$3::jsonb)", [t.id, t.tentativa_id,
+        JSON.stringify({ status: "erro", detalhes: { nfe_saida: { situacao: "erro", mensagem: "falha fictícia" } } })]);
+    }
+    const automatica = async () => rows(db, `select t.status, t.tipos, g.total from xml_agendamentos g join xml_tarefas t on t.agendamento_id = g.id
+      where g.reprocessamento_de = $1 and g.reprocessamento_automatico order by t.id`, [antigo]);
+    const antes = await automatica();
+    assert.equal(antes.length, 2);
+    await pedir(mesAtras(1));
+    assert.deepEqual(await automatica(), antes);
+  } finally { await db.close(); }
+});
