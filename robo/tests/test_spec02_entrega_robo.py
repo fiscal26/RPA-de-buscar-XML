@@ -25,9 +25,7 @@ from entrega_drive import EntregaDrive, assinatura
 
 ROBO = Path(__file__).resolve().parent.parent
 RCLONE = Path("/usr/bin/rclone")
-D2 = "D2 ainda não implementado no robô (xml_entrega_registrar/autorizar/confirmar)"
-pytestmark = [pytest.mark.skipif(not RCLONE.is_file(), reason="rclone indisponível"),
-              pytest.mark.xfail(strict=True, reason=D2)]
+pytestmark = pytest.mark.skipif(not RCLONE.is_file(), reason="rclone indisponível")
 A = "00000000-0000-4000-8000-0000000000a1"
 TAREFA = {"id": "00000000-0000-4000-8000-0000000000f1", "tentativa_id": "00000000-0000-4000-8000-0000000000e1",
           "org_id": A, "ie": "160123451", "cnpj": "11222333000181", "data_inicio": "2026-11-01",

@@ -29,6 +29,8 @@ AGUARDANDO = 'Os arquivos do ATF foram salvos. Aguardando confirmação da entre
 FALHA = 'Entrega no Drive pendente. O robô tentará novamente com os arquivos já coletados.'
 CONFLITO = 'Entrega pendente: há um arquivo diferente no destino. Confira o conflito no Drive.'
 AGUARDANDO_DANFE = 'Entrega pendente: o Drive ainda precisa reconciliar o conjunto de DANFEs.'
+LOCAL_MUDOU = 'Entrega pendente: um arquivo salvo foi alterado ou apagado antes do envio. Peça a coleta desta competência de novo.'
+DESTINO_MUDOU = 'O destino do Drive mudou durante a entrega.'
 SUPERADO = 'O conjunto de DANFEs desta execução foi substituído. Consulte a entrega mais recente da competência.'
 TIPOS_NFE = {'nfe_saida': 'NF-e Saida', 'nfe_entrada': 'NF-e Entrada'}
 
@@ -77,6 +79,14 @@ def _parte_do_agrupado_fora(relativo: str, tipo_nfe: str | None) -> bool:
 class ConflitoDrive(Exception):
     """Um caminho remoto existente pertence a outro conteúdo ou é ambíguo."""
 
+    def __init__(self, relativo: str, observado: str = ''):
+        super().__init__(relativo)
+        self.observado = observado  # MD5 que está no Drive (vazio quando ele não informa um diferente)
+
+
+class ArquivoLocalMudou(ValueError):
+    """O arquivo coletado sumiu do disco ou não tem mais os bytes registrados."""
+
 
 class ReconciliacaoPendente(Exception):
     """O sincronizador ainda precisa confirmar a atualização do conjunto de DANFEs."""
@@ -116,6 +126,9 @@ class EntregaDrive:
         self.diagnostico = criar_subpasta_validada(self.raiz, '_diagnostico')
         self.fila = criar_subpasta_validada(self.diagnostico, 'entregas-atf')
         self.suspensas = criar_subpasta_validada(self.fila, 'suspensas')
+        # Pedidos já no registro de entrega do banco (PO-78-31). O robô antigo não olha esta pasta.
+        self.registradas = criar_subpasta_validada(self.diagnostico, 'entregas-v2')
+        self._espera: dict[str, tuple[int, float]] = {}  # pedido -> (falhas seguidas, quando tentar de novo)
 
     def registrar(self, tarefa: dict, campos: dict, arquivos: dict[str, dict[str, str]]) -> None:
         tentativa = str(UUID(tarefa['tentativa_id']))
@@ -194,13 +207,116 @@ class EntregaDrive:
         except Exception as erro:  # o motivo é informativo: a suspensão do pedido já aconteceu
             log.warning('Motivo da recusa da entrega %s não registrado: %s', nome, erro)
 
-    def processar(self, atualizar, motivo=None) -> None:
+    def processar(self, atualizar, motivo=None, banco=None) -> None:
+        """Uma passada. Com `banco` (registro de entrega), cada pedido local vai primeiro ao banco, o que libera a coleta
+        seguinte do escritório, e só depois ao Drive. Banco sem o registro: fluxo anterior."""
         self._motivo = motivo
         for caminho in sorted(self.fila.glob('*.json')):
             try:
+                if banco is not None and self.levar_ao_banco(caminho.name, banco):
+                    continue
                 self._processar_pedido(arquivo_validado(self.fila, caminho.name), atualizar)
             except Exception:
                 log.exception('Falha ao processar a entrega ATF %s.', caminho.name)
+        if banco is None:
+            return
+        for caminho in sorted(self.registradas.glob('*.json')):
+            if self._espera.get(caminho.name, (0, 0.0))[1] > time.monotonic():
+                continue
+            try:
+                with trava_exclusiva(self.diagnostico / TRAVA_PUBLICACAO):
+                    self._entregar_registrada(arquivo_validado(self.registradas, caminho.name), banco)
+            except (ArmazenamentoOcupado, FileNotFoundError):
+                continue
+            except Exception:
+                log.exception('Falha ao processar a entrega registrada %s.', caminho.name)
+
+    def levar_ao_banco(self, nome: str, banco) -> bool:
+        """Registra o pedido no banco e o passa para a fila registrada. False: o pedido segue pelo fluxo anterior.
+        Repetir é seguro: se o robô cair entre o banco e a mudança de pasta, o banco devolve o mesmo resultado."""
+        caminho = arquivo_validado(self.fila, nome)
+        try:
+            pedido = json.loads(caminho.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return True  # outra passada já o levou
+        if pedido['destino'] != self.destino:
+            return False
+        lista = {}
+        for tipo, lote in pedido['arquivos'].items():
+            for relativo, md5 in lote.items():
+                if not _parte_do_agrupado_fora(relativo, TIPOS_NFE.get(tipo)):
+                    local = self.raiz / relativo
+                    lista.setdefault(relativo, {'servico': tipo, 'caminho': relativo, 'md5': md5,
+                                                'tamanho': local.stat().st_size if local.is_file() else None})
+        aceito = banco.entrega_registrar(pedido['tarefa'], pedido['campos'], list(lista.values()))
+        if aceito is None:
+            return False
+        if aceito:
+            try:
+                caminho.replace(arquivo_validado(self.registradas, nome))
+            except FileNotFoundError:
+                pass
+        else:
+            self._suspender(caminho)
+        return True
+
+    def _entregar_registrada(self, caminho: Path, banco) -> None:
+        pedido = json.loads(caminho.read_text(encoding='utf-8'))
+        tarefa, confirmados, aviso = pedido['tarefa'], set(pedido.get('confirmados', [])), None
+        inicio = len(confirmados)
+        try:
+            if pedido['destino'] != self.destino:
+                aviso = DESTINO_MUDOU
+            for relativo, esperado, tipo in self._a_entregar(pedido, confirmados) if aviso is None else ():
+                if not banco.entrega_autorizar(tarefa):
+                    self._recusada(caminho, tarefa)
+                    return
+                try:
+                    self._publicar(relativo, esperado, TIPOS_NFE.get(tipo))
+                except ConflitoDrive as erro:
+                    aviso = CONFLITO
+                    banco.entrega_confirmar(tarefa, relativo, erro.observado)
+                except ArquivoLocalMudou as erro:
+                    log.warning('Entrega %s: %s', tarefa['id'], erro)
+                    aviso = LOCAL_MUDOU
+                    banco.entrega_anotar(tarefa, LOCAL_MUDOU, relativo)
+                except (ReconciliacaoPendente, DanfeSuperado):
+                    aviso = AGUARDANDO_DANFE
+                except (OSError, ValueError, subprocess.SubprocessError) as erro:
+                    log.warning('Entrega ATF pendente em %s: %s', tarefa['id'], erro)
+                    aviso = FALHA
+                    break  # o Drive não respondeu: os outros arquivos falhariam do mesmo jeito
+                else:
+                    if banco.entrega_confirmar(tarefa, relativo, esperado):
+                        confirmados.add(relativo)
+        finally:
+            if len(confirmados) > inicio and caminho.exists():
+                pedido['confirmados'] = sorted(confirmados)
+                gravar_json_atomico(caminho, pedido)
+        if aviso is None and not any(self._a_entregar(pedido, confirmados)):
+            caminho.unlink(missing_ok=True)
+            self._espera.pop(caminho.name, None)
+            return
+        if aviso is not None and not banco.entrega_anotar(tarefa, aviso):
+            self._recusada(caminho, tarefa)
+            return
+        falhas = self._espera.get(caminho.name, (0, 0.0))[0] + 1
+        self._espera[caminho.name] = (falhas, time.monotonic() + min(3600, 30 * 2 ** min(falhas, 7)))
+
+    @staticmethod
+    def _a_entregar(pedido: dict, confirmados: set[str]):
+        for tipo, lote in pedido['arquivos'].items():
+            for relativo, esperado in lote.items():
+                if relativo not in confirmados and not _parte_do_agrupado_fora(relativo, TIPOS_NFE.get(tipo)):
+                    yield relativo, esperado, tipo
+
+    def _recusada(self, caminho: Path, tarefa: dict) -> None:
+        """O banco não autorizou. Escritório suspenso: o pedido espera a liberação. Encerrado: sai da fila."""
+        motivo = self._motivo(tarefa) if self._motivo else None
+        if motivo == 'entregue':  # só a resposta da última confirmação tinha se perdido
+            caminho.unlink(missing_ok=True)
+        elif motivo in ('cancelada', 'inexistente', 'tentativa'):
+            self._suspender(caminho)
 
     def _processar_pedido(self, caminho: Path, atualizar) -> None:
         # A cópia periódica e o envio por tarefa não podem criar o mesmo nome simultaneamente.
@@ -216,7 +332,7 @@ class EntregaDrive:
         if pedido['destino'] != self.destino:
             log.warning('Destino da entrega %s mudou. Confira o destino antes de reenviar.', tarefa['id'])
             falha = deepcopy(campos)
-            falha.update(status='erro', mensagem='O destino do Drive mudou durante a entrega.')
+            falha.update(status='erro', mensagem=DESTINO_MUDOU)
             for tipo in arquivos:
                 falha['detalhes'][tipo].update(situacao='erro', mensagem=falha['mensagem'])
             if atualizar(tarefa, falha):
@@ -278,7 +394,10 @@ class EntregaDrive:
         if (tipo_nfe and drive_pdfs.AGRUPADO_NFE_ATF and len(partes) >= 4 and partes[-1].endswith('.pdf')
                 and partes[-2] == 'PDF'):
             self._verificar_geracao(partes, esperado, tipo_nfe)
-        pasta = subpasta_existente_validada(self.raiz, *partes[:-1])
+        try:
+            pasta = subpasta_existente_validada(self.raiz, *partes[:-1])
+        except FileNotFoundError as erro:
+            raise ArquivoLocalMudou(f'A pasta do arquivo não existe mais: {relativo}') from erro
         origem = arquivo_validado(pasta, partes[-1])
         remota = f'{self.destino}/{PurePosixPath(*partes[:-1]).as_posix()}'
         atuais = listar_arquivos_remotos(remota).get(origem.name, [])
@@ -289,13 +408,16 @@ class EntregaDrive:
             if substituicao_pendente(pasta.parent.parent, tipo_nfe, trecho):
                 raise ReconciliacaoPendente(relativo)
         if atuais:
-            raise ConflitoDrive(relativo)
+            raise ConflitoDrive(relativo, next((md5 for md5 in atuais if md5 != esperado), ''))
         # Uma nova coleta pode substituir o arquivo ativo enquanto o rclone abre a origem.
         with TemporaryDirectory(dir=self.diagnostico, prefix='.v2-envio-') as temporaria:
             copia = Path(temporaria) / origem.name
-            copyfile(origem, copia)
+            try:
+                copyfile(origem, copia)
+            except FileNotFoundError as erro:
+                raise ArquivoLocalMudou(f'O arquivo não existe mais: {relativo}') from erro
             if assinatura(copia) != esperado:
-                raise ValueError(f'Os bytes locais mudaram desde a coleta: {relativo}')
+                raise ArquivoLocalMudou(f'Os bytes locais mudaram desde a coleta: {relativo}')
             rclone('copyto', '--immutable', '--checksum', '--drive-skip-shortcuts', str(copia), f'{remota}/{origem.name}')
         if listar_arquivos_remotos(remota).get(origem.name, []) != [esperado]:
             raise ValueError(f'O arquivo não foi confirmado no Drive: {relativo}')

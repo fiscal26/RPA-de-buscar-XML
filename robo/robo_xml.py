@@ -1079,6 +1079,8 @@ class Portal:
             "/rest/v1/rpc/xml_devolver_tarefa_reservada", "/rest/v1/rpc/xml_atf_reservar_lote",
             "/rest/v1/rpc/xml_renovar_reservas_atf", "/rest/v1/rpc/xml_mei_registrar_tarefa_reservada",
             "/rest/v1/rpc/xml_mei_registrar_contexto", "/rest/v1/rpc/xml_nfe_confirmar", "/rest/v1/rpc/xml_nfe_devolver",
+            "/rest/v1/rpc/xml_entrega_registrar", "/rest/v1/rpc/xml_entrega_autorizar",
+            "/rest/v1/rpc/xml_entrega_confirmar", "/rest/v1/rpc/xml_entrega_anotar",
         ):
             raise ContratoPortalIndisponivel(f"Função {caminho.rsplit('/', 1)[-1]} indisponível. Confira o banco e a migração de integração.")
         if r.status_code >= 300:
@@ -1123,6 +1125,26 @@ class Portal:
         })
         return resposta.json() is True
 
+    # Registro de entrega (PO-78-31): a coleta termina no banco e a entrega no Drive segue sem ocupar a vaga dela.
+    def _entrega(self, funcao: str, tarefa: dict, **campos) -> bool:
+        return self._r("POST", f"/rest/v1/rpc/xml_entrega_{funcao}", json={
+            "p_tarefa": tarefa["id"], "p_tentativa": tarefa["tentativa_id"], **campos}).json() is True
+
+    def entrega_registrar(self, tarefa: dict, campos: dict, lista: list[dict]) -> bool | None:
+        """True: registrada. False: a tentativa não vale mais. None: o banco ainda não tem o registro de entrega."""
+        try:
+            return self._entrega("registrar", tarefa, p_campos=campos, p_arquivos=lista)
+        except ContratoPortalIndisponivel:
+            return None
+
+    def entrega_autorizar(self, tarefa: dict) -> bool:
+        return self._entrega("autorizar", tarefa)
+
+    def entrega_confirmar(self, tarefa: dict, caminho: str, md5: str) -> bool:
+        return self._entrega("confirmar", tarefa, p_caminho=caminho, p_md5=md5)
+
+    def entrega_anotar(self, tarefa: dict, mensagem: str, caminho: str | None = None) -> bool:
+        return self._entrega("anotar", tarefa, p_mensagem=mensagem, p_caminho=caminho)
 
     def avisar_mei(self, ie: str, *, org_id: str | None = None) -> dict:
         """Pede ao portal que confira os limites desse MEI e mande o alerta à equipe (sem esperar o dia seguinte)."""
@@ -1159,7 +1181,8 @@ class Portal:
                        json={"p_orgs": list(marcas), "p_suspensas_em": list(marcas.values())}).json()
 
     def motivo_recusa(self, tarefa: dict) -> str | None:
-        """Por que a tentativa foi recusada (Spec 01, C-3): tentativa, escritorio_inativo, cancelada, inexistente."""
+        """Por que a tentativa foi recusada (Spec 01, C-3): tentativa, escritorio_inativo, cancelada, inexistente,
+        entregue (a entrega já terminou)."""
         return self._r("POST", "/rest/v1/rpc/xml_tarefa_motivo_recusa",
                        json={"p_tarefa": tarefa["id"], "p_tentativa": tarefa.get("tentativa_id")}).json()
 
@@ -1430,7 +1453,8 @@ class Robo:
 
     def _enviar_drive(self):
         while not self.parar:
-            self.entrega_drive.processar(self.portal.atualizar_tarefa_reservada, motivo=self.portal.motivo_recusa)
+            self.entrega_drive.processar(self.portal.atualizar_tarefa_reservada, motivo=self.portal.motivo_recusa,
+                                         banco=self.portal)
             time.sleep(15)
 
     def _renovar_atf(self):
@@ -1846,6 +1870,10 @@ class Robo:
                 aceito = self.portal.atualizar_tarefa_reservada(t, campos)
             else:
                 aceito = True
+                try:  # já libera a próxima competência, mesmo com o envio de outro pedido em andamento
+                    publicador.levar_ao_banco(f"{tentativa}.json", self.portal)
+                except Exception as erro:
+                    log.warning("Entrega da tarefa %s ainda não registrada no portal (tenta de novo): %s", t["id"], erro)
         else:
             aceito = self.portal.atualizar_tarefa_reservada(t, campos)
         # Uma falha posterior não deve repetir o retorno de uma tentativa encerrada.

@@ -15,7 +15,6 @@ const { pgcrypto } = require("@electric-sql/pglite/contrib/pgcrypto");
 const schema = fs.readFileSync(path.join(__dirname, "../supabase/schema.sql"), "utf8");
 const A = "00000000-0000-4000-8000-0000000000a1";
 const ADMIN = "00000000-0000-4000-8000-00000000ad01";
-const D2 = "D2 ainda não implementado (xml_entrega_registrar/autorizar/confirmar e a situação 'entregando')";
 const ENT = { caminho: "caminho", md5: "md5", estado: "estado" };
 const auth = `create schema auth; create table auth.users(id uuid primary key);
   create role anon; create role authenticated; create role service_role bypassrls;
@@ -76,7 +75,7 @@ test("E1 (reprodução no banco atual): coleta terminada esperando o Drive, rese
   } finally { await db.close(); }
 });
 
-test("E1: com o registro de entrega, a competência seguinte avança, a primeira não é recapturada e a entrega conclui", { todo: D2 }, async () => {
+test("E1: com o registro de entrega, a competência seguinte avança, a primeira não é recapturada e a entrega conclui", async () => {
   const db = await banco();
   try {
     const ag0 = await agendar(db, mes(1)); const ag1 = await agendar(db, mes(0));
@@ -100,7 +99,7 @@ test("E1: com o registro de entrega, a competência seguinte avança, a primeira
   } finally { await db.close(); }
 });
 
-test("E4: confirmação e registro tardios de tentativa antiga são recusados sem mudar a linha", { todo: D2 }, async () => {
+test("E4: confirmação e registro tardios de tentativa antiga são recusados sem mudar a linha", async () => {
   const db = await banco();
   try {
     const [t0] = await doAgendamento(db, await agendar(db, mes(0)));
@@ -118,7 +117,7 @@ test("E4: confirmação e registro tardios de tentativa antiga são recusados se
   } finally { await db.close(); }
 });
 
-test("E6: 500 arquivos com 1 em conflito: 499 confirmados, a tarefa não conclui e a coleta seguinte está livre", { todo: D2 }, async () => {
+test("E6: 500 arquivos com 1 em conflito: 499 confirmados, a tarefa não conclui e a coleta seguinte está livre", async () => {
   const db = await banco();
   try {
     const [t0] = await doAgendamento(db, await agendar(db, mes(1)));
@@ -135,7 +134,7 @@ test("E6: 500 arquivos com 1 em conflito: 499 confirmados, a tarefa não conclui
   } finally { await db.close(); }
 });
 
-test("E10: pedido novo da mesma pasta espera a entrega ativa; nunca duas entregas ativas no mesmo caminho", { todo: D2 }, async () => {
+test("E10: pedido novo da mesma pasta espera a entrega ativa; nunca duas entregas ativas no mesmo caminho", async () => {
   const db = await banco();
   try {
     const ag0 = await agendar(db, mes(0));
@@ -156,7 +155,7 @@ test("E10: pedido novo da mesma pasta espera a entrega ativa; nunca duas entrega
   } finally { await db.close(); }
 });
 
-test("E12: indicação MEI vale em 'entregando', uma vez só", { todo: D2 }, async () => {
+test("E12: indicação MEI vale em 'entregando', uma vez só", async () => {
   const db = await banco();
   try {
     const [t0] = await doAgendamento(db, await agendar(db, mes(0)));
@@ -178,7 +177,7 @@ test("E12: indicação MEI vale em 'entregando', uma vez só", { todo: D2 }, asy
   } finally { await db.close(); }
 });
 
-test("E14: cancelar em 'entregando': nada mais é autorizado; a entrega de outro pedido continua", { todo: D2 }, async () => {
+test("E14: cancelar em 'entregando': nada mais é autorizado; a entrega de outro pedido continua", async () => {
   const db = await banco();
   try {
     const ag0 = await agendar(db, mes(1)); const ag1 = await agendar(db, mes(0));
@@ -199,7 +198,7 @@ test("E14: cancelar em 'entregando': nada mais é autorizado; a entrega de outro
   } finally { await db.close(); }
 });
 
-test("E17: reprocessamento automático sai na passagem para 'entregando', só com os serviços que falharam", { todo: D2 }, async () => {
+test("E17: reprocessamento automático sai na passagem para 'entregando', só com os serviços que falharam", async () => {
   const db = await banco(15);
   try {
     const ag = await agendar(db, mes(0), ["nfe_saida", "nfe_entrada"]);

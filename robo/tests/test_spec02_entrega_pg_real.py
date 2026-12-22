@@ -20,12 +20,9 @@ import pytest
 
 PG = Path("/var/tmp/lvlab/pg17/bin")
 SCHEMA = Path(__file__).resolve().parents[2] / "web" / "supabase" / "schema.sql"
-D2 = "D2 ainda não implementado (xml_entrega_registrar/confirmar e a situação 'entregando')"
-pytestmark = [pytest.mark.skipif(not (PG / "postgres").is_file(), reason="PostgreSQL de laboratório ausente"),
-              pytest.mark.xfail(strict=True, reason=D2)]
+pytestmark = pytest.mark.skipif(not (PG / "postgres").is_file(), reason="PostgreSQL de laboratório ausente")
 A = "00000000-0000-4000-8000-0000000000a1"
 AUTH = """create schema auth; create table auth.users(id uuid primary key);
-create role anon; create role authenticated; create role service_role bypassrls;
 create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;"""
 
 
@@ -47,6 +44,8 @@ def pg():
                       "-o", f"-k {sock} -c listen_addresses='' -c deadlock_timeout=200ms"])
     assert r.returncode == 0, r.stderr
     try:
+        # papéis valem para o servidor inteiro, não por banco: criados uma vez só
+        _psql(sock, "postgres", "create role anon; create role authenticated; create role service_role bypassrls;")
         yield sock
     finally:
         _como_nobody([str(PG / "pg_ctl"), "-D", str(dados), "-m", "immediate", "stop"])

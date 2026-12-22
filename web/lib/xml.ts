@@ -56,8 +56,9 @@ type TarefaBase = { status: string; mensagem?: string; detalhes?: Record<string,
 export function situacaoTarefa(t: TarefaBase, tipo: string): { chave: string; mensagem: string } {
   const d = t.detalhes?.[tipo];
   const emCurso = t.status === "pendente" || t.status === "processando";
+  const aberta = EM_ANDAMENTO.includes(t.status);
   // a empresa já terminou, mas o serviço ficou "fazendo/aguardando": a execução parou no meio
-  if (d?.situacao && (emCurso || !SITUACOES_ABERTAS.includes(d.situacao))) return { chave: d.situacao, mensagem: d.mensagem ?? "" };
+  if (d?.situacao && (aberta || !SITUACOES_ABERTAS.includes(d.situacao))) return { chave: d.situacao, mensagem: d.mensagem ?? "" };
   if (emCurso) return { chave: "fila", mensagem: "" };
   if (t.status === "cancelado") return { chave: "cancelado", mensagem: "" };
   if (d && ((d.arquivos ?? 0) > 0 || (d.repetidos ?? 0) > 0)) return { chave: "concluido", mensagem: "" };
@@ -84,6 +85,7 @@ function motivoDoTipo(t: TarefaBase, tipo: string): string {
 export const STATUS: Record<string, { nome: string; classe: string }> = {
   pendente: { nome: "Na fila", classe: "st-fila" },
   processando: { nome: "Em andamento", classe: "st-fila" },
+  entregando: { nome: "Aguardando o Drive", classe: "st-alerta" },
   concluido: { nome: "Concluído", classe: "st-ok" },
   sem_notas: { nome: "Sem movimento", classe: "st-neutro" },
   senha_invalida: { nome: "Login recusado", classe: "st-erro" },
@@ -92,4 +94,4 @@ export const STATUS: Record<string, { nome: string; classe: string }> = {
   fora_do_ar: { nome: "Fora do ar", classe: "st-alerta" },
   cancelado: { nome: "Cancelado", classe: "st-neutro" },
 };
-export const EM_ANDAMENTO = ["pendente", "processando"];
+export const EM_ANDAMENTO = ["pendente", "processando", "entregando"];

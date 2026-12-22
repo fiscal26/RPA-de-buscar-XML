@@ -8,7 +8,7 @@ import { clienteAdmin } from "@/lib/supabase/admin";
 import { lerPlanilha } from "@/lib/planilha";
 import { cifrarSenha } from "@/lib/cripto";
 import { normalizarDocumento, normalizarIe } from "@/lib/documentos";
-import { IDS_TIPOS } from "@/lib/xml";
+import { EM_ANDAMENTO, IDS_TIPOS } from "@/lib/xml";
 import { carregarSelecaoSefaz } from "@/lib/cadastro-sefaz";
 import { corrigirNome } from "@/lib/nomes";
 
@@ -215,7 +215,7 @@ export async function renomearEmpresa(_: EstadoRenomear, form: FormData): Promis
     const db = clienteAdmin();
     const { error } = await db.from("xml_nfse_empresas").update({ nome, nome_fixo: true, atualizado_em: new Date().toISOString() }).eq("id", id);
     if (error) return { erro: `Não consegui renomear: ${error.message}` };
-    await db.from("xml_tarefas").update({ nome }).eq("nfse_empresa_id", id).in("status", ["pendente", "processando"]);
+    await db.from("xml_tarefas").update({ nome }).eq("nfse_empresa_id", id).in("status", EM_ANDAMENTO);
     revalidatePath("/painel", "layout");
     return { ok: nome };
   }
@@ -227,7 +227,7 @@ export async function renomearEmpresa(_: EstadoRenomear, form: FormData): Promis
   if (error) return { erro: `Não consegui renomear: ${error.message}` };
   // o que ainda vai rodar e o monitoramento MEI passam a usar o nome novo
   await Promise.all([
-    db.from("xml_tarefas").update({ nome }).eq("empresa_id", id).in("status", ["pendente", "processando"]),
+    db.from("xml_tarefas").update({ nome }).eq("empresa_id", id).in("status", EM_ANDAMENTO),
     db.from("xml_mei_meses").update({ nome }).eq("org_id", empresa.org_id).eq("ie", empresa.ie),
   ]);
   revalidatePath("/painel", "layout");

@@ -4,6 +4,7 @@ import ProgressoTarefas from "@/components/ui/ProgressoTarefas";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import AutoRefresh from "@/components/AutoRefresh";
+import BotaoConfirmar from "@/components/ui/BotaoConfirmar";
 import { contexto } from "@/lib/sessao";
 import { competenciaBR, dataHoraBR } from "@/lib/documentos";
 import { ORDEM_TAREFAS, SITUACAO, SITUACOES_ABERTAS, expandirTipos, situacaoTarefa } from "@/lib/xml";
@@ -60,6 +61,7 @@ export default async function DetalheAgendamento({ params, searchParams }: {
   const abertas = todas.filter((c) => SITUACOES_ABERTAS.includes(c.chave)).length;
   const feitas = todas.length - abertas;
   const pendentes = empresas.filter((t) => t.status === "pendente").length;
+  const entregando = empresas.filter((t) => t.status === "entregando").length;
   const cancelar = cancelarAgendamento.bind(null, id);
 
   return (
@@ -83,7 +85,14 @@ export default async function DetalheAgendamento({ params, searchParams }: {
           title="As mesmas empresas e serviços, com a senha em branco (o portal já tem a senha guardada)">
           Baixar a planilha
         </a>
-        {pendentes > 0 && (
+        {entregando > 0 ? (
+          <form action={cancelar}>
+            <BotaoConfirmar className="perigo" titulo="Cancelar este agendamento?" confirmar="Cancelar agendamento" desistir="Manter" andamento="Cancelando..."
+              texto={`${pendentes > 0 ? `${pendentes === 1 ? "1 empresa não será coletada" : `${pendentes} empresas não serão coletadas`} e ` : ""}${entregando === 1 ? "1 empresa deixa" : `${entregando} empresas deixam`} de esperar o Drive. O que já foi salvo não é apagado e ainda pode aparecer no Drive.`}>
+              Cancelar agendamento
+            </BotaoConfirmar>
+          </form>
+        ) : pendentes > 0 && (
           <form action={cancelar}>
             <button type="submit" className="perigo">
               {pendentes === 1 ? "Cancelar a empresa que não começou" : `Cancelar as ${pendentes} empresas que não começaram`}
