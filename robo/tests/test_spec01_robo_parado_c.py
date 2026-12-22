@@ -80,9 +80,6 @@ def _casa(tmp_path: Path) -> Path:
 
 
 @rclone_real
-@pytest.mark.xfail(strict=True, reason="C13 (defeito do papel A, refeito pela unidade real): com o robô parado há 15 min "
-                   "e sem decisão atual do banco ao alcance do timer, a unidade envia arquivo novo do escritório "
-                   "suspenso no portal (PO-78-28; ADR 001 §4)")
 def test_c13_robo_parado_e_banco_fora_do_alcance_nada_novo_sai(tmp_path):
     raiz, destino = tmp_path / "raiz", tmp_path / "drive"
     raiz.mkdir()
@@ -184,8 +181,6 @@ def _copias_dos_reativados(raiz: Path, monkeypatch) -> list[str]:
     return copiados
 
 
-@pytest.mark.xfail(strict=True, reason="C13-P2-01: escritório suspenso e depois excluído some da consulta de suspensos e "
-                   "é tratado como reativado; o que ficou retido dele vai ao Drive")
 def test_c13_escritorio_suspenso_e_excluido_nao_vira_reativado(tmp_path, monkeypatch):
     raiz = tmp_path / "raiz"
     raiz.mkdir()
@@ -199,8 +194,6 @@ def test_c13_escritorio_suspenso_e_excluido_nao_vira_reativado(tmp_path, monkeyp
     assert _copias_dos_reativados(raiz, monkeypatch) == [], "escritório excluído recebeu a cópia de reativado"
 
 
-@pytest.mark.xfail(strict=True, reason="C13-P2-02: a consulta de suspensos não pagina nem confere o total; acima do "
-                   "limite de linhas do PostgREST a lista vem truncada e o suspenso que ficou de fora vira reativado")
 def test_c13_lista_de_suspensos_truncada_pelo_postgrest_nao_libera_ninguem(tmp_path, monkeypatch):
     raiz = tmp_path / "raiz"
     raiz.mkdir()

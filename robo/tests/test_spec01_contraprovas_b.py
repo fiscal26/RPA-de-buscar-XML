@@ -136,7 +136,8 @@ def test_lista_com_gerado_em_sem_fuso_nao_derruba_a_copia(tmp_path):
     """gerado_em sem fuso (naive) e agora com fuso: a subtração levanta TypeError fora do tratamento."""
     diag = tmp_path / "_diagnostico"
     diag.mkdir()
-    (diag / suspensos.LISTA).write_text(json.dumps({"gerado_em": "2026-12-18T10:00:00", "suspensos": [ORG_A]}),
+    (diag / suspensos.LISTA).write_text(json.dumps({"gerado_em": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+                                                    "suspensos": [ORG_A]}),
                                         encoding="utf-8")
     assert suspensos.suspensos_para_copia(tmp_path) == [ORG_A]
 
@@ -363,7 +364,7 @@ def test_unidade_do_timer_com_conflito_imutavel_em_outro_escritorio_ainda_entreg
     guardado = _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
     conflito = _arquivo_do_escritorio(raiz, B, "substituido.xml")
     suspenso_ha_70_dias(raiz, [A])  # C10-P2-02: o guardado de 60 dias foi gravado durante a suspensão
-    suspensos.gravar(raiz, [], agora=AGORA)  # A reativado
+    suspensos.gravar(raiz, [])  # A reativado
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     limite = time.time() - 300
     os.utime(conflito, (limite, limite))
@@ -415,7 +416,7 @@ def test_reativado_com_acervo_grande_e_destino_lento_conclui_so_com_copia_integr
         os.utime(p, (antigo, antigo))
         guardados.append(p)
     suspenso_ha_70_dias(raiz, [A])  # C10-P2-02: o guardado de 60 dias foi gravado durante a suspensão
-    suspensos.gravar(raiz, [], agora=AGORA)
+    suspensos.gravar(raiz, [])
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
     destino = tmp_path / "drive"

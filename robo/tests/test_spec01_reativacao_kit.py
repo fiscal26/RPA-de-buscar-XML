@@ -146,6 +146,7 @@ def test_k02_suspenso_de_novo_entre_os_passos_nao_recebe_nem_conclui(raiz, tmp_p
     suspensos.gravar(raiz, [], agora=agora - timedelta(days=63))
     suspensos.gravar(raiz, [A], agora=agora - timedelta(days=62))
     suspensos.gravar(raiz, [], agora=agora - timedelta(minutes=30))  # reativado
+    suspensos.gravar(raiz, [], agora=agora)  # ciclo normal do robô: A segue ativo
     guardado = _arquivo_do_escritorio(raiz, A, "nota.xml", dias=40)
     destino = tmp_path / "drive"
     destino.mkdir()

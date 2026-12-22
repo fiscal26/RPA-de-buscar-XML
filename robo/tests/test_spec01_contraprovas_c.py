@@ -256,7 +256,7 @@ def test_cp_s2_lista_de_reserva_nao_confirma_suspensao_que_o_robo_nao_gravou(tmp
     class _Portal:
         confirmados = []
 
-        def escritorios_suspensos(self):
+        def situacao_escritorios(self):
             raise RuntimeError("banco fora do ar")
 
         def suspensoes_em_processamento(self):

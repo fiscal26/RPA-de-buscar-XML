@@ -1131,12 +1131,24 @@ class Portal:
             raise RuntimeError(f"alertas MEI -> {r.status_code}: {r.text[:200]}")
         return r.json()
 
-    def escritorios_suspensos(self) -> list[str]:
-        """PO-78-27: escritórios suspensos (nada novo vai ao Drive deles, nem pela cópia periódica)."""
-        linhas = self._r("GET", "/rest/v1/organizacoes", params={"select": "id", "ativo": "is.false"}).json()
-        if not isinstance(linhas, list):
-            raise RuntimeError("Resposta inesperada ao listar escritórios suspensos.")
-        return [linha["id"] for linha in linhas]
+    def situacao_escritorios(self) -> tuple[list[str], list[str]]:
+        """PO-78-27/28: (suspensos, ativos), a lista inteira ou erro. O PostgREST corta a resposta em 1000 linhas; um
+        suspenso cortado seria tratado como reativado (C13-P2-02), por isso o total é conferido."""
+        linhas, total = [], None
+        while total is None or len(linhas) < total:
+            r = self._r("GET", "/rest/v1/organizacoes", headers={"Prefer": "count=exact"},
+                        params={"select": "id,ativo", "order": "id", "limit": "1000", "offset": str(len(linhas))})
+            pagina, faixa = r.json(), r.headers.get("Content-Range", "").rpartition("/")[2]
+            if not isinstance(pagina, list) or not faixa.isdigit():
+                raise RuntimeError("Resposta inesperada ao listar a situação dos escritórios.")
+            total = int(faixa)
+            if not pagina:
+                break
+            linhas += pagina
+        por_id = {linha["id"]: linha["ativo"] for linha in linhas}
+        if len(linhas) != total or len(por_id) != total or not all(isinstance(a, bool) for a in por_id.values()):
+            raise RuntimeError(f"Lista de escritórios incompleta ({len(por_id)} de {total}).")
+        return [o for o, ativo in por_id.items() if not ativo], [o for o, ativo in por_id.items() if ativo]
 
     def suspensoes_em_processamento(self) -> list[str]:
         """PO-78-28: escritórios suspensos no portal cuja suspensão o robô ainda não confirmou como completa."""
@@ -1365,7 +1377,8 @@ class Robo:
         import suspensos
         try:  # tudo aqui dentro: uma exceção que escape derruba a thread do sinal de vida (C12-P2-02)
             raiz = self.cfg["pastas"]["destino"]
-            suspensos.gravar(raiz, self.portal.escritorios_suspensos())
+            fora, ativos = self.portal.situacao_escritorios()
+            suspensos.gravar(raiz, fora, ativos=ativos)
         except Exception as e:
             log.warning("Lista de escritórios suspensos não atualizada (vale a anterior): %s", e)
             return

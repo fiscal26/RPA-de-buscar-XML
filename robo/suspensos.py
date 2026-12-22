@@ -27,7 +27,8 @@ REATIVADOS = "drive-reativados.json"
 DESDE = "drive-suspensos-desde.json"  # quando cada escritório entrou na lista (janela da cópia ao reativar)
 JANELA_DIAS = 35  # a mesma do --max-age da cópia periódica (servidor/drive.sh)
 DESCONHECIDO = "desconhecido"  # início da suspensão não observado: cópia do reativado sem janela
-IDADE_AVISO_MINUTOS = 60
+VALIDADE_MINUTOS = 3  # o robô regrava a lista a cada 30 s; vencida, a cópia não roda (PO-78-28, S1)
+ADIANTADO_MINUTOS = 1  # tolerância para o relógio
 EXCLUSOES_COPIA = "drive-exclusoes.txt"  # o --exclude-from da cópia periódica (servidor/drive.sh)
 TRAVA_REGISTRO = "drive-suspensos.lock"  # robô (gravar) e timer (concluir) são processos diferentes (K-01)
 ESPERA_TRAVA_SEGUNDOS = 60
@@ -90,15 +91,19 @@ def ler(caminho: Path) -> dict | None:
         raise ListaSuspensosInvalida(f"Lista de suspensos corrompida: {erro}") from erro
 
 
-def gravar(raiz: str | Path, suspensos: list[str], agora: datetime | None = None) -> list[str]:
+def gravar(raiz: str | Path, suspensos: list[str], agora: datetime | None = None,
+           ativos: list[str] | None = None) -> list[str]:
     """Grava a lista (atômica, com data e hora). Devolve os escritórios reativados desde a lista anterior, que ficam
-    registrados para a cópia única sem a janela de idade. Uma lista anterior ilegível não inventa reativações."""
+    registrados para a cópia única sem a janela de idade. Uma lista anterior ilegível não inventa reativações.
+
+    `ativos` são os escritórios que o banco mostra liberados: só eles contam como reativados. Quem estava suspenso e
+    sumiu do banco (escritório excluído) continua na lista, e o que ficou retido não vai ao Drive (C13-P2-01)."""
     diag = _diagnostico(Path(raiz))
     with _trava_do_registro(diag):
-        return _gravar(diag, suspensos, agora)
+        return _gravar(diag, suspensos, agora, ativos)
 
 
-def _gravar(diag: Path, suspensos: list[str], agora: datetime | None) -> list[str]:
+def _gravar(diag: Path, suspensos: list[str], agora: datetime | None, ativos: list[str] | None) -> list[str]:
     caminho = arquivo_validado(diag, LISTA)
     novos = sorted({normalizar_id_contexto(x) for x in suspensos})
     lista_ilegivel = False
@@ -107,6 +112,9 @@ def _gravar(diag: Path, suspensos: list[str], agora: datetime | None) -> list[st
     except ListaSuspensosInvalida as erro:
         log.warning("Lista anterior de escritórios suspensos ilegível; nenhuma reativação deduzida: %s", erro)
         anterior, lista_ilegivel = None, True
+    if anterior and ativos is not None:
+        liberados = {normalizar_id_contexto(x) for x in ativos}
+        novos = sorted(set(novos) | (set(anterior["suspensos"]) - liberados))
     reativados = sorted(set(anterior["suspensos"]) - set(novos)) if anterior else []
     momento = (agora or datetime.now(timezone.utc)).isoformat()
     desde = _ler_mapa(arquivo_validado(diag, DESDE), "desde")
@@ -142,12 +150,25 @@ def _gravar(diag: Path, suspensos: list[str], agora: datetime | None) -> list[st
     return reativados
 
 
+def _conferir_validade(lista: dict, agora: datetime) -> None:
+    gerado = datetime.fromisoformat(lista["gerado_em"])
+    if gerado.tzinfo is None:  # B9-06: o robô grava em UTC; sem fuso (edição manual), lê como UTC
+        gerado = gerado.replace(tzinfo=timezone.utc)
+    minutos = (agora - gerado).total_seconds() / 60
+    if not -ADIANTADO_MINUTOS <= minutos <= VALIDADE_MINUTOS:
+        raise ListaSuspensosInvalida(f"Lista de escritórios suspensos fora da validade ({lista['gerado_em']}): o robô "
+                                     "está parado ou o banco não responde. Nada vai ao Drive até a lista ser refeita.")
+
+
 def suspensos_para_copia(raiz: str | Path, agora: datetime | None = None) -> list[str] | None:
-    """Lista que a cópia periódica deve respeitar (C-01b 27-3):
-    - lista válida: usada e guardada como a última válida;
-    - lista ilegível: vale a última válida, com aviso; sem nenhuma válida, ListaSuspensosInvalida (não copia nada);
-    - lista ausente: vale a última válida; sem nenhuma, None (primeira implantação: copia normalmente, com aviso)."""
+    """Lista que a cópia ao Drive deve respeitar. Só vale a que o robô acabou de ler do banco (PO-78-28: sem uma decisão
+    atual, uma suspensão feita com o robô parado não seria vista e o escritório continuaria recebendo):
+    - lista válida e dentro da validade: usada e guardada como a última válida;
+    - lista ilegível ou ausente: a última válida, também só dentro da validade;
+    - sem nenhuma dentro da validade: ListaSuspensosInvalida (não copia nada; os arquivos ficam na VPS);
+    - nenhuma lista jamais gravada: None (primeira implantação: copia normalmente, com aviso)."""
     diag = _diagnostico(Path(raiz))
+    agora = agora or datetime.now(timezone.utc)
     ultima = arquivo_validado(diag, ULTIMA_VALIDA)
     try:
         atual = ler(arquivo_validado(diag, LISTA))
@@ -155,6 +176,7 @@ def suspensos_para_copia(raiz: str | Path, agora: datetime | None = None) -> lis
         reserva = ler(ultima)
         if reserva is None:
             raise
+        _conferir_validade(reserva, agora)
         log.warning("Lista de suspensos ilegível; usando a última válida (%s): %s", reserva["gerado_em"], erro)
         return reserva["suspensos"]
     if atual is None:
@@ -163,14 +185,10 @@ def suspensos_para_copia(raiz: str | Path, agora: datetime | None = None) -> lis
             log.warning("Lista de escritórios suspensos ainda não gravada pelo robô (primeira implantação): "
                         "a cópia segue sem exclusão por suspensão.")
             return None
+        _conferir_validade(reserva, agora)
         log.warning("Lista de escritórios suspensos ausente; usando a última válida (%s).", reserva["gerado_em"])
         return reserva["suspensos"]
-    gerado = datetime.fromisoformat(atual["gerado_em"])
-    if gerado.tzinfo is None:  # B9-06: o robô grava em UTC; sem fuso (edição manual), lê como UTC e não derruba a cópia
-        gerado = gerado.replace(tzinfo=timezone.utc)
-    idade = (agora or datetime.now(timezone.utc)) - gerado
-    if idade.total_seconds() > IDADE_AVISO_MINUTOS * 60:
-        log.warning("Lista de escritórios suspensos com %d min (o robô está parado?).", idade.total_seconds() // 60)
+    _conferir_validade(atual, agora)
     gravar_json_atomico(ultima, atual)
     return atual["suspensos"]
 

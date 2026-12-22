@@ -101,8 +101,8 @@ class _Portal:
     def __init__(self, suspensos_banco, pendentes):
         self.suspensos_banco, self.pendentes, self.confirmados = suspensos_banco, pendentes, []
 
-    def escritorios_suspensos(self):
-        return self.suspensos_banco
+    def situacao_escritorios(self):
+        return self.suspensos_banco, [o for o in (A, B) if o not in self.suspensos_banco]
 
     def suspensoes_em_processamento(self):
         if isinstance(self.pendentes, Exception):

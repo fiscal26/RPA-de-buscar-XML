@@ -142,17 +142,30 @@ def test_lista_ausente_depois_de_uma_valida_mantem_a_ultima(raiz):
     assert suspensos.suspensos_para_copia(raiz, agora=AGORA) == [A]
 
 
-def test_lista_antiga_avisa_que_o_robo_pode_estar_parado(raiz, caplog):
+# Contrato alterado pela PO-78-28 em 22/12/2026 (antes: a lista antiga valia por qualquer tempo, só com aviso). Com o robô
+# parado, uma suspensão feita no portal não chega à lista: sem uma lista atual, nada vai ao Drive.
+@pytest.mark.parametrize("idade, vale", [(timedelta(0), True), (timedelta(minutes=3), True),
+                                         (timedelta(minutes=3, seconds=1), False), (timedelta(hours=2), False),
+                                         (timedelta(minutes=-1), True), (timedelta(minutes=-1, seconds=-1), False)])
+@pytest.mark.parametrize("origem", ["lista", "ultima-valida-lista-ausente", "ultima-valida-lista-ilegivel"])
+def test_lista_so_vale_dentro_da_validade(raiz, idade, vale, origem):
     suspensos.gravar(raiz, [A], agora=AGORA)
-    assert suspensos.suspensos_para_copia(raiz, agora=AGORA + timedelta(hours=2)) == [A]
-    assert "robô está parado" in caplog.text
+    if origem != "lista":
+        suspensos.suspensos_para_copia(raiz, agora=AGORA)
+        lista = raiz / "_diagnostico" / suspensos.LISTA
+        lista.unlink() if origem.endswith("ausente") else lista.write_text("{corrompido")
+    if vale:
+        assert suspensos.suspensos_para_copia(raiz, agora=AGORA + idade) == [A]
+    else:
+        with pytest.raises(suspensos.ListaSuspensosInvalida, match="fora da validade"):
+            suspensos.suspensos_para_copia(raiz, agora=AGORA + idade)
 
 
 # --------------------------------------------------------------------- timer: suspenso não vai, ativo vai
 def test_timer_nao_copia_a_pasta_v2_do_suspenso_e_copia_a_dos_demais(raiz):
     a = _arquivo_do_escritorio(raiz, A, "a.xml")
     b = _arquivo_do_escritorio(raiz, B, "b.xml")
-    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspensos.gravar(raiz, [A])
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
     enviados = _copia(raiz, _regras_do_timer(exclusoes), max_age_dias=35)
@@ -164,7 +177,7 @@ def test_timer_nao_copia_a_pasta_v2_do_suspenso_e_copia_a_dos_demais(raiz):
 
 def test_controle_sem_suspensao_o_timer_copia_os_dois(raiz):
     a = _arquivo_do_escritorio(raiz, A, "a.xml")
-    suspensos.gravar(raiz, [], agora=AGORA)
+    suspensos.gravar(raiz, [])
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
     assert a.relative_to(raiz).as_posix() in _copia(raiz, _regras_do_timer(exclusoes), max_age_dias=35)
@@ -196,7 +209,7 @@ def _preparar_reativacao(raiz):
     _arquivo_do_escritorio(raiz, A, "diag.xml")
     outro = _arquivo_do_escritorio(raiz, B, "b-antigo.xml", dias=60)
     suspenso_ha_70_dias(raiz, [A])  # o arquivo de 60 dias foi gravado durante a suspensão
-    suspensos.gravar(raiz, [], agora=AGORA)
+    suspensos.gravar(raiz, [])
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
     return antigo, outro, exclusoes
@@ -227,7 +240,7 @@ def test_falha_na_copia_do_reativado_mantem_pendente(raiz, monkeypatch):
 
 def test_suspenso_de_novo_antes_da_copia_nao_recebe(raiz, monkeypatch):
     _, _, exclusoes = _preparar_reativacao(raiz)
-    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspensos.gravar(raiz, [A])
     rclone = _Rclone(raiz)
     monkeypatch.setattr(drive_pdfs, "_rclone", rclone)
     assert drive_pdfs.copiar_reativados(raiz, "gdrive:X", exclusoes) == 0
@@ -260,10 +273,10 @@ def test_robo_mantem_a_lista_anterior_se_o_banco_falhar(raiz):
         def __init__(self):
             self.resposta = [A]
 
-        def escritorios_suspensos(self):
+        def situacao_escritorios(self):
             if isinstance(self.resposta, Exception):
                 raise self.resposta
-            return self.resposta
+            return self.resposta, [B]
     robo = robo_xml.Robo.__new__(robo_xml.Robo)
     robo.cfg, robo.portal = {"pastas": {"destino": str(raiz)}}, Portal()
     robo._gravar_suspensos()
@@ -273,17 +286,49 @@ def test_robo_mantem_a_lista_anterior_se_o_banco_falhar(raiz):
     assert (raiz / "_diagnostico" / suspensos.LISTA).read_bytes() == antes
 
 
-def test_portal_lista_os_suspensos_pelo_banco(monkeypatch):
+def _banco(monkeypatch, paginas):
+    """Cada item: (linhas, total no Content-Range)."""
     import robo_xml
-    pedidos = []
+    pedidos, fila = [], list(paginas)
 
     class R:
-        status_code = 200
-        text = ""
-        def json(self): return [{"id": A}]
-    monkeypatch.setattr(robo_xml.requests, "request", lambda metodo, url, **kw: pedidos.append((metodo, url, kw)) or R())
-    assert robo_xml.Portal("https://banco.invalid", "chave-ficticia").escritorios_suspensos() == [A]
-    assert pedidos[0][1].endswith("/rest/v1/organizacoes") and pedidos[0][2]["params"]["ativo"] == "is.false"
+        status_code, text = 200, ""
+
+        def __init__(self, linhas, total):
+            self.linhas, self.headers = linhas, {"Content-Range": f"0-0/{total}"}
+
+        def json(self): return self.linhas
+    monkeypatch.setattr(robo_xml.requests, "request",
+                        lambda metodo, url, **kw: pedidos.append((metodo, url, kw)) or R(*fila.pop(0)))
+    return robo_xml.Portal("https://banco.invalid", "chave-ficticia"), pedidos
+
+
+def test_portal_separa_suspensos_e_ativos_lendo_todas_as_paginas(monkeypatch):
+    portal, pedidos = _banco(monkeypatch, [([{"id": A, "ativo": False}], 2), ([{"id": B, "ativo": True}], 2)])
+    assert portal.situacao_escritorios() == ([A], [B])
+    assert all(url.endswith("/rest/v1/organizacoes") for _, url, _ in pedidos)
+    assert [kw["params"]["offset"] for _, _, kw in pedidos] == ["0", "1"]
+    assert pedidos[0][2]["headers"]["Prefer"] == "count=exact" and pedidos[0][2]["params"]["order"] == "id"
+
+
+@pytest.mark.parametrize("paginas", [
+    [([{"id": A, "ativo": False}], 2), ([], 2)],                              # acabou antes do total
+    [([{"id": A, "ativo": False}], 2), ([{"id": A, "ativo": False}], 2)],     # linha repetida, uma ficou de fora
+    [([{"id": A, "ativo": False}], "*")],                                     # sem total
+    [({"message": "erro"}, 1)],                                               # não é lista
+    [([{"id": A, "ativo": None}], 1)],                                        # situação desconhecida
+])
+def test_lista_incompleta_do_banco_nao_vale(monkeypatch, paginas):
+    portal, _ = _banco(monkeypatch, paginas)
+    with pytest.raises(RuntimeError):
+        portal.situacao_escritorios()
+
+
+def test_escritorio_excluido_do_banco_continua_fora_da_copia_e_so_o_ativo_e_reativado(raiz):
+    suspensos.gravar(raiz, [A, B], agora=AGORA)
+    assert suspensos.gravar(raiz, [], agora=AGORA, ativos=[B]) == [B]
+    assert suspensos.suspensos_para_copia(raiz, agora=AGORA) == [A]
+    assert suspensos.reativados_pendentes(raiz) == [B]
 
 
 # ------------------------------------------------------------------- C-3: motivo da recusa na entrega

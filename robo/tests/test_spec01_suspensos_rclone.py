@@ -68,7 +68,7 @@ def test_timer_real_nao_copia_o_suspenso_e_bate_com_o_emulador(raiz, tmp_path):
     a = _arquivo_do_escritorio(raiz, A, "a.xml")
     b = _arquivo_do_escritorio(raiz, B, "b.xml")
     velho = _arquivo_do_escritorio(raiz, B, "velho.xml", dias=60)
-    suspensos.gravar(raiz, [A], agora=AGORA)
+    suspensos.gravar(raiz, [A])
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
     _envelhecer_minutos(raiz)
@@ -85,7 +85,7 @@ def test_timer_real_nao_copia_o_suspenso_e_bate_com_o_emulador(raiz, tmp_path):
 
 def test_timer_real_sem_suspensao_copia_os_dois(raiz, tmp_path):
     a = _arquivo_do_escritorio(raiz, A, "a.xml")
-    suspensos.gravar(raiz, [], agora=AGORA)
+    suspensos.gravar(raiz, [])
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
     _envelhecer_minutos(raiz)
@@ -101,7 +101,7 @@ def test_reativacao_real_envia_o_guardado_alem_de_35_dias_so_do_reativado(raiz, 
     outro = _arquivo_do_escritorio(raiz, B, "b-antigo.xml", dias=60)
     excluido = _arquivo_do_escritorio(raiz, A, "excluido-por-plano.xml", dias=60)
     suspenso_ha_70_dias(raiz, [A])  # o guardado de 60 dias foi gravado durante a suspensão
-    suspensos.gravar(raiz, [], agora=AGORA)
+    suspensos.gravar(raiz, [])
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
     exclusoes.write_text(exclusoes.read_text() + f"/{excluido.relative_to(raiz).as_posix()}\n")
@@ -181,7 +181,7 @@ def test_unidade_com_conflito_imutavel_em_outro_escritorio_entrega_o_guardado_do
     guardado = _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
     conflito = _arquivo_do_escritorio(raiz, B, "substituido.xml")
     suspenso_ha_70_dias(raiz, [A])  # o guardado de 60 dias foi gravado durante a suspensão
-    suspensos.gravar(raiz, [], agora=AGORA)
+    suspensos.gravar(raiz, [])
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     _envelhecer_minutos(raiz)
     destino = tmp_path / "drive"
@@ -199,7 +199,7 @@ def test_reativado_com_conflito_imutavel_na_propria_pasta_conclui_e_entrega_o_re
     guardado = _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
     refeito = _arquivo_do_escritorio(raiz, A, "refeito.xml", dias=60)
     suspenso_ha_70_dias(raiz, [A])  # o guardado de 60 dias foi gravado durante a suspensão
-    suspensos.gravar(raiz, [], agora=AGORA)
+    suspensos.gravar(raiz, [])
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
     destino = tmp_path / "drive"
@@ -215,7 +215,7 @@ def test_reativado_com_conflito_imutavel_na_propria_pasta_conclui_e_entrega_o_re
 def test_reativado_com_erro_que_nao_e_conflito_fica_pendente(raiz, tmp_path):
     _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
     suspenso_ha_70_dias(raiz, [A])  # o guardado de 60 dias foi gravado durante a suspensão
-    suspensos.gravar(raiz, [], agora=AGORA)
+    suspensos.gravar(raiz, [])
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
     destino = tmp_path / "nao-e-pasta"
@@ -240,7 +240,7 @@ def test_falha_do_passo_dos_reativados_nao_impede_a_copia_periodica(raiz, tmp_pa
     b = _arquivo_do_escritorio(raiz, B, "b.xml")
     _arquivo_do_escritorio(raiz, A, "guardado.xml", dias=60)
     suspenso_ha_70_dias(raiz, [A])  # o guardado de 60 dias foi gravado durante a suspensão
-    suspensos.gravar(raiz, [], agora=AGORA)
+    suspensos.gravar(raiz, [])
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     _envelhecer_minutos(raiz)
     monkeypatch.setattr(drive_pdfs, "copiar_reativados", lambda *a: 1)
@@ -260,7 +260,7 @@ def test_copia_do_reativado_sem_o_limite_de_30_s_conclui(raiz, tmp_path, monkeyp
     antigo = time.time() - 60 * 86400
     os.utime(grande, (antigo, antigo))
     suspenso_ha_70_dias(raiz, [A])
-    suspensos.gravar(raiz, [], agora=AGORA)
+    suspensos.gravar(raiz, [])
     exclusoes = raiz / "_diagnostico" / "drive-exclusoes.txt"
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
     destino = tmp_path / "drive"
