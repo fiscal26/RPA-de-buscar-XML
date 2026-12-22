@@ -38,7 +38,7 @@ Module._load = function (pedido, pai, ...resto) {
 };
 const { alternarEscritorio } = require('../app/painel/equipe/actions.ts');
 const { default: Equipe } = require('../app/painel/equipe/page.tsx');
-const { copiaDriveParadaDesde } = require('../lib/suspensao.ts');
+const { consultaDriveFalhaDesde, copiaDriveParadaDesde } = require('../lib/suspensao.ts');
 
 const pedir = async (acao) => {
   const form = new FormData();
@@ -89,4 +89,13 @@ test('envio ao Drive parado: só depois de 30 min sem lista; robô antigo, que n
   assert.equal(copiaDriveParadaDesde(ha(30), agora), null);
   assert.equal(copiaDriveParadaDesde(ha(31), agora), ha(31).lista_drive_em);
   for (const info of [null, {}, { lista_drive_em: null }, { lista_drive_em: 'x' }]) assert.equal(copiaDriveParadaDesde(info, agora), null);
+});
+
+test('rotina de envio sem consultar o banco: avisa depois de 30 min, sem confundir com o envio parado', () => {
+  const agora = Date.parse('2026-12-22T12:00:00Z');
+  const quando = new Date(agora - 31 * 60_000).toISOString();
+  const info = { lista_drive_em: new Date(agora).toISOString(), consulta_drive_falha_desde: quando };
+  assert.equal(copiaDriveParadaDesde(info, agora), null);
+  assert.equal(consultaDriveFalhaDesde(info, agora), quando);
+  assert.equal(consultaDriveFalhaDesde({ consulta_drive_falha_desde: null }, agora), null);
 });

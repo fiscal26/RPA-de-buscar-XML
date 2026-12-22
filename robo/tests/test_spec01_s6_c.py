@@ -149,7 +149,6 @@ def _chegou(destino: Path, raiz: Path, arquivo: Path) -> bool:
 
 
 @precisa
-@pytest.mark.xfail(strict=True, reason="Oráculo 10 (PO-78-30): com o robô parado e o banco no ar, B não recebe nada hoje")
 def test_o10_robo_parado_banco_no_ar_suspenso_nao_recebe_e_o_vizinho_recebe(tmp_path):
     raiz, destino = tmp_path / "raiz", tmp_path / "drive"
     raiz.mkdir()
@@ -168,7 +167,6 @@ def test_o10_robo_parado_banco_no_ar_suspenso_nao_recebe_e_o_vizinho_recebe(tmp_
 
 
 @precisa
-@pytest.mark.xfail(strict=True, reason="Oráculo 11 (PO-78-30): com o banco de volta e o robô ainda parado, B não recebe hoje")
 def test_o11_robo_e_banco_parados_nada_sai_e_com_o_banco_de_volta_o_vizinho_recebe(tmp_path):
     raiz, destino = tmp_path / "raiz", tmp_path / "drive"
     raiz.mkdir()
@@ -193,7 +191,6 @@ def test_o11_robo_e_banco_parados_nada_sai_e_com_o_banco_de_volta_o_vizinho_rece
 
 
 @precisa
-@pytest.mark.xfail(strict=True, reason="Oráculo 12 (PO-78-30): reativação com o robô parado não segue pelo timer hoje")
 def test_o12_reativacao_com_o_robo_parado_segue_pelo_timer_uma_vez(tmp_path):
     raiz, destino = tmp_path / "raiz", tmp_path / "drive"
     raiz.mkdir()
@@ -212,8 +209,6 @@ def test_o12_reativacao_com_o_robo_parado_segue_pelo_timer_uma_vez(tmp_path):
 
 
 @precisa
-@pytest.mark.xfail(strict=True, reason="Oráculo 14 (S6): a consulta do robô que começou antes e terminou depois da do timer "
-                   "sobrescreve a lista (hoje o timer nem consulta)")
 def test_o14_consulta_antiga_que_termina_depois_nao_vence_a_nova(tmp_path, monkeypatch):
     raiz, destino = tmp_path / "raiz", tmp_path / "drive"
     raiz.mkdir()

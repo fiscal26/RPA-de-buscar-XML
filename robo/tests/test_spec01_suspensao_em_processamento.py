@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -179,6 +180,7 @@ def test_banco_lento_na_lista_de_suspensos_nao_atrasa_o_sinal_de_vida(raiz, monk
 
     import robo_xml
     robo = _robo(raiz, _Portal([], []))
+    robo.partida, robo.entrega_drive = "partida", object()
     robo.nome, robo.chrome_ok, robo.tarefas_atuais, robo.ultimo_sinal, robo.parar = "vps", True, [], 0.0, False
     sinais, solta, dentro = [], threading.Event(), threading.Event()
     robo.portal.sinal = lambda nome, info: sinais.append(info)
@@ -202,51 +204,23 @@ def test_banco_lento_na_lista_de_suspensos_nao_atrasa_o_sinal_de_vida(raiz, monk
         assert not t.is_alive()
 
 
-def test_lista_boa_atualiza_a_hora_informada_ao_portal_e_falha_do_banco_nao(raiz):
-    portal = _Portal([], [])
-    robo = _robo(raiz, portal)
-    robo.lista_drive_em = "antes"
-    portal.situacao_escritorios = lambda: (_ for _ in ()).throw(RuntimeError("banco fora"))
-    robo._gravar_suspensos()
-    assert robo.lista_drive_em == "antes"
-    del portal.situacao_escritorios
-    robo._gravar_suspensos()
-    assert robo.lista_drive_em != "antes"
+def test_portal_recebe_a_hora_da_lista_em_disco_seja_quem_for_que_a_gravou(raiz):
+    """PO-78-30: a rotina de envio grava a mesma lista; o aviso "envio parado" só vale se ninguém conseguiu gravar."""
+    robo = _robo(raiz, _Portal([], []))
+    robo.partida, robo.entrega_drive = "partida", object()
+    assert robo._situacao_do_envio() == {"lista_drive_em": "partida", "consulta_drive_falha_desde": "partida"}
+    agora = datetime.now(timezone.utc)
+    suspensos.gravar(raiz, [], agora=agora)
+    suspensos.registrar_consulta(raiz, falhou=False, agora=agora)
+    assert robo._situacao_do_envio() == {"lista_drive_em": agora.isoformat(), "consulta_drive_falha_desde": None}
+    robo.entrega_drive = None
+    assert robo._situacao_do_envio() == {}, "sem Drive instalado não há o que avisar"
 
 
-# ------------------------------------------------- revisor C (C11, K-03 agravado): exclusões refeitas antes da cópia
-def _passos_da_unidade() -> list[str]:
-    """Os passos ExecStartPre/ExecStart de drive.sh, na ordem do systemd, como 'exclusoes', 'reativados' ou 'copia'."""
-    passos = []
-    for linha in DRIVE_SH.read_text(encoding="utf-8").splitlines():
-        if linha.startswith("ExecStartPre=") and "--exclusoes-copia" in linha:
-            passos.append("exclusoes")
-        elif linha.startswith("ExecStartPre=") and "--reativados" in linha:
-            passos.append("reativados")
-        elif linha.startswith("ExecStart=") and "/usr/bin/rclone copy" in linha:
-            passos.append("copia")
-    return passos
-
-
-def test_exclusoes_sao_refeitas_logo_antes_da_copia_periodica():
-    passos = _passos_da_unidade()
-    assert passos == ["exclusoes", "reativados", "exclusoes", "copia"], passos
-
-
-@rclone_real
-def test_suspenso_durante_a_copia_do_reativado_nao_entra_na_copia_periodica(raiz, tmp_path):
-    """A cópia do reativado não tem limite de tempo; a lista pode mudar enquanto ela roda. A cópia periódica do
-    mesmo disparo já respeita a lista nova (a janela de "Suspensão em processamento" não cresce com ela)."""
-    suspensos.gravar(raiz, [])
-    nota = _arquivo_do_escritorio(raiz, A, "nota.xml", dias=1)
-    destino = tmp_path / "drive"
-    destino.mkdir()
-    for passo in _passos_da_unidade():
-        if passo == "exclusoes":
-            drive_pdfs.escrever_exclusoes_copia(raiz, _exclusoes(raiz))
-        elif passo == "reativados":
-            drive_pdfs.copiar_reativados(raiz, str(destino), _exclusoes(raiz))
-            suspensos.gravar(raiz, [A])  # o robô grava a lista nova enquanto a cópia do reativado roda
-        else:
-            _timer(raiz, destino, _exclusoes(raiz))
-    assert not (destino / nota.relative_to(raiz)).exists()
+def test_falha_seguida_da_consulta_do_envio_guarda_o_inicio_e_o_sucesso_limpa(raiz):
+    inicio = datetime.now(timezone.utc)
+    for minutos in (0, 10, 20):
+        suspensos.registrar_consulta(raiz, falhou=True, agora=inicio + timedelta(minutes=minutos))
+    assert suspensos.situacao_do_envio(raiz)[1:] == (True, inicio.isoformat())
+    suspensos.registrar_consulta(raiz, falhou=False, agora=inicio)
+    assert suspensos.situacao_do_envio(raiz)[1:] == (True, None)

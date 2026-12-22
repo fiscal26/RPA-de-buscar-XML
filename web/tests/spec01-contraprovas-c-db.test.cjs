@@ -124,7 +124,7 @@ test("CP-S7: reaplicar a migração não muda a marca nem a confirmação", asyn
 // C14-P3-02: listas de tamanhos diferentes são aceitas; unnest completa a menor com nulo, e um escritório sem marca
 // na chamada é confirmado se a marca dele no banco for nula (suspenso antes da migração). O robô sempre manda as duas
 // do mesmo tamanho; a função deveria recusar a chamada malformada.
-test("CP-S8 (C14-P3-02): listas de tamanhos diferentes são recusadas", { todo: "C14-P3-02" }, async () => {
+test("CP-S8 (C14-P3-02): listas de tamanhos diferentes são recusadas", async () => {
   const db = await bancoMarca();
   try {
     await db.exec(`alter table organizacoes disable trigger organizacoes_suspensao_recomeca;

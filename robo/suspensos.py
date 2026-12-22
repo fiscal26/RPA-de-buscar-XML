@@ -1,11 +1,12 @@
 """PO-78-27: escritório suspenso não recebe nada novo no Drive, por nenhum caminho; ao reativar, o que ficou na VPS segue.
 
-O robô grava em <raiz>/_diagnostico a lista de escritórios suspensos (lida do banco na partida e a cada ciclo) e
-registra quem foi reativado. A cópia periódica (drive_pdfs.py, timer do systemd) exclui a pasta v2 dos suspensos e,
-para os reativados, faz uma cópia única sem a janela de 35 dias. Nada é apagado: os arquivos continuam na VPS.
+A lista de escritórios suspensos fica em <raiz>/_diagnostico. Quem a grava é o robô (na partida e a cada 30 s) e a
+própria rotina de envio (suspensos_banco.py, antes de cada cópia), para o envio dos outros escritórios continuar com o
+robô desligado (PO-78-30). A cópia periódica (drive_pdfs.py, timer do systemd) exclui a pasta v2 dos suspensos e, para
+os reativados, faz uma cópia única. Nada é apagado: os arquivos continuam na VPS.
 
-Latência máxima entre a suspensão e o fim das cópias periódicas (C-01b 27-2): com o robô ligado, até ele refazer a lista
-(30 s); com o robô parado, a validade da lista (3 min; depois nada é copiado para ninguém). A cópia já em curso termina. O caminho por tarefa é bloqueado pelo banco na hora (migração 20261218100000).
+Sem lista conferida no banco nos últimos 3 min, nada é copiado para ninguém: não há como saber quem está suspenso. A
+cópia já em curso termina. O caminho por tarefa é bloqueado pelo banco na hora (migração 20261218100000).
 """
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import json
 import logging
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from armazenamento import PASTA_CONTEXTOS, ArmazenamentoOcupado, arquivo_validado, criar_subpasta_validada, \
@@ -27,15 +28,40 @@ REATIVADOS = "drive-reativados.json"
 DESDE = "drive-suspensos-desde.json"  # quando cada escritório entrou na lista (janela da cópia ao reativar)
 JANELA_DIAS = 35  # a mesma do --max-age da cópia periódica (servidor/drive.sh)
 DESCONHECIDO = "desconhecido"  # início da suspensão não observado: cópia do reativado sem janela
-VALIDADE_MINUTOS = 3  # o robô regrava a lista a cada 30 s; vencida, a cópia não roda (PO-78-28, S1)
+VALIDADE_MINUTOS = 3  # vencida, a cópia não roda (PO-78-28, S1)
 ADIANTADO_MINUTOS = 1  # tolerância para o relógio
 EXCLUSOES_COPIA = "drive-exclusoes.txt"  # o --exclude-from da cópia periódica (servidor/drive.sh)
-TRAVA_REGISTRO = "drive-suspensos.lock"  # robô (gravar) e timer (concluir) são processos diferentes (K-01)
+CONSULTA_ENVIO = "drive-suspensos-consulta.json"  # como foi a última consulta da rotina de envio ao banco
+TRAVA_REGISTRO = "drive-suspensos.lock"  # robô e timer são processos diferentes (K-01)
 ESPERA_TRAVA_SEGUNDOS = 60
 
 
 class ListaSuspensosInvalida(ValueError):
     pass
+
+
+class ListaIncompleta(RuntimeError):
+    """O banco não devolveu todos os escritórios; a lista em disco não pode ser trocada por esta resposta."""
+
+
+def ler_situacao(pedir) -> tuple[list[str], list[str]]:
+    """PO-78-27/28: (suspensos, ativos), a lista inteira ou erro. O PostgREST corta a resposta em 1000 linhas; um
+    suspenso cortado seria tratado como reativado (C13-P2-02), por isso o total é conferido. `pedir(params)` devolve o
+    JSON e o Content-Range de uma página de `organizacoes`, com contagem exata: a regra é uma só para o robô e o envio."""
+    linhas, total = [], None
+    while total is None or len(linhas) < total:
+        pagina, faixa = pedir({"select": "id,ativo", "order": "id", "limit": "1000", "offset": str(len(linhas))})
+        faixa = faixa.rpartition("/")[2]
+        if not isinstance(pagina, list) or not faixa.isdigit():
+            raise ListaIncompleta("Resposta inesperada ao listar a situação dos escritórios.")
+        total = int(faixa)
+        if not pagina:
+            break
+        linhas += pagina
+    por_id = {linha["id"]: linha["ativo"] for linha in linhas}
+    if len(linhas) != total or len(por_id) != total or not all(isinstance(a, bool) for a in por_id.values()):
+        raise ListaIncompleta(f"Lista de escritórios incompleta ({len(por_id)} de {total}).")
+    return [o for o, ativo in por_id.items() if not ativo], [o for o, ativo in por_id.items() if ativo]
 
 
 def _diagnostico(raiz: Path) -> Path:
@@ -97,7 +123,11 @@ def gravar(raiz: str | Path, suspensos: list[str], agora: datetime | None = None
     registrados para a cópia única sem a janela de idade. Uma lista anterior ilegível não inventa reativações.
 
     `ativos` são os escritórios que o banco mostra liberados: só eles contam como reativados. Quem estava suspenso e
-    sumiu do banco (escritório excluído) continua na lista, e o que ficou retido não vai ao Drive (C13-P2-01)."""
+    sumiu do banco (escritório excluído) continua na lista, e o que ficou retido não vai ao Drive (C13-P2-01), mesmo
+    que tenha sido liberado antes de excluído (C14-P2-01).
+
+    `agora` é a hora em que a consulta ao banco COMEÇOU. O robô e a rotina de envio gravam a mesma lista: a consulta
+    que começou antes da que já está em disco é descartada, senão uma resposta atrasada soltaria um suspenso."""
     diag = _diagnostico(Path(raiz))
     with _trava_do_registro(diag):
         return _gravar(diag, suspensos, agora, ativos)
@@ -112,12 +142,20 @@ def _gravar(diag: Path, suspensos: list[str], agora: datetime | None, ativos: li
     except ListaSuspensosInvalida as erro:
         log.warning("Lista anterior de escritórios suspensos ilegível; nenhuma reativação deduzida: %s", erro)
         anterior, lista_ilegivel = None, True
-    if anterior and ativos is not None:
-        liberados = {normalizar_id_contexto(x) for x in ativos}
-        novos = sorted(set(novos) | (set(anterior["suspensos"]) - liberados))
-    reativados = sorted(set(anterior["suspensos"]) - set(novos)) if anterior else []
-    momento = (agora or datetime.now(timezone.utc)).isoformat()
+    relogio = datetime.now(timezone.utc)
+    inicio = agora or relogio
+    # lista com data à frente do relógio (ele voltou, ou edição manual) não segura as próximas gravações
+    if anterior and inicio < _gerado_em(anterior) <= relogio + timedelta(minutes=ADIANTADO_MINUTOS):
+        log.info("Consulta de escritórios suspensos descartada: já existe uma mais nova em disco.")
+        return []
+    momento = inicio.isoformat()
     desde = _ler_mapa(arquivo_validado(diag, DESDE), "desde")
+    if ativos is not None:
+        liberados = {normalizar_id_contexto(x) for x in ativos}
+        excluidos = _excluir_dos_reativados(diag, liberados | set(novos))
+        # com a lista anterior ilegível, quem estava retido vem do registro de início (C14-P3-01)
+        novos = sorted(set(novos) | excluidos | ((set(anterior["suspensos"]) if anterior else set(desde)) - liberados))
+    reativados = sorted(set(anterior["suspensos"]) - set(novos)) if anterior else []
     if reativados:
         registro = arquivo_validado(diag, REATIVADOS)
         try:
@@ -150,19 +188,65 @@ def _gravar(diag: Path, suspensos: list[str], agora: datetime | None, ativos: li
     return reativados
 
 
-def _conferir_validade(lista: dict, agora: datetime) -> None:
+def _excluir_dos_reativados(diag: Path, existentes: set[str]) -> set[str]:
+    """Tira da cópia única os reativados que não existem mais no banco (escritório excluído) e devolve quem saiu."""
+    registro = arquivo_validado(diag, REATIVADOS)
+    try:
+        pendentes = _ler_reativados(registro)
+    except (OSError, ValueError, AttributeError) as erro:
+        log.warning("Registro de reativados ilegível; exclusões não conferidas: %s", erro)
+        return set()
+    if excluidos := pendentes - existentes:
+        desde = {k: v for k, v in _ler_mapa(registro, "desde").items() if k not in excluidos}
+        gravar_json_atomico(registro, {"reativados": sorted(pendentes - excluidos), "desde": desde})
+    return excluidos
+
+
+def registrar_consulta(raiz: str | Path, falhou: bool, agora: datetime) -> None:
+    """Desde quando a rotina de envio não consegue consultar o banco (None = a última consulta deu certo). Com o robô
+    ligado a falha não aparece no Drive, porque ele mantém a lista; por isso é informada ao portal."""
+    caminho = arquivo_validado(_diagnostico(Path(raiz)), CONSULTA_ENVIO)
+    desde = None
+    if falhou:
+        try:
+            desde = json.loads(caminho.read_text(encoding="utf-8")).get("falhando_desde")
+        except (OSError, ValueError, AttributeError):
+            pass
+        desde = desde or agora.isoformat()
+    gravar_json_atomico(caminho, {"falhando_desde": desde})
+
+
+def situacao_do_envio(raiz: str | Path) -> tuple[str | None, bool, str | None]:
+    """Para o sinal de vida: (hora da lista em disco, a rotina de envio já consultou o banco?, falhando desde quando)."""
+    diag = _diagnostico(Path(raiz))
+    try:
+        lista = ler(arquivo_validado(diag, LISTA))
+    except ListaSuspensosInvalida:
+        lista = None
+    try:
+        falhando = json.loads(arquivo_validado(diag, CONSULTA_ENVIO).read_text(encoding="utf-8")).get("falhando_desde")
+        consultou = True
+    except (OSError, ValueError, AttributeError):
+        falhando, consultou = None, False
+    return (lista or {}).get("gerado_em"), consultou, falhando
+
+
+def _gerado_em(lista: dict) -> datetime:
     gerado = datetime.fromisoformat(lista["gerado_em"])
-    if gerado.tzinfo is None:  # B9-06: o robô grava em UTC; sem fuso (edição manual), lê como UTC
-        gerado = gerado.replace(tzinfo=timezone.utc)
-    minutos = (agora - gerado).total_seconds() / 60
+    # B9-06: gravado em UTC; sem fuso (edição manual), lê como UTC
+    return gerado if gerado.tzinfo else gerado.replace(tzinfo=timezone.utc)
+
+
+def _conferir_validade(lista: dict, agora: datetime) -> None:
+    minutos = (agora - _gerado_em(lista)).total_seconds() / 60
     if not -ADIANTADO_MINUTOS <= minutos <= VALIDADE_MINUTOS:
-        raise ListaSuspensosInvalida(f"Lista de escritórios suspensos fora da validade ({lista['gerado_em']}): o robô "
-                                     "está parado ou o banco não responde. Nada vai ao Drive até a lista ser refeita.")
+        raise ListaSuspensosInvalida(f"Lista de escritórios suspensos fora da validade ({lista['gerado_em']}): nem "
+                                     "o robô nem o envio conseguiram consultar o banco. Nada vai ao Drive até a lista ser refeita.")
 
 
 def suspensos_para_copia(raiz: str | Path, agora: datetime | None = None) -> list[str] | None:
-    """Lista que a cópia ao Drive deve respeitar. Só vale a que o robô acabou de ler do banco (PO-78-28: sem uma decisão
-    atual, uma suspensão feita com o robô parado não seria vista e o escritório continuaria recebendo):
+    """Lista que a cópia ao Drive deve respeitar. Só vale a que acabou de ser lida do banco (PO-78-28: sem uma decisão
+    atual, uma suspensão recente não seria vista e o escritório continuaria recebendo):
     - lista válida e dentro da validade: usada e guardada como a última válida;
     - lista ilegível ou ausente: a última válida, também só dentro da validade;
     - sem nenhuma dentro da validade: ListaSuspensosInvalida (não copia nada; os arquivos ficam na VPS);
@@ -242,12 +326,16 @@ def janela_do_reativado(raiz: str | Path, org: str, agora: datetime | None = Non
     return int(max(decorrido.total_seconds(), 0)) + JANELA_DIAS * 86400
 
 
-def reativados_pendentes(raiz: str | Path) -> list[str]:
+def _ler_reativados(registro: Path) -> set[str]:
     try:
-        dados = json.loads(arquivo_validado(_diagnostico(Path(raiz)), REATIVADOS).read_text(encoding="utf-8"))
-        return sorted({normalizar_id_contexto(x) for x in dados.get("reativados", [])})
+        dados = json.loads(registro.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return []
+        return set()
+    return {normalizar_id_contexto(x) for x in dados.get("reativados", [])}
+
+
+def reativados_pendentes(raiz: str | Path) -> list[str]:
+    return sorted(_ler_reativados(arquivo_validado(_diagnostico(Path(raiz)), REATIVADOS)))
 
 
 def concluir_reativado(raiz: str | Path, org: str) -> None:

@@ -133,6 +133,9 @@ RPA XML LotiVisse/
 - A cópia periódica só envia arquivos **dos últimos 35 dias**. O que o escritório apagar, mover ou arquivar no Drive
   depois disso fica guardado na VPS. A retomada de uma entrega ativa usa os arquivos daquela tentativa, mesmo
   que a cópia periódica já não os selecione.
+- **Escritório suspenso no portal:** nada novo da pasta dele vai ao Drive; os arquivos ficam na VPS e seguem quando ele for
+  liberado. Antes de cada envio, a rotina consulta o banco com o `config.json` do robô. Por isso os outros escritórios
+  continuam recebendo com o robô desligado. Se o robô e o banco estiverem fora do ar, nada é enviado até um deles voltar.
 - O acesso dado ao robô é o mais restrito do Drive: ele só enxerga a pasta que ele mesmo criou, nada mais da conta.
 
 Com a configuração do Drive instalada, as tarefas fiscais do ATF ficam em **Aguardando o Drive** até o robô conferir os

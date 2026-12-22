@@ -24,6 +24,9 @@ returns integer language plpgsql security definer set search_path = pg_catalog, 
 declare
   v_n integer;
 begin
+  if cardinality(p_orgs) is distinct from cardinality(p_suspensas_em) then
+    raise exception 'Cada escritório precisa da marca da sua suspensão.' using errcode = '22023';
+  end if;
   -- "is not distinct from": escritório já suspenso antes desta migração não tem suspensa_em
   update public.organizacoes o set suspensao_efetiva_em = clock_timestamp()
     from unnest(p_orgs, p_suspensas_em) as c(id, suspensa_em)

@@ -354,6 +354,9 @@ def test_unidade_do_timer_com_conflito_imutavel_em_outro_escritorio_ainda_entreg
         diretiva, _, comando = linha.partition("=")
         if diretiva not in ("ExecStartPre", "ExecStart"):
             continue
+        if "suspensos_banco.py" in comando:  # passo da PO-78-30: aqui o banco está fora e vale a lista gravada
+            assert comando.startswith("-"), "a falha da consulta não pode encerrar a unidade"
+            continue
         tipo = ("mkdir" if "mkdir -p" in comando else "exclusoes" if "--exclusoes-copia" in comando
                 else "reativados" if "--reativados" in comando else "copia" if "/usr/bin/rclone copy" in comando else None)
         assert tipo, f"passo da unidade sem emulação: {comando}"

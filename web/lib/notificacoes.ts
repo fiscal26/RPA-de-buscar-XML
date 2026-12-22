@@ -5,7 +5,7 @@ import { competenciaBR, formatarDocumento, formatarIe, dataHoraBR } from "@/lib/
 import { NIVEIS, pct } from "@/lib/mei";
 import { carregarMeis } from "@/lib/mei-dados";
 import { situacaoValidade } from "@/lib/nfse";
-import { copiaDriveParadaDesde } from "@/lib/suspensao";
+import { consultaDriveFalhaDesde, copiaDriveParadaDesde } from "@/lib/suspensao";
 import { expandirTipos, nomeTipo, ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
 import { resumoPainel, type AgendamentoPainel, type TarefaPainel } from "@/lib/painel";
 
@@ -204,13 +204,20 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
   if (admin && !(robo && Date.now() - Date.parse(robo.ultimo_sinal) < ROBO_ONLINE_SEGUNDOS * 1000)) {
     lista.push({ id: `robo:${robo?.ultimo_sinal ?? "nunca"}`, tipo: "robo", gravidade: "alerta",
       titulo: robo ? "Robô desligado" : "O robô ainda não se conectou",
-      texto: robo ? `Último sinal em ${dataHoraBR(robo.ultimo_sinal)}. Sem o robô, nada é enviado ao Drive. Só o administrador vê este aviso.` : "Só o administrador vê este aviso.",
+      texto: robo ? `Último sinal em ${dataHoraBR(robo.ultimo_sinal)}. Sem o robô, nenhum XML novo é baixado; o que já foi baixado continua indo ao Drive. Só o administrador vê este aviso.` : "Só o administrador vê este aviso.",
       link: "/painel/agendamentos", quando: robo?.ultimo_sinal ?? null });
   } else if (admin) {
     const desde = copiaDriveParadaDesde(robo.info, Date.now());
+    const semConsulta = consultaDriveFalhaDesde(robo.info, Date.now());
+    if (!desde && semConsulta) {
+      lista.push({ id: `drive-sem-consulta:${semConsulta}`, tipo: "robo", gravidade: "alerta", titulo: "Envio ao Drive depende do robô",
+        texto: `Desde ${dataHoraBR(semConsulta)} a rotina de envio não consegue conferir no banco os escritórios suspensos. `
+          + "Se o robô desligar, o envio ao Drive para em todos os escritórios. Chame o suporte. Só o administrador vê este aviso.",
+        link: "/painel/agendamentos", quando: semConsulta });
+    }
     if (desde) {
       lista.push({ id: `drive-parado:${desde}`, tipo: "robo", gravidade: "erro", titulo: "Envio ao Drive parado",
-        texto: `Desde ${dataHoraBR(desde)} o robô não consegue conferir os escritórios suspensos, e por segurança nada é enviado. `
+        texto: `Desde ${dataHoraBR(desde)} não foi possível conferir os escritórios suspensos no banco, e por segurança nada é enviado. `
           + "Os arquivos ficam guardados no servidor. Chame o suporte. Só o administrador vê este aviso.",
         link: "/painel/agendamentos", quando: desde });
     }

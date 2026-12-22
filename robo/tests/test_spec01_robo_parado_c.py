@@ -214,8 +214,6 @@ def _linha(org, ativo):
     return {"id": org, "ativo": ativo, "suspensao_efetiva_em": None, "suspensa_em": None}
 
 
-@pytest.mark.xfail(strict=True, reason="C14-P2-01: escritório reativado, com a cópia de reativado ainda pendente, e depois "
-                   "excluído recebe no Drive o que ficou retido (a regra de C13-P2-01 só cobre quem ainda está na lista)")
 def test_c14_reativado_pendente_e_depois_excluido_nao_recebe_o_retido(tmp_path, monkeypatch):
     raiz = tmp_path / "raiz"
     raiz.mkdir()
@@ -231,8 +229,6 @@ def test_c14_reativado_pendente_e_depois_excluido_nao_recebe_o_retido(tmp_path, 
     assert _copias_dos_reativados(raiz, monkeypatch) == [], "escritório excluído recebeu a cópia de reativado"
 
 
-@pytest.mark.xfail(strict=True, reason="C14-P3-01: com a lista anterior ilegível, o escritório excluído enquanto suspenso "
-                   "sai da lista e a cópia periódica deixa de excluí-lo (o retido dos últimos 35 dias vai ao Drive)")
 def test_c14_lista_anterior_ilegivel_nao_tira_o_excluido_da_exclusao(tmp_path, monkeypatch):
     raiz = tmp_path / "raiz"
     raiz.mkdir()

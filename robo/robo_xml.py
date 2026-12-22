@@ -1072,7 +1072,8 @@ class Portal:
     def _r(self, metodo, caminho, **kw):
         cab = {**self.cabecalhos, **kw.pop("headers", {})}
         prazo = kw.pop("timeout", self.timeout)
-        r = requests.request(metodo, f"{self.url}{caminho}", headers=cab, timeout=prazo, **kw)
+        r = requests.request(metodo, f"{self.url}{caminho}", headers=cab, timeout=prazo,
+                             allow_redirects=False, **kw)  # seguir levaria a chave a outro endereço (C14-P3-03)
         if r.status_code == 404 and caminho in (
             "/rest/v1/rpc/xml_nfse_reservar_lote", "/rest/v1/rpc/xml_atualizar_tarefa_reservada",
             "/rest/v1/rpc/xml_devolver_tarefa_reservada", "/rest/v1/rpc/xml_atf_reservar_lote",
@@ -1080,7 +1081,7 @@ class Portal:
             "/rest/v1/rpc/xml_mei_registrar_contexto", "/rest/v1/rpc/xml_nfe_confirmar", "/rest/v1/rpc/xml_nfe_devolver",
         ):
             raise ContratoPortalIndisponivel(f"Função {caminho.rsplit('/', 1)[-1]} indisponível. Confira o banco e a migração de integração.")
-        if r.status_code >= 400:
+        if r.status_code >= 300:
             raise RuntimeError(f"{metodo} {caminho} -> {r.status_code}: {r.text[:300]}")
         return r
 
@@ -1134,24 +1135,14 @@ class Portal:
         return r.json()
 
     def situacao_escritorios(self) -> tuple[list[str], list[str]]:
-        """PO-78-27/28: (suspensos, ativos), a lista inteira ou erro. O PostgREST corta a resposta em 1000 linhas; um
-        suspenso cortado seria tratado como reativado (C13-P2-02), por isso o total é conferido."""
-        linhas, total = [], None
-        while total is None or len(linhas) < total:
-            r = self._r("GET", "/rest/v1/organizacoes", headers={"Prefer": "count=exact"},
-                        timeout=PRAZO_SUSPENSOS,
-                        params={"select": "id,ativo", "order": "id", "limit": "1000", "offset": str(len(linhas))})
-            pagina, faixa = r.json(), r.headers.get("Content-Range", "").rpartition("/")[2]
-            if not isinstance(pagina, list) or not faixa.isdigit():
-                raise RuntimeError("Resposta inesperada ao listar a situação dos escritórios.")
-            total = int(faixa)
-            if not pagina:
-                break
-            linhas += pagina
-        por_id = {linha["id"]: linha["ativo"] for linha in linhas}
-        if len(linhas) != total or len(por_id) != total or not all(isinstance(a, bool) for a in por_id.values()):
-            raise RuntimeError(f"Lista de escritórios incompleta ({len(por_id)} de {total}).")
-        return [o for o, ativo in por_id.items() if not ativo], [o for o, ativo in por_id.items() if ativo]
+        """PO-78-27/28: (suspensos, ativos), a lista inteira ou erro (regra em suspensos.ler_situacao)."""
+        import suspensos
+
+        def pedir(params):
+            r = self._r("GET", "/rest/v1/organizacoes", headers={"Prefer": "count=exact"}, timeout=PRAZO_SUSPENSOS,
+                        params=params)
+            return r.json(), r.headers.get("Content-Range", "")
+        return suspensos.ler_situacao(pedir)
 
     def suspensoes_em_processamento(self) -> dict[str, str | None]:
         """PO-78-28: escritórios suspensos cuja suspensão ainda não foi confirmada, com a marca de cada suspensão."""
@@ -1285,7 +1276,7 @@ class Robo:
         self.tarefas_atuais: list[dict] = []
         self.aguardando: dict[int, dict] = {}  # trabalho -> tarefa à espera da última leitura das mensagens
         self.ultimo_sinal = 0.0
-        self.lista_drive_em = agora()  # até a primeira lista, conta da partida do robô
+        self.partida = agora()
         self.ultimo_saldo = 0.0
         self.chrome_ok = True
         self.parar = False
@@ -1312,11 +1303,12 @@ class Robo:
         log.info("Robô '%s' conectado a %s. XML em: %s", self.nome, self.portal.url, self.cfg["pastas"]["destino"])
         filas = self.cfg["portal"]["filas"]
         log.info("Filas deste robô: %s", ", ".join({"sefaz": "SEFAZ (ATF)", "nfse": "NFS-e (Portal Nacional)"}[f] for f in filas))
+        self._gravar_suspensos()  # antes de tudo: a cópia periódica já parte da lista do banco (27-3)
+        # também antes do histórico MEI, que pode demorar mais do que a lista vale
+        threading.Thread(target=self._vigiar_suspensos, name="escritorios-suspensos", daemon=True).start()
         if "sefaz" in filas:
             self.enviar_historico_mei()
-        self._gravar_suspensos()  # antes do primeiro ciclo: a cópia periódica já parte da lista do banco (27-3)
         threading.Thread(target=self._batimento, name="sinal-de-vida", daemon=True).start()
-        threading.Thread(target=self._vigiar_suspensos, name="escritorios-suspensos", daemon=True).start()
         if self.entrega_drive is not None:
             threading.Thread(target=self._enviar_drive, name="entrega-drive", daemon=True).start()
         # NFS-e e Monitor Fiscal não usam o Chrome: cada fila tem a sua linha de trabalho, com várias empresas ao
@@ -1384,9 +1376,9 @@ class Robo:
         import suspensos
         try:  # tudo aqui dentro: uma exceção que escape derruba a thread do sinal de vida (C12-P2-02)
             raiz = self.cfg["pastas"]["destino"]
+            inicio = datetime.now(timezone.utc)  # antes de consultar: a rotina de envio grava a mesma lista
             fora, ativos = self.portal.situacao_escritorios()
-            suspensos.gravar(raiz, fora, ativos=ativos)
-            self.lista_drive_em = agora()
+            suspensos.gravar(raiz, fora, agora=inicio, ativos=ativos)
         except Exception as e:
             log.warning("Lista de escritórios suspensos não atualizada (vale a anterior): %s", e)
             return
@@ -1453,9 +1445,22 @@ class Robo:
             paralelas = list(dict.fromkeys(tid for tid, _ in retiradas))
             self.portal.sinal(self.nome, {"chrome": self.chrome_ok,
                                           "tarefas": [t["id"] for t in list(self.tarefas_atuais)] + paralelas,
-                                          # última lista de suspensos boa: sem ela, nada vai ao Drive (PO-78-28)
-                                          "lista_drive_em": getattr(self, "lista_drive_em", None)})
+                                          **self._situacao_do_envio()})
             self.ultimo_sinal = time.time()
+
+    def _situacao_do_envio(self) -> dict:
+        """Só com o Drive instalado: hora da última lista de suspensos (sem uma recente, nada vai ao Drive) e desde
+        quando a rotina de envio não consulta o banco (sem isso, o envio para se o robô desligar, PO-78-30)."""
+        if getattr(self, "entrega_drive", None) is None:
+            return {}
+        import suspensos
+        try:
+            lista, consultou, falhando = suspensos.situacao_do_envio(self.cfg["pastas"]["destino"])
+        except Exception as e:  # informativo: não pode derrubar o sinal de vida
+            log.warning("Situação do envio ao Drive não lida: %s", e)
+            lista, consultou, falhando = None, True, None
+        # sem lista ou sem nenhuma consulta (drive.sh não reaplicado), conta da partida do robô
+        return {"lista_drive_em": lista or self.partida, "consulta_drive_falha_desde": falhando if consultou else self.partida}
 
     def processar(self, lote: list[dict]):
         self.em_curso = {}
