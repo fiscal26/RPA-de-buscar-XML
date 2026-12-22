@@ -214,3 +214,92 @@ test("E17: reprocessamento automático sai na passagem para 'entregando', só co
     assert.deepEqual(tipos.map((t) => t.tipos), [["nfe_entrada"]], "a pasta de NF-e de saída, com entrega pendente, não é refeita");
   } finally { await db.close(); }
 });
+
+test("Revisor B (mutação T3): o robô repete o registro depois do cancelamento (resposta perdida) e a tarefa não renasce", async () => {
+  const db = await banco();
+  try {
+    const ag = await agendar(db, mes(0));
+    const [t] = await doAgendamento(db, ag);
+    const [r] = await reservar(db);
+    const a = arquivo(1);
+    assert.equal((await registrar(db, t, r.tentativa_id, [a])).rows[0].r, true);
+    await db.query("select xml_cancelar_agendamento($1)", [ag]);
+    assert.equal((await registrar(db, t, r.tentativa_id, [a])).rows[0].r, false, "cancelada: o registro repetido é recusado");
+    assert.equal((await tarefa(db, t)).status, "cancelado");
+    assert.deepEqual((await entregas(db)).map((e) => e.estado), ["cancelada"]);
+    assert.equal(await autorizar(db, t, r.tentativa_id), false, "nada é enviado ao Drive");
+  } finally { await db.close(); }
+});
+
+test("Revisor B (mutação W3): no mesmo lote, a empresa com entrega pendente na pasta fica de fora; a outra segue", async () => {
+  const db = await banco(2);
+  try {
+    const so1 = (await db.query(`select xml_agendar_periodo($1::uuid, null, $2::date, $2::date, now(), 'sefaz', 'x',
+      (select jsonb_agg(jsonb_build_object('id', id, 'tipos', array['nfe_saida'])) from xml_empresas where org_id=$1::uuid and nome='Emp 1'), null) r`,
+      [A, mes(0)])).rows[0].r[0];
+    const [t1] = await doAgendamento(db, so1);
+    const [r] = await reservar(db);
+    assert.equal(r.id, t1);
+    assert.equal((await registrar(db, t1, r.tentativa_id, [arquivo(1)])).rows[0].r, true);
+    await db.query("update xml_agendamentos set criado_em = now() - interval '31 minutes' where id=$1", [so1]);
+    const [n1, n2] = await doAgendamento(db, await agendar(db, mes(0))); // as duas, mesma competência e serviço
+    assert.deepEqual((await reservar(db, "r2")).map((x) => x.id), [n2], "a Emp 1 espera o Drive; a Emp 2 não");
+    assert.equal((await tarefa(db, n1)).status, "pendente");
+  } finally { await db.close(); }
+});
+
+test("Revisor B (mutação D5): confirmar depois do cancelamento não diz que o arquivo foi entregue", async () => {
+  const db = await banco();
+  try {
+    const ag = await agendar(db, mes(0));
+    const [t] = await doAgendamento(db, ag);
+    const [r] = await reservar(db);
+    const a = arquivo(1);
+    await registrar(db, t, r.tentativa_id, [a]);
+    await db.query("select xml_cancelar_agendamento($1)", [ag]);
+    assert.equal((await confirmar(db, t, r.tentativa_id, a)).rows[0].r, false);
+    assert.equal((await tarefa(db, t)).status, "cancelado");
+    assert.deepEqual((await entregas(db)).map((e) => e.estado), ["cancelada"]);
+  } finally { await db.close(); }
+});
+
+test("Revisor B (mutação D7): arquivo local sumido vira conflito e libera a pasta para a coleta nova", async () => {
+  const db = await banco();
+  try {
+    const ag = await agendar(db, mes(0));
+    const [t] = await doAgendamento(db, ag);
+    const [r] = await reservar(db);
+    const a = arquivo(1);
+    await registrar(db, t, r.tentativa_id, [a]);
+    const ok = (await db.query("select xml_entrega_anotar($1::uuid, $2::uuid, $3, $4) r", [t, r.tentativa_id, "sumiu", a.caminho])).rows[0].r;
+    assert.equal(ok, true);
+    assert.deepEqual((await entregas(db)).map((e) => e.estado), ["conflito"]);
+    await db.query("update xml_agendamentos set criado_em = now() - interval '31 minutes' where id=$1", [ag]);
+    const [nova] = await doAgendamento(db, await agendar(db, mes(0)));
+    assert.deepEqual((await reservar(db, "r2")).map((x) => x.id), [nova], "a pasta em conflito não segura a coleta nova");
+  } finally { await db.close(); }
+});
+
+test("Revisor B (mutação C3): cancelar um pedido não cancela a entrega que outro pedido ainda espera", async () => {
+  const db = await banco();
+  try {
+    const ag1 = await agendar(db, mes(0), ["nfe_saida"]);
+    const [t1] = await doAgendamento(db, ag1);
+    const [r1] = await reservar(db);
+    const a = arquivo(1);
+    await registrar(db, t1, r1.tentativa_id, [a]);
+    await db.query("update xml_agendamentos set criado_em = now() - interval '31 minutes' where id=$1", [ag1]);
+    const ag2 = await agendar(db, mes(0), ["nfe_entrada"]); // outro serviço: não espera a pasta da nfe_saida
+    const [t2] = await doAgendamento(db, ag2);
+    const [r2] = await reservar(db, "r2");
+    assert.equal(r2?.id, t2);
+    await registrar(db, t2, r2.tentativa_id, [{ ...a, servico: "nfe_entrada" }], campos({ nfe_entrada: { situacao: "concluido", arquivos: 1 } }));
+    const ligadas = (await db.query("select count(*)::int n from xml_entrega_tarefas")).rows[0].n;
+    assert.equal(ligadas, 2, "as duas tarefas esperam a mesma entrega");
+    await db.query("select xml_cancelar_agendamento($1)", [ag1]);
+    assert.equal((await tarefa(db, t2)).status, "entregando");
+    assert.equal(await autorizar(db, t2, r2.tentativa_id), true);
+    assert.equal((await confirmar(db, t2, r2.tentativa_id, a)).rows[0].r, true, "a entrega do outro pedido continua");
+    assert.equal((await tarefa(db, t2)).status, "concluido");
+  } finally { await db.close(); }
+});
