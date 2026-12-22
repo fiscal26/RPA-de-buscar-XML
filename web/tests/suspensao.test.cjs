@@ -22,6 +22,13 @@ test('o formulário pede o estado; reenviar não alterna nem desfaz', () => {
   for (const x of [null, undefined, '', 'alternar', true]) assert.equal(ativoPedido(x), null);
 });
 
+test('cada situação tem rótulo e cor próprios, e o texto não repete o rótulo', () => {
+  const [ativo, processando, suspenso] = [{ ativo: true }, { ativo: false }, { ativo: false, suspensao_efetiva_em: '2026-12-21T10:00:00Z' }]
+    .map(situacaoEscritorio);
+  assert.deepEqual([ativo.classe, processando.classe, suspenso.classe], ['st-ok', 'st-alerta', 'st-neutro']);
+  for (const s of [processando, suspenso]) assert.ok(!s.texto.startsWith(s.rotulo), s.texto);
+});
+
 test('a tela da equipe usa a confirmação e a ação explícita', () => {
   const pagina = fs.readFileSync(require.resolve('../app/painel/equipe/page.tsx'), 'utf8');
   const acoes = fs.readFileSync(require.resolve('../app/painel/equipe/actions.ts'), 'utf8');

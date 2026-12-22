@@ -1,5 +1,6 @@
 import Tabela from "@/components/ui/Tabela";
 import BotaoConfirmar from "@/components/ui/BotaoConfirmar";
+import BotaoEnviar from "@/components/ui/BotaoEnviar";
 import { CONFIRMAR_SUSPENSAO, FALHA_ALTERAR_ESCRITORIO, situacaoEscritorio } from "@/lib/suspensao";
 import { redirect } from "next/navigation";
 import { contexto } from "@/lib/sessao";
@@ -61,30 +62,38 @@ export default async function Equipe({ searchParams }: { searchParams: Promise<{
         </section>
       </div>
 
-      {grupos.map(({ org: e, pessoas: lista }) => (
+      {grupos.map(({ org: e, pessoas: lista }) => {
+        const situacao = e && situacaoEscritorio(e);
+        return (
         <section key={e?.id ?? "sem"} className="cartao">
           <div className="cabeca-cartao">
             <div>
               <h2 className="titulo-cartao">{e?.nome ?? "Escritório"}</h2>
               {admin && e && (
-                <p className="suave">
-                  {e.documento ? `CNPJ ${formatarDocumento(e.documento)}. ` : ""}
-                  {situacaoEscritorio(e).texto}
-                </p>
+                <>
+                  {e.documento && <p className="suave">CNPJ {formatarDocumento(e.documento)}</p>}
+                  <div className="situacao-escritorio" role="status">
+                    <span className={`status ${situacao?.classe}`}>{situacao?.rotulo}</span>
+                    {situacao?.texto && <p className="suave">{situacao.texto}</p>}
+                  </div>
+                </>
               )}
             </div>
             {admin && e && (
-              <div className="acoes-linha">
+              <div className="acoes-linha acoes-escritorio">
                 <form action={alternarEscritorio}>
                   <input type="hidden" name="id" value={e.id} />
                   <input type="hidden" name="acao" value={e.ativo ? "suspender" : "liberar"} />
                   {e.ativo ? (
                     <BotaoConfirmar className="secundario pequeno" titulo={`Deseja realmente suspender o escritório ${e.nome}?`}
-                      texto={CONFIRMAR_SUSPENSAO} confirmar="Suspender">
+                      rotulo={`Suspender escritório ${e.nome}`} texto={CONFIRMAR_SUSPENSAO}
+                      confirmar="Suspender escritório" desistir="Manter ativo" andamento="Suspendendo...">
                       Suspender escritório
                     </BotaoConfirmar>
                   ) : (
-                    <button type="submit" className="secundario pequeno">Liberar escritório</button>
+                    <BotaoEnviar className="secundario pequeno" rotulo={`Liberar escritório ${e.nome}`} andamento="Liberando...">
+                      Liberar escritório
+                    </BotaoEnviar>
                   )}
                 </form>
                 <ExcluirEscritorio id={e.id} nome={e.nome} />
@@ -133,7 +142,8 @@ export default async function Equipe({ searchParams }: { searchParams: Promise<{
             </Tabela>
           )}
         </section>
-      ))}
+        );
+      })}
     </>
   );
 }

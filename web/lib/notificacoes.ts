@@ -204,7 +204,7 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
   if (admin && !(robo && Date.now() - Date.parse(robo.ultimo_sinal) < ROBO_ONLINE_SEGUNDOS * 1000)) {
     lista.push({ id: `robo:${robo?.ultimo_sinal ?? "nunca"}`, tipo: "robo", gravidade: "alerta",
       titulo: robo ? "Robô desligado" : "O robô ainda não se conectou",
-      texto: robo ? `Último sinal em ${dataHoraBR(robo.ultimo_sinal)}. Sem o robô, nenhum XML novo é baixado; o que já foi baixado continua indo ao Drive. Só o administrador vê este aviso.` : "Só o administrador vê este aviso.",
+      texto: robo ? `Último sinal em ${dataHoraBR(robo.ultimo_sinal)}. Sem o robô, nenhum XML novo é baixado; o que já foi baixado continua indo ao Drive enquanto o banco de dados responder. Só o administrador vê este aviso.` : "Só o administrador vê este aviso.",
       link: "/painel/agendamentos", quando: robo?.ultimo_sinal ?? null });
   } else if (admin) {
     const desde = copiaDriveParadaDesde(robo.info, Date.now());

@@ -78,7 +78,7 @@ def atualizar(raiz: Path, config: Path) -> bool:
         detalhe = str(erro) if isinstance(erro, (ConsultaInvalida, suspensos.ListaIncompleta)) else type(erro).__name__
         if isinstance(erro, urllib.error.HTTPError):
             detalhe = f"HTTP {erro.code}"
-        log.warning("Escritórios suspensos não conferidos no banco (vale a lista em disco, se estiver na validade): %s", detalhe)
+        log.warning("Lista de escritórios suspensos não atualizada (vale a lista em disco, se estiver na validade): %s", detalhe)
         suspensos.registrar_consulta(raiz, falhou=True, agora=inicio)
         return False
     suspensos.registrar_consulta(raiz, falhou=False, agora=inicio)

@@ -463,6 +463,12 @@ main.painel:focus { outline: none; }
 .campo-com-botao button { flex: none; }
 .acoes-linha { display: flex; gap: 0.4rem; align-items: flex-start; justify-content: flex-end; flex-wrap: wrap; }
 .acoes-linha form { margin: 0; }
+.situacao-escritorio { margin-block-start: 0.4rem; max-inline-size: 70ch; }
+.situacao-escritorio p { margin-block-start: 0.35rem; }
+@media (pointer: coarse), (max-width: 640px) {
+  .acoes-escritorio button { min-block-size: 44px; min-inline-size: 44px; }
+  .dialogo-rodape button { flex: 1 1 auto; min-block-size: 44px; }
+}
 .trocar-senha summary { list-style: none; font-weight: 600; font-size: 0.84rem; padding: 0.3rem 0.7rem; border: 1px solid var(--linha); border-radius: var(--raio); color: var(--forte); margin: 0; }
 .trocar-senha summary::-webkit-details-marker { display: none; }
 .trocar-senha[open] summary { background: var(--carbono); }
@@ -1195,7 +1201,7 @@ dialog.dialogo::backdrop { background: #111b; }
 .dialogo-corpo { padding: 1.4rem 1.5rem 0.25rem; }
 .dialogo-corpo h2 { font-size: 1.25rem; margin: 0 0 0.4rem; }
 .dialogo-corpo p { margin: 0; font-size: 0.95rem; }
-.dialogo-rodape { display: flex; justify-content: flex-end; gap: 0.6rem; padding: 1.1rem 1.5rem 1.25rem; }
+.dialogo-rodape { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.6rem; padding: 1.1rem 1.5rem 1.25rem; }
 button.perigo-cheio { background: var(--erro); border-color: var(--erro); color: #fff; }
 button.perigo-cheio:hover { background: var(--erro); border-color: var(--erro); filter: brightness(1.08); }
 :root[data-tema="escuro"] button.perigo-cheio { color: #1b0805; }

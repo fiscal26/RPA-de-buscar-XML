@@ -135,3 +135,41 @@ def test_o19_reativado_e_excluido_com_o_robo_parado_nao_recebe_o_retido(raiz, tm
     _rodar(raiz, destino, casa, banco.cert)
     assert not _chegou(destino, raiz, retido) and _chegou(destino, raiz, vizinho)
     assert suspensos.reativados_pendentes(raiz) == []
+
+
+def test_robo_nao_segue_redirecionamento_e_a_chave_nao_vai_a_outro_servidor():
+    """C14-P3-03/C16-P3-02: o mesmo cuidado da rotina de envio, no Portal do robô."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    import robo_xml
+    vistos = []
+
+    class Alvo(BaseHTTPRequestHandler):
+        def do_GET(self):
+            vistos.append(self.headers.get("apikey"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"[]")
+
+        def log_message(self, *_):
+            pass
+
+    class Desvio(Alvo):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.2:{alvo.server_port}/x")
+            self.end_headers()
+
+    alvo, desvio = HTTPServer(("127.0.0.2", 0), Alvo), HTTPServer(("127.0.0.1", 0), Desvio)
+    for servidor in (alvo, desvio):
+        threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    try:
+        portal = robo_xml.Portal(f"http://127.0.0.1:{desvio.server_port}", CHAVE)
+        with pytest.raises(RuntimeError):
+            portal.situacao_escritorios()
+    finally:
+        for servidor in (alvo, desvio):
+            servidor.shutdown()
+            servidor.server_close()
+    assert vistos == []
