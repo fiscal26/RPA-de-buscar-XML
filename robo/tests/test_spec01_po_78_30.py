@@ -317,8 +317,9 @@ def _do_escritorio(destino: Path, org: str) -> list[str]:
 
 
 def _registro(raiz: Path) -> dict[str, bytes]:
+    """O que decide a cópia. Fora o registro das falhas da consulta, criado depois deste oráculo: só alimenta o aviso."""
     diag = raiz / "_diagnostico"
-    return {p.name: p.read_bytes() for p in sorted(diag.glob("*.json"))}
+    return {p.name: p.read_bytes() for p in sorted(diag.glob("*.json")) if p.name != suspensos.CONSULTA_ENVIO}
 
 
 ROBO_PARADO = timedelta(days=1)
@@ -474,30 +475,35 @@ def test_o15_resposta_ruim_do_banco_nao_muda_a_lista_e_a_chave_nao_aparece(amb):
 
 
 @pytest.mark.parametrize("area", AREAS)
-def test_suspenso_nao_recebe_nada_em_nenhuma_area_e_o_vizinho_recebe(amb, area):
-    """PO-78-28/30: nenhum arquivo com o uuid do suspenso, em qualquer parte do caminho, chega ao destino."""
+def test_suspenso_nao_recebe_nada_e_a_area_interna_nao_sai_nem_do_vizinho(amb, area):
+    """PO-78-28/30: nenhum arquivo com o uuid do suspenso, em qualquer parte do caminho, chega ao destino.
+    O B supôs que as áreas internas vão ao Drive; o plano de isolamento (Drive: "publicar somente documentos finais") e
+    o C (S7) decidem o contrário, para todos os escritórios."""
     amb.banco.org(A, False)
     amb.banco.org(B, True)
     _lista(amb.raiz, [A], timedelta(seconds=20), ativos=[B])  # robô ligado, lista em dia
     _nota(amb.raiz, A, "a.xml")
     _na_area(amb.raiz, A, area, "a-area.xml")
-    b = _na_area(amb.raiz, B, area, "b-area.xml")
+    interno = _na_area(amb.raiz, B, area, "b-area.xml")
+    b = _nota(amb.raiz, B, "b.xml")
     res = amb.unidade()
     assert not _do_escritorio(amb.destino, A), res
     assert (amb.destino / b).is_file(), res
+    assert not (amb.destino / interno).exists(), res
 
 
 @pytest.mark.parametrize("area", AREAS)
-def test_reativado_recebe_o_retido_nas_areas_inclusive_com_mais_de_35_dias(amb, area):
+def test_reativado_recebe_os_documentos_retidos_e_a_area_interna_fica_na_vps(amb, area):
     _lista(amb.raiz, [R], timedelta(days=50))
     _lista(amb.raiz, [R], timedelta(seconds=40))
-    retidos = [_na_area(amb.raiz, R, area, "retido-40d.xml", dias=40),
-               _na_area(amb.raiz, R, area, "retido-1d.xml", dias=1)]
+    retidos = [_nota(amb.raiz, R, "retido-40d.xml", dias=40), _nota(amb.raiz, R, "retido-1d.xml", dias=1)]
+    interno = _na_area(amb.raiz, R, area, "interno-1d.xml", dias=1)
     _lista(amb.raiz, [], timedelta(seconds=20), ativos=[R])  # robô ligado: reativado agora
     amb.banco.org(R, True)
     res = amb.unidade()
     faltam = [p.as_posix() for p in retidos if not (amb.destino / p).is_file()]
     assert not faltam, (faltam, res)
+    assert (amb.raiz / interno).is_file() and not (amb.destino / interno).exists(), res
     assert R not in suspensos.reativados_pendentes(amb.raiz)
 
 

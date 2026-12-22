@@ -479,7 +479,7 @@ def _so_conflitos_imutaveis(erro: subprocess.CalledProcessError) -> list[str] | 
     return conflitos or None
 
 
-def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path) -> int:
+def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path, config: Path | None = None) -> int:
     """PO-78-27 (C-01b 27-1): na reativação, uma cópia única da pasta v2 do escritório com a janela contada da
     suspensão (35 dias antes dela até agora, C10-P2-02), para que o guardado durante a suspensão chegue ao Drive sem
     devolver o que o escritório retirou antes. Mantém --immutable/--checksum e as demais exclusões; o
@@ -499,7 +499,11 @@ def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path) -> int:
     falhou = 0
     for org in pendentes:
         # C12-P2-01: a lista é relida antes de cada escritório; a cópia de outro reativado pode ter levado horas e o
-        # robô pode ter gravado uma suspensão nova nesse meio tempo (PO-78-28: nenhum envio novo desde o pedido)
+        # robô pode ter gravado uma suspensão nova nesse meio tempo (PO-78-28: nenhum envio novo desde o pedido).
+        # Com o robô desligado ninguém regrava a lista: a própria rotina pergunta ao banco de novo (PO-78-30, B o13)
+        if config is not None:
+            import suspensos_banco
+            suspensos_banco.atualizar(raiz, config)
         if org in set(suspensos.suspensos_para_copia(raiz) or []):  # suspenso de novo: espera a próxima reativação
             continue
         filtro = arquivo_validado(diag, f"drive-reativado-{org}.filtro")
@@ -539,7 +543,8 @@ if __name__ == "__main__":
         escrever_exclusoes_copia(Path(sys.argv[2]).resolve(), Path(sys.argv[3]))
         sys.exit(0)
     if sys.argv[1] == "--reativados":
-        sys.exit(copiar_reativados(Path(sys.argv[2]).resolve(), sys.argv[3], Path(sys.argv[4])))
+        sys.exit(copiar_reativados(Path(sys.argv[2]).resolve(), sys.argv[3], Path(sys.argv[4]),
+                                   Path(sys.argv[5]) if len(sys.argv) > 5 else None))
     if ":" in sys.argv[2] and os.environ.get("DRIVE_RESERVA_PRIVADA") != "s":
         log.info("Retirada em espera. A reserva técnica precisa ser gravável somente pela conta do robô.")
         sys.exit(0)

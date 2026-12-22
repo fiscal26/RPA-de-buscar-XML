@@ -29,6 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import arquivos  # noqa: E402
+import suspensos  # noqa: E402
 
 # só as pastas de notas que vêm de Minhas Mensagens (faturas, extrato etc. não mudam)
 TIPOS_XML = ("nfe_saida", "nfe_entrada", "nfce", "cte_rem", "cte_dest")
@@ -167,9 +168,13 @@ def comando_drive(remoto: str, origem: str, destino: str) -> str:
     return "      Drive: " + " ".join(f'"{c}"' if " " in c else c for c in cmd)
 
 
-def retomar(remoto: str, raiz: Path, pendencias: Pendencias) -> int:
-    """Tenta de novo cada pendência do Drive. Devolve quantas continuam pendentes."""
+def retomar(remoto: str, raiz: Path, pendencias: Pendencias, fora: frozenset = frozenset()) -> int:
+    """Tenta de novo cada pendência do Drive. Devolve quantas continuam pendentes. Escritório suspenso fica pendente
+    (PO-78-27/30: nada novo vai ao Drive dele)."""
     for item in list(pendencias.itens):
+        if any(org in item["origem"] or org in item["destino"] for org in fora):
+            print(f"  {item['origem']}\n      Drive: escritório suspenso; fica pendente")
+            continue
         try:
             feito = aplicar(remoto, raiz, item)
         except (FalhaDrive, OSError) as e:
@@ -193,12 +198,19 @@ def main(argv=None) -> int:
         return 1
     remoto = None if a.drive is None else (a.drive or f"gdrive:{pasta_drive()}")
     no_drive = a.mover and remoto is not None
+    fora: frozenset = frozenset()
+    if no_drive:  # PO-78-27/30: sem uma lista atual não há como saber quem está suspenso; nada é feito
+        try:
+            fora = frozenset(suspensos.suspensos_para_copia(raiz) or [])
+        except suspensos.ListaSuspensosInvalida as e:
+            print(f"Não mexi em nada: {e}")
+            return 1
     pendencias = Pendencias(raiz)
     print("MOVENDO" if a.mover else "SIMULAÇÃO (nada é mexido; use --mover para valer)", "em", raiz)
     if pendencias.itens:
         print(f"\n{len(pendencias.itens)} mudança(s) do Drive pendente(s) de execuções anteriores:")
         if no_drive:
-            retomar(remoto, raiz, pendencias)
+            retomar(remoto, raiz, pendencias, fora)
         else:
             for item in pendencias.itens:
                 print(f"  {item['origem']}\n    -> {item['destino']}")
@@ -211,6 +223,8 @@ def main(argv=None) -> int:
     total = repetidos = 0
     ja_pendentes = len(pendencias.itens)
     for tipo, mes in pastas_do_tipo(raiz):
+        if any(org in tipo.relative_to(raiz).as_posix() for org in fora):
+            continue  # suspenso: nem o local muda (o Drive dele ficaria desencontrado na reativação)
         for de, para in arquivos._mover_antigos(tipo, mes, simular=not a.mover,
                                                 antes_de_mexer=anotar if no_drive else None):
             if para is None:
@@ -224,7 +238,7 @@ def main(argv=None) -> int:
                 print(comando_drive(remoto, de.relative_to(raiz).as_posix(), para.relative_to(raiz).as_posix()))
     if no_drive and len(pendencias.itens) > ja_pendentes:
         print(f"\nDrive ({len(pendencias.itens) - ja_pendentes} mudança(s)):")
-        retomar(remoto, raiz, pendencias)
+        retomar(remoto, raiz, pendencias, fora)
     verbo = "movido(s)" if a.mover else "a mover"
     print(f"\n{total} arquivo(s) {verbo}; {repetidos} cópia(s) repetida(s).")
     if pendencias.itens:

@@ -94,7 +94,7 @@ ExecStartPre=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publ
 # Roda antes da cópia periódica e com "-": uma falha da cópia periódica (ex.: conflito --immutable em qualquer
 # escritório, código 6) não o impede, e uma falha dele não impede a cópia; o escritório fica pendente e volta no
 # próximo ciclo (B9-02). Depois das exclusões, que ele lê.
-ExecStartPre=-/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --reativados /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt
+ExecStartPre=-/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --reativados /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt /home/lotivisse/xml/app/robo/config.json
 # K-03 (revisor C, 21/12/2026): a cópia do reativado não tem limite de tempo e a lista pode mudar enquanto ela roda;
 # as exclusões são refeitas logo antes da cópia periódica (sem "-": se falhar, a cópia não roda com exclusões velhas).
 ExecStartPre=-/usr/bin/python3 /home/lotivisse/xml/app/robo/suspensos_banco.py /home/lotivisse/xml/arquivos /home/lotivisse/xml/app/robo/config.json
