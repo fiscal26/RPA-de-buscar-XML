@@ -26,15 +26,22 @@ type Pedido = {
   origem: "sefaz" | "nfse"; nome: string; empresas: { id: string | undefined; tipos: string[] }[]; certificadoId?: string | null;
 };
 
+/** O banco desfaz tudo quando duas operações se cruzam (40P01) ou um dado muda no meio (40001): repetir é seguro. */
+export async function repetirSeCruzar<T extends { error: { code?: string } | null }>(executar: () => PromiseLike<T>): Promise<T> {
+  let r = await executar();
+  for (let i = 0; i < 2 && (r.error?.code === "40P01" || r.error?.code === "40001"); i++) r = await executar();
+  return r;
+}
+
 /** Cria o pedido. Pausar ou cancelar os atuais vale junto: se o novo for recusado, nada muda neles. */
 export async function criarPedido(db: SupabaseClient, p: Pedido, previa: PedidosDaPrevia):
   Promise<{ ids: string[] } | { erro: string; concluidoEm?: string }> {
   const agir = previa.escolha === "pausar" || previa.escolha === "cancelar" ? previa.escolha : null;
-  const { data, error } = await db.rpc("xml_agendar_pedido", {
+  const { data, error } = await repetirSeCruzar(() => db.rpc("xml_agendar_pedido", {
     p_org: p.orgId, p_criado_por: p.usuario, p_inicio: `${p.competencia}-01`, p_fim: `${p.competenciaFinal}-01`,
     p_executar: p.executarEm, p_origem: p.origem, p_nome: p.nome, p_empresas: p.empresas, p_certificado: p.certificadoId ?? null,
     p_nova_captura: previa.novaCaptura === true, p_acao: agir, p_atuais: agir ? (previa.atuais ?? []).map((a) => a.id) : null,
-  });
+  }));
   if (!error) return { ids: (data ?? []) as string[] };
   if (error.code === "PT409") return { erro: "", concluidoEm: error.details ?? "" };
   if (/Pedido repetido/.test(error.message)) {

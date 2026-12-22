@@ -1097,8 +1097,12 @@ class Portal:
     def _r(self, metodo, caminho, **kw):
         cab = {**self.cabecalhos, **kw.pop("headers", {})}
         prazo = kw.pop("timeout", self.timeout)
-        r = requests.request(metodo, f"{self.url}{caminho}", headers=cab, timeout=prazo,
-                             allow_redirects=False, **kw)  # seguir levaria a chave a outro endereço (C14-P3-03)
+        for _ in range(3):
+            r = requests.request(metodo, f"{self.url}{caminho}", headers=cab, timeout=prazo,
+                                 allow_redirects=False, **kw)  # seguir levaria a chave a outro endereço (C14-P3-03)
+            # duas operações se cruzaram e o banco desfez esta por inteiro: repetir é seguro
+            if r.status_code < 400 or '"40P01"' not in r.text:
+                break
         if r.status_code == 404 and caminho in (
             "/rest/v1/rpc/xml_nfse_reservar_lote", "/rest/v1/rpc/xml_atualizar_tarefa_reservada",
             "/rest/v1/rpc/xml_devolver_tarefa_reservada", "/rest/v1/rpc/xml_atf_reservar_lote",

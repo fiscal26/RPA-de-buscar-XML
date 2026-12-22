@@ -282,6 +282,53 @@ $$;
 revoke all on function public.xml_tipos_expandidos(text[]) from public, anon, authenticated;
 grant execute on function public.xml_tipos_expandidos(text[]) to service_role;
 
+-- Complemento NFS-e do MEI: as mesmas regras; só a trava do CNPJ deixa de ser tomada à toa.
+create or replace function public.xml_mei_agendar_nfse_atf() returns trigger
+language plpgsql security invoker set search_path = public as $$
+declare
+  v_empresa record; v_ag record; v_nfse uuid; v_novo uuid;
+begin
+  if new.empresa_id is null or new.status <> 'pendente' then return new; end if;
+  select * into v_ag from public.xml_agendamentos where id = new.agendamento_id and org_id = new.org_id and origem = 'sefaz';
+  if not found then return new; end if;
+  select * into v_empresa from public.xml_empresas where id = new.empresa_id and org_id = new.org_id;
+  if not found or v_empresa.cnpj !~ '^[0-9]{14}$' then return new; end if;
+  if not public.xml_mei_pode_consultar(new.org_id,v_empresa.cnpj,v_ag.competencia) then return new; end if;
+  if not ('mei' = any(new.tipos) or exists (
+    select 1 from public.xml_mei_cadastros m where m.org_id = new.org_id and m.cnpj = v_empresa.cnpj
+      and m.ativo and v_ag.competencia >= m.inicio_mei and (m.fim_mei is null or v_ag.competencia <= m.fim_mei)
+  )) then return new; end if;
+
+  -- Nada a criar: sai sem a trava do CNPJ, que quem agenda segura até o fim enquanto o robô grava resultados
+  if not exists (
+    select 1 from generate_series(date_trunc('year', v_ag.competencia), v_ag.competencia, interval '1 month') d
+    where not exists (select 1 from public.xml_mei_nfse_meses m
+      where m.org_id = new.org_id and m.cnpj = v_empresa.cnpj and m.competencia = d::date)
+  ) then return new; end if;
+  select id into v_nfse from public.xml_nfse_empresas where org_id = new.org_id and cnpj = v_empresa.cnpj;
+  if v_nfse is not null and public.xml_mei_nfse_pendente(new.org_id, v_nfse, v_ag.competencia, v_ag.executar_em) is not null then return new; end if;
+
+  -- Serializa pedidos concorrentes do mesmo CNPJ dentro da organização.
+  perform pg_advisory_xact_lock(hashtextextended(new.org_id::text || ':' || v_empresa.cnpj, 0));
+  if not exists (
+    select 1 from generate_series(date_trunc('year', v_ag.competencia), v_ag.competencia, interval '1 month') d
+    where not exists (select 1 from public.xml_mei_nfse_meses m
+      where m.org_id = new.org_id and m.cnpj = v_empresa.cnpj and m.competencia = d::date)
+  ) then return new; end if;
+
+  insert into public.xml_nfse_empresas(org_id, cnpj, nome, codigo, tipos)
+    values (new.org_id, v_empresa.cnpj, v_empresa.nome, v_empresa.codigo, array['nfse_emitidas'])
+    on conflict (org_id, cnpj) do nothing;
+  select id into v_nfse from public.xml_nfse_empresas where org_id = new.org_id and cnpj = v_empresa.cnpj;
+  if public.xml_mei_nfse_pendente(new.org_id, v_nfse, v_ag.competencia, v_ag.executar_em) is not null then return new; end if;
+
+  insert into public.xml_agendamentos(org_id, criado_por, competencia, executar_em, total, origem, nome_arquivo)
+    values (new.org_id, v_ag.criado_por, v_ag.competencia, v_ag.executar_em, 1, 'nfse', 'Complemento NFS-e do MEI (ATF)') returning id into v_novo;
+  insert into public.xml_tarefas(org_id, agendamento_id, nfse_empresa_id, ie, nome, codigo, tipos)
+    values (new.org_id, v_novo, v_nfse, v_empresa.cnpj, v_empresa.nome, v_empresa.codigo, array['nfse_emitidas']);
+  return new;
+end $$;
+
 -- Nome próprio, e não um parâmetro a mais em xml_agendar_periodo: duas versões da mesma função deixariam a chamada
 -- ambígua. O portal antigo continua na de sempre, que passa a seguir estas regras sem a confirmação.
 create or replace function public.xml_agendar_pedido(p_org uuid, p_criado_por uuid, p_inicio date, p_fim date,
@@ -379,6 +426,11 @@ begin
   for v_item in select u.id from unnest(p_atuais) u(id) where p_acao is not null order by u.id loop
     if p_acao = 'pausar' then perform public.xml_pedido_pausar(v_item.id, p_org); else perform public.xml_pedido_cancelar(v_item.id, p_org); end if;
   end loop;
+  -- alguém cancelou, durante as inclusões, a automática que ia ser antecipada: refeito do começo, vira pedido novo
+  if exists (select 1 from unnest(v_antecipar) u(id) where not exists (
+       select 1 from public.xml_tarefas t where t.agendamento_id = u.id and t.status <> 'cancelado')) then
+    raise exception 'Pedido alterado por outra pessoa durante o agendamento' using errcode = 'serialization_failure';
+  end if;
   -- criado_em também: a janela de repetição conta do pedido de agora
   update public.xml_agendamentos set executar_em = v_quando, criado_em = now(), pausado_em = null where id = any(v_antecipar);
   update public.xml_tarefas t
@@ -391,7 +443,7 @@ begin
      and g.org_id = p_org and g.origem = p_origem and g.competencia = any(v_novos) and g.reprocessamento_automatico
      and g.executar_em > now() and g.executar_em >= v_quando;
   update public.xml_agendamentos g set total = c.n
-    from (select t.agendamento_id, count(*) n from public.xml_tarefas t where t.status <> 'cancelado' group by 1) c
+    from (select t.agendamento_id, count(*) n from public.xml_tarefas t where t.org_id = p_org and t.status <> 'cancelado' group by 1) c
    where c.agendamento_id = g.id and g.total <> c.n and g.org_id = p_org and g.origem = p_origem and g.competencia = any(v_novos)
      and g.reprocessamento_automatico and g.executar_em > now();
   return v_ids;

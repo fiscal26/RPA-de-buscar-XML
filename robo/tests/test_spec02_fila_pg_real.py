@@ -95,3 +95,28 @@ def test_agendar_e_reprocessar_agora_juntos_nao_deixam_a_empresa_em_dois_pedidos
     assert "ERROR" not in a and b == "t"
     assert _psql(pg, banco, """select count(*) from (select t.ie from xml_tarefas t join xml_agendamentos g on g.id=t.agendamento_id
       where t.status='pendente' group by t.ie, g.competencia having count(*) > 1) x""") == "0"
+
+
+@pytest.mark.parametrize("acao", ["pausar", "cancelar"])
+def test_mei_agendar_mexendo_no_atual_nao_trava_com_o_robo_que_termina_a_ultima_empresa(pg, acao):  # noqa: F811
+    """O resultado com erro cria a automática, e o gatilho do MEI dela pedia o CNPJ que quem agenda segura."""
+    banco, mei = _banco(pg, 1), "'nfe_saida','mei'"
+    atual = _psql(pg, banco, _agendar(3, 3, tipos=mei))
+    assert _psql(pg, banco, RESERVAR) == "1"
+    _psql(pg, banco, LENTO)
+    a, b = _juntos(pg, banco, _agendar(2, 2, atual=atual, acao=acao, tipos=mei), """
+      select xml_atualizar_tarefa_reservada(id, tentativa_id,
+        '{"status":"erro","detalhes":{"nfe_saida":{"situacao":"erro"},"mei":{"situacao":"erro"}}}') from xml_tarefas where status='processando'""")
+    assert "ERROR" not in a and b == "t", (a, b)
+
+
+def test_automatica_cancelada_por_outra_pessoa_durante_o_agendamento_nao_some_com_o_mes_pedido(pg):  # noqa: F811
+    banco, _, _ = _com_automatica(pg)
+    _psql(pg, banco, "create or replace function public.sou_admin() returns boolean language sql stable as 'select true'")
+    pedido = _agendar(3, 2)
+    a, b = _juntos(pg, banco, "\\set VERBOSITY sqlstate\n" + pedido,
+                   "select xml_cancelar_agendamento(id) from xml_agendamentos where reprocessamento_automatico")
+    assert "40001" in a and b == "6", (a, b)  # o portal repete sozinho neste código
+    _psql(pg, banco, pedido)
+    assert _psql(pg, banco, """select count(*) from xml_tarefas t join xml_agendamentos g on g.id=t.agendamento_id
+      where t.status='pendente' and g.competencia=(date_trunc('month', now()) - interval '3 month')::date""") == "6"

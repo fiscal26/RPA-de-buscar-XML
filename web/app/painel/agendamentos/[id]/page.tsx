@@ -34,9 +34,9 @@ export default async function DetalheAgendamento({ params, searchParams }: {
     .eq("agendamento_id", id).order("nome");
   const empresas = (data ?? []) as Tarefa[];
   const { data: repeticao, error: erroRepeticao } = ag.origem === "sefaz" ? await supabase.from("xml_agendamentos")
-    .select("id, executar_em, reprocessamento_automatico, xml_tarefas(status, empresa_id)").eq("reprocessamento_de", id).maybeSingle()
+    .select("id, executar_em, reprocessamento_automatico, xml_tarefas(status, empresa_id, tipos)").eq("reprocessamento_de", id).maybeSingle()
     : { data: null, error: null };
-  const naRepeticao = (repeticao?.xml_tarefas ?? []) as { status: string; empresa_id: string | null }[];
+  const naRepeticao = (repeticao?.xml_tarefas ?? []) as { status: string; empresa_id: string | null; tipos: string[] }[];
   const statusRepeticao = naRepeticao.map((t) => t.status);
   const repeticaoCancelada = statusRepeticao.length > 0 && statusRepeticao.every((s) => s === "cancelado");
   // a automática que ainda não começou pode ser trocada por "agora"
@@ -47,11 +47,14 @@ export default async function DetalheAgendamento({ params, searchParams }: {
     .select("ie, servico").eq("org_id", ag.org_id).eq("competencia", ag.competencia).eq("estado", "pendente") : { data: null };
   const aCaminho = new Set((Array.isArray(entregas) ? entregas : []).map((x) => `${x.ie} ${x.servico}`));
   const terminou = empresas.length > 0 && empresas.every((t) => !["pendente", "processando"].includes(t.status));
-  const empresasComErro = empresas.filter((t) => t.empresa_id && t.status !== "cancelado" && expandirTipos(t.tipos).some((tipo) => situacaoTarefa(t, tipo).chave === "erro"));
+  const errosDe = (t: Tarefa) => expandirTipos(t.tipos).filter((tipo) => situacaoTarefa(t, tipo).chave === "erro");
+  const empresasComErro = empresas.filter((t) => t.empresa_id && t.status !== "cancelado" && errosDe(t).length > 0);
   const comErro = empresasComErro.length;
-  // com a repetição já em curso ou feita, ela não muda mais: quem ficou fora precisa de um agendamento novo
-  const repetidas = new Set(naRepeticao.filter((t) => t.status !== "cancelado").map((t) => t.empresa_id));
-  const foraDaRepeticao = repeticao && !antecipavel ? empresasComErro.filter((t) => !repetidas.has(t.empresa_id)).length : 0;
+  // a repetição que já começou (ou que a pessoa pediu) não muda mais: o que ficou fora precisa de um agendamento novo
+  const repeticaoFechada = !!repeticao && !antecipavel
+    && (!repeticao.reprocessamento_automatico || statusRepeticao.some((s) => s !== "pendente" && s !== "cancelado"));
+  const repetidos = new Set(naRepeticao.filter((t) => t.status !== "cancelado").flatMap((t) => expandirTipos(t.tipos).map((tipo) => `${t.empresa_id} ${tipo}`)));
+  const foraDaRepeticao = repeticaoFechada ? empresasComErro.filter((t) => errosDe(t).some((tipo) => !repetidos.has(`${t.empresa_id} ${tipo}`))).length : 0;
 
   // cada empresa x serviço é uma tarefa
   const colunas = ORDEM_TAREFAS.filter((tipo) => empresas.some((e) => expandirTipos(e.tipos).includes(tipo)));
@@ -130,7 +133,8 @@ export default async function DetalheAgendamento({ params, searchParams }: {
 
       {foraDaRepeticao > 0 && (
         <p className="faixa alerta" role="status">
-          {`${empresasTexto(foraDaRepeticao, "com erro não entrou", "com erro não entraram")} no reprocessamento, porque a senha ou o cadastro precisava de correção ou porque já havia outro pedido. `}
+          {`${empresasTexto(foraDaRepeticao, "tem erro que ficou", "têm erros que ficaram")} fora do reprocessamento. `}
+          Isso acontece quando a senha ou o cadastro precisa de correção, quando já havia outro pedido ou quando alguém cancelou.
           Se ainda faltar, corrija e <Link href="/painel/agendar">agende de novo</Link>.
         </p>
       )}

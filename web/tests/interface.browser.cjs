@@ -587,9 +587,9 @@ async function acessivel(page, seletor = 'main') {
     await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f3`);
     await p.getByRole('button', { name: 'Reprocessar agora (1)', exact: true }).waitFor();
     await acessivel(p); await capturar('repeticao');
-    assert.equal(await p.getByText(/no reprocessamento, porque/).count(), 0, 'antecipar ainda alcança todas');
+    assert.equal(await p.getByText(/fora do reprocessamento/).count(), 0, 'antecipar ainda alcança todas');
     await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f5`);
-    await p.getByText(/2 empresas com erro não entraram no reprocessamento/).waitFor();
+    await p.getByText(/2 empresas têm erros que ficaram fora do reprocessamento/).waitFor();
     assert.equal(await p.getByRole('button', { name: /Reprocessar/ }).count(), 0);
     await acessivel(p); await capturar('fora-da-repeticao');
     assert.deepEqual(falhas, []);

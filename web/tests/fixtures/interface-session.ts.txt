@@ -278,9 +278,10 @@ function cenarioFila(): Record<string, any[]> {
   return g.__fila = {
     organizacoes: orgs, xml_empresas: empresas, xml_nfse_empresas: empresas, xml_acessos: dados.xml_acessos, xml_robos: dados.xml_robos,
     xml_agendamentos: [ag("00000000-0000-4000-8000-0000000000f1"), ag("00000000-0000-4000-8000-0000000000f2"), ag("00000000-0000-4000-8000-0000000000f3"),
-      ag("00000000-0000-4000-8000-0000000000f4", { reprocessamento_de: "00000000-0000-4000-8000-0000000000f3", reprocessamento_automatico: true, executar_em: daqui(240), xml_tarefas: [{ status: "pendente" }] }),
+      ag("00000000-0000-4000-8000-0000000000f4", { reprocessamento_de: "00000000-0000-4000-8000-0000000000f3", reprocessamento_automatico: true, executar_em: daqui(240), xml_tarefas: [{ status: "pendente", empresa_id: empresas[0].id, tipos: ["nfe_saida"] }] }),
       ag("00000000-0000-4000-8000-0000000000f5"), ag("00000000-0000-4000-8000-0000000000f6", { reprocessamento_de: "00000000-0000-4000-8000-0000000000f5", reprocessamento_automatico: true, executar_em: daqui(-60),
-        xml_tarefas: [{ status: "concluido", empresa_id: empresas[0].id }, { status: "cancelado", empresa_id: empresas[1].id }] })],
+        xml_tarefas: [{ status: "concluido", empresa_id: empresas[0].id, tipos: ["nfe_saida"] }, { status: "cancelado", empresa_id: empresas[1].id, tipos: ["nfe_saida"] },
+          { status: "concluido", empresa_id: empresas[2].id, tipos: ["nfe_saida"] }] })],
     xml_entregas: [{ org_id: "org-1", ie: empresas[2].ie, servico: "nfe_saida", competencia: "2026-10-01", estado: "pendente" }],
     xml_tarefas: [t("00000000-0000-4000-8000-0000000000f1", 0, "processando", { nfe_saida: { situacao: "andamento", mensagem: "Consultando no ATF." } }),
       t("00000000-0000-4000-8000-0000000000f1", 1, "pendente", {}, { tentar_novamente_em: daqui(8), mensagem: "O login do ATF está em uso por outra consulta. O robô tenta de novo em 10 minutos." }),
