@@ -296,10 +296,6 @@ def test_cp_s3_suspenso_durante_a_copia_de_outro_reativado_nao_tem_a_propria_cop
     assert copiados == [A], f"cópia de B iniciada depois da suspensão: {copiados}"
 
 
-@pytest.mark.xfail(strict=True, reason="C12-P2-02: desde 5188f11 a leitura de cfg['pastas']['destino'] em "
-                   "_gravar_suspensos ficou fora do try; uma exceção ali derruba a thread do sinal de vida (o robô "
-                   "aparece desligado no portal). test_escritorio::test_sinal_de_vida_continua_no_meio_da_rodada "
-                   "falha pelo mesmo motivo")
 def test_cp_s5_falha_ao_preparar_a_lista_de_suspensos_nao_derruba_o_sinal_de_vida(monkeypatch):
     sinais = []
     robo = robo_xml.Robo.__new__(robo_xml.Robo)

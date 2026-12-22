@@ -1363,8 +1363,8 @@ class Robo:
         """PO-78-27: lista de escritórios suspensos para a cópia periódica. Se o banco não responder, a lista anterior
         continua valendo (nunca é trocada por uma vazia)."""
         import suspensos
-        raiz = self.cfg["pastas"]["destino"]
-        try:
+        try:  # tudo aqui dentro: uma exceção que escape derruba a thread do sinal de vida (C12-P2-02)
+            raiz = self.cfg["pastas"]["destino"]
             suspensos.gravar(raiz, self.portal.escritorios_suspensos())
         except Exception as e:
             log.warning("Lista de escritórios suspensos não atualizada (vale a anterior): %s", e)
