@@ -129,6 +129,8 @@ caso("a confirmação do Drive vale 1 hora: depois disso, uma coleta nova confer
   const c = await coletar(db);
   await registrar(db, c, [arq("n.xml")]); await confirmar(db, c, arq("n.xml"));
   await db.query("update xml_entregas set confirmada_em = now() - interval '61 minutes'");
+  // a tarefa terminou junto com a confirmação; a janela do pedido concluído conta do término (PO-78-29)
+  await db.query("update xml_tarefas set concluido_em = now() - interval '61 minutes' where agendamento_id = $1", [c.ag]);
   const d = await coletar(db);
   await registrar(db, d, [arq("n.xml")]);
   assert.equal((await entrega(db, arq("n.xml"))).estado, "pendente");
