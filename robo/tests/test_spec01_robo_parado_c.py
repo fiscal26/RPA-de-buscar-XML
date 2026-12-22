@@ -207,3 +207,113 @@ def test_c13_lista_de_suspensos_truncada_pelo_postgrest_nao_libera_ninguem(tmp_p
     robo._gravar_suspensos()
     assert A not in suspensos.reativados_pendentes(raiz), "suspenso fora da primeira página tratado como reativado"
     assert _copias_dos_reativados(raiz, monkeypatch) == []
+
+
+# ------------------------------------------------ rodada 5 (revisor C, 22/12/2026): correção em a636afa
+def _linha(org, ativo):
+    return {"id": org, "ativo": ativo, "suspensao_efetiva_em": None, "suspensa_em": None}
+
+
+@pytest.mark.xfail(strict=True, reason="C14-P2-01: escritório reativado, com a cópia de reativado ainda pendente, e depois "
+                   "excluído recebe no Drive o que ficou retido (a regra de C13-P2-01 só cobre quem ainda está na lista)")
+def test_c14_reativado_pendente_e_depois_excluido_nao_recebe_o_retido(tmp_path, monkeypatch):
+    raiz = tmp_path / "raiz"
+    raiz.mkdir()
+    banco = _PostgREST([_linha(A, False), _linha(B, True)])
+    robo = _robo(raiz, banco, monkeypatch)
+    robo._gravar_suspensos()
+    _arquivo_do_escritorio(raiz, A, "retido.xml", dias=1)
+    banco.linhas[0]["ativo"] = True  # liberado: fica pendente a cópia única do reativado
+    robo._gravar_suspensos()
+    assert suspensos.reativados_pendentes(raiz) == [A]
+    banco.linhas = [x for x in banco.linhas if x["id"] != A]  # excluído antes de o timer copiar
+    robo._gravar_suspensos()
+    assert _copias_dos_reativados(raiz, monkeypatch) == [], "escritório excluído recebeu a cópia de reativado"
+
+
+@pytest.mark.xfail(strict=True, reason="C14-P3-01: com a lista anterior ilegível, o escritório excluído enquanto suspenso "
+                   "sai da lista e a cópia periódica deixa de excluí-lo (o retido dos últimos 35 dias vai ao Drive)")
+def test_c14_lista_anterior_ilegivel_nao_tira_o_excluido_da_exclusao(tmp_path, monkeypatch):
+    raiz = tmp_path / "raiz"
+    raiz.mkdir()
+    banco = _PostgREST([_linha(A, False), _linha(B, True)])
+    robo = _robo(raiz, banco, monkeypatch)
+    robo._gravar_suspensos()
+    banco.linhas = [x for x in banco.linhas if x["id"] != A]
+    robo._gravar_suspensos()  # A excluído: continua na lista (C13-P2-01)
+    (raiz / "_diagnostico" / suspensos.LISTA).write_text("{corrompido", encoding="utf-8")
+    robo._gravar_suspensos()
+    assert A in suspensos.suspensos_para_copia(raiz)
+
+
+class _PostgRESTMudando(_PostgREST):
+    """Altera a tabela logo depois de servir a primeira página."""
+
+    def __init__(self, linhas, mudar):
+        super().__init__(linhas, max_rows=1000)
+        self.mudar, self.paginas = mudar, 0
+
+    def __call__(self, metodo, url, headers=None, params=None, **kw):
+        resposta = super().__call__(metodo, url, headers=headers, params=params, **kw)
+        if metodo == "GET" and (params or {}).get("select") == "id,ativo":
+            self.paginas += 1
+            if self.paginas == 1:
+                self.mudar(self.linhas)
+        return resposta
+
+
+def _mil_e_um(suspenso_no_fim: str):
+    linhas = [_linha(f"10000000-0000-4000-8000-{n:012x}", True) for n in range(1, 1001)]
+    return linhas + [_linha(suspenso_no_fim, False)]  # order=id: o suspenso fica na segunda página
+
+
+def test_c14_escritorio_excluido_entre_as_paginas_nao_reativa_nem_libera_o_suspenso(tmp_path, monkeypatch):
+    """Refuta o ponto 3: excluir uma linha da primeira página entre as páginas desloca o suspenso para a primeira
+    (já lida); a contagem fecha e a lista vem sem ele, mas quem já estava na lista continua fora da cópia."""
+    raiz = tmp_path / "raiz"
+    raiz.mkdir()
+    z = "f0000000-0000-4000-8000-0000000000f1"
+    banco = _PostgREST(_mil_e_um(z))
+    robo = _robo(raiz, banco, monkeypatch)
+    robo._gravar_suspensos()
+    assert z in suspensos.suspensos_para_copia(raiz)
+    mudando = _PostgRESTMudando(banco.linhas, lambda linhas: linhas.pop(3))
+    robo = _robo(raiz, mudando, monkeypatch)
+    robo._gravar_suspensos()
+    assert mudando.paginas == 2
+    assert z in suspensos.suspensos_para_copia(raiz) and suspensos.reativados_pendentes(raiz) == []
+
+
+def test_c14_escritorio_criado_entre_as_paginas_recusa_a_lista(tmp_path, monkeypatch):
+    raiz = tmp_path / "raiz"
+    raiz.mkdir()
+    z = "f0000000-0000-4000-8000-0000000000f1"
+    banco = _PostgRESTMudando(_mil_e_um(z), lambda linhas: linhas.insert(0, _linha("00000000-0000-4000-8000-000000000001", True)))
+    robo = _robo(raiz, banco, monkeypatch)
+    robo._gravar_suspensos()
+    assert not (raiz / "_diagnostico" / suspensos.LISTA).exists(), "lista com linha repetida e outra de fora foi gravada"
+
+
+def test_c14_lista_que_vence_no_meio_dos_reativados_para_antes_da_proxima_copia(tmp_path, monkeypatch):
+    raiz = tmp_path / "raiz"
+    raiz.mkdir()
+    suspensos.gravar(raiz, [A, B])
+    suspensos.gravar(raiz, [])
+    assert suspensos.reativados_pendentes(raiz) == [A, B]
+    exclusoes = raiz / "_diagnostico" / suspensos.EXCLUSOES_COPIA
+    drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
+    copiados = []
+
+    def rclone_falso(*args):
+        filtro = Path(args[args.index("--filter-from") + 1]).read_text(encoding="utf-8")
+        copiados.append(A if f"org_{A}" in filtro else B)
+        lista = raiz / "_diagnostico" / suspensos.LISTA  # a cópia de A durou mais que a validade; o robô parou
+        dados = json.loads(lista.read_text(encoding="utf-8"))
+        dados["gerado_em"] = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        lista.write_text(json.dumps(dados), encoding="utf-8")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(drive_pdfs, "_rclone", rclone_falso)
+    with pytest.raises(suspensos.ListaSuspensosInvalida):
+        drive_pdfs.copiar_reativados(raiz, "remoto:", exclusoes)
+    assert copiados == [A] and suspensos.reativados_pendentes(raiz) == [B]

@@ -93,3 +93,45 @@ test("CP-S4: authenticated (admin) lê suspensao_efetiva_em e não consegue marc
     assert.equal((await um(db, `select suspensao_efetiva_em from organizacoes where id='${A}'`)).suspensao_efetiva_em, null);
   } finally { await db.close(); }
 });
+
+// Rodada 5 (revisor C, 22/12/2026): marca da suspensão (migração 20261222100000).
+async function bancoMarca() {
+  const db = new PGlite({ extensions: { pgcrypto } });
+  await db.exec(auth); await db.exec(schema);
+  await db.exec(`insert into organizacoes(id,nome,ativo) values('${A}','Esc 1',true),('00000000-0000-4000-8000-0000000000b1','Esc 2',true);
+    update organizacoes set ativo=false;`);
+  return db;
+}
+
+test("CP-S6: a marca vai e volta pelo JSON (como no PostgREST) sem perder precisão e confirma", async () => {
+  const db = await bancoMarca();
+  try {
+    const { m } = await um(db, `select to_jsonb(suspensa_em) #>> '{}' m from organizacoes where id=$1`, [A]);
+    assert.match(m, /\.\d{1,6}\+00:00$|\d{2}:\d{2}:\d{2}\+00:00$/, m);
+    assert.equal((await um(db, "select xml_confirmar_suspensoes(array[$1]::uuid[], array[$2]::timestamptz[]) n", [A, m])).n, 1);
+  } finally { await db.close(); }
+});
+
+test("CP-S7: reaplicar a migração não muda a marca nem a confirmação", async () => {
+  const db = await bancoMarca();
+  try {
+    const antes = await um(db, `select suspensa_em::text m from organizacoes where id=$1`, [A]);
+    await db.exec(fs.readFileSync(path.join(__dirname, "../supabase/migrations/20261222100000_confirmacao_da_suspensao_conferida.sql"), "utf8"));
+    assert.deepEqual(await um(db, `select suspensa_em::text m from organizacoes where id=$1`, [A]), antes);
+  } finally { await db.close(); }
+});
+
+// C14-P3-02: listas de tamanhos diferentes são aceitas; unnest completa a menor com nulo, e um escritório sem marca
+// na chamada é confirmado se a marca dele no banco for nula (suspenso antes da migração). O robô sempre manda as duas
+// do mesmo tamanho; a função deveria recusar a chamada malformada.
+test("CP-S8 (C14-P3-02): listas de tamanhos diferentes são recusadas", { todo: "C14-P3-02" }, async () => {
+  const db = await bancoMarca();
+  try {
+    await db.exec(`alter table organizacoes disable trigger organizacoes_suspensao_recomeca;
+      update organizacoes set suspensa_em=null; alter table organizacoes enable trigger organizacoes_suspensao_recomeca;`);
+    let n;
+    try { n = (await um(db, "select xml_confirmar_suspensoes(array[$1,$2]::uuid[], array[null]::timestamptz[]) n",
+      [A, "00000000-0000-4000-8000-0000000000b1"])).n; } catch { n = "recusada"; }
+    assert.equal(n, "recusada");
+  } finally { await db.close(); }
+});
