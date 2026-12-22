@@ -84,3 +84,14 @@ def test_pausa_antes_do_primeiro_andamento_nao_consulta(cfg, monkeypatch):  # no
     caixa.conferir_html = lambda tipo, ie, *a: caixa.consultas.append(("html", ie)) or None
     robo.processar([linha("1", ORG_A, tipos=["nfe_saida"])])
     assert caixa.consultas == []
+
+
+def test_renovar_leva_o_andamento_da_propria_tarefa_e_nao_o_de_outra_do_lote():
+    """Rodada 5: no lote com duas empresas, a renovação de B não pode gravar em B o andamento de A."""
+    enviados = []
+    a, b = {"id": "a", "tentativa_id": "ta"}, {"id": "b", "tentativa_id": "tb"}
+    portal = SimpleNamespace(atualizar_tarefa_reservada=lambda t, d: enviados.append((t["id"], d)) or True)
+    robo = SimpleNamespace(portal=portal, em_curso={
+        1: (a, {"nfe_saida": {"situacao": "andamento", "mensagem": "consultando no ATF"}}), 2: (b, {}), })
+    assert robo_xml.Robo._renovar_reserva(robo, b) and robo_xml.Robo._renovar_reserva(robo, a)
+    assert enviados == [("b", {}), ("a", {"detalhes": {"nfe_saida": {"situacao": "andamento", "mensagem": "consultando no ATF"}}})]

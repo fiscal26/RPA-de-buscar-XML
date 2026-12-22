@@ -165,14 +165,16 @@ for (const [seg, esperado] of [[29 * 60 + 30, "repetido"], [30 * 60 + 30, "aceit
       assert.equal(esperado === "aceito" ? r : r.endsWith(":true") && !r.startsWith("PT409") ? "repetido" : r, esperado);
     } finally { await db.close(); }
   });
-  test(`janela: pedido igual concluído, feito há ${seg} s`, async () => {
+  // PO-78-29: "o pedido inteiro terminou com sucesso há 5 minutos": a janela do concluído conta do término, não da criação
+  test(`janela: pedido igual feito há 2 h e concluído há ${seg} s`, async () => {
     const db = await banco();
     try {
       const ag = await pedido(db, A);
       for (const t of await rows(db, "select id, tentativa_id from xml_atf_reservar_lote('r1', '', 15)")) {
         await rows(db, "select xml_atualizar_tarefa_reservada($1,$2,$3::jsonb)", [t.id, t.tentativa_id, JSON.stringify({ status: "concluido" })]);
       }
-      await idade(db, ag, seg);
+      await idade(db, ag, 2 * 3600);
+      await db.query("update xml_tarefas set concluido_em = now() - make_interval(secs => $2) where agendamento_id=$1", [ag, seg]);
       const r = await tentar(db);
       assert.equal(esperado === "aceito" ? r : r.startsWith("PT409") ? "repetido" : r, esperado);
     } finally { await db.close(); }
