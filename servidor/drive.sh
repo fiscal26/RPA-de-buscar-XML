@@ -81,6 +81,9 @@ EnvironmentFile=/etc/lotivisse/xml-drive.env
 # --min-age: arquivo ainda sendo gravado pelo robô fica para a próxima rodada; --max-age: só os últimos 35 dias
 # (o que o escritório apagar ou arquivar no Drive depois disso não volta); o diagnóstico (inclusive os registros e
 # rascunhos do robô em <tipo>/_diagnostico) e os temporários ".v2-*" de gravação não vão para o Drive
+# --filter: só os documentos dos escritórios (portal/) vão ao Drive. O rclone aplica as exclusões antes destes filtros.
+# Cache, conferência, reservas e travas são internos do robô: ignoravam a suspensão e, regravados, faziam a cópia
+# terminar com código 6 em todo ciclo
 # --no-traverse: consulta cada caminho no destino para que a janela de idade não esconda arquivos do escritório
 ExecStartPre=/usr/bin/mkdir -p /home/lotivisse/xml/arquivos/_diagnostico
 # PO-78-30: a rotina pergunta ao banco quem está suspenso antes de cada lista de exclusões, para o envio dos outros
@@ -98,6 +101,7 @@ ExecStartPre=-/usr/bin/python3 /home/lotivisse/xml/app/robo/suspensos_banco.py /
 ExecStartPre=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --exclusoes-copia /home/lotivisse/xml/arquivos /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt
 ExecStart=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/rclone copy /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" --immutable --checksum --no-traverse --min-age 2m --max-age 35d --exclude "_diagnostico/**" --exclude ".v2-*" \
   --exclude-from /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt \
+  --filter "+ /Arquivos por empresa v2/portal/**" --filter "- **" \
   --log-file /home/lotivisse/xml/drive.log --log-level NOTICE
 ExecStopPost=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}"
 EOF

@@ -57,8 +57,6 @@ def _no_drive(destino: Path) -> list[str]:
 
 
 @rclone_real
-@pytest.mark.xfail(strict=True, reason="C15-P2-01: o filtro de suspensão só cobre portal/org_<uuid>; cache, originais "
-                   "para conferência e anexos do escritório suspenso vão ao Drive (PO-78-28/30)")
 def test_c15_suspenso_nao_tem_nada_novo_no_drive_nem_nas_areas_internas(tmp_path):
     raiz, destino, casa = tmp_path / "raiz", tmp_path / "drive", tmp_path / "casa"
     for p in (raiz, destino, casa):
@@ -75,9 +73,6 @@ def test_c15_suspenso_nao_tem_nada_novo_no_drive_nem_nas_areas_internas(tmp_path
 
 
 @rclone_real
-@pytest.mark.xfail(strict=True, reason="C15-P2-02: áreas internas (cache, caixas ATF, travas, conferência) vão ao Drive, "
-                   "contra docs/planos/integracao-isolamento-escritorios.md; o índice do cache e a reserva da caixa "
-                   "regravados fazem a cópia com --immutable terminar com 6")
 def test_c15_areas_internas_nunca_vao_ao_drive_e_a_copia_termina_bem(tmp_path):
     raiz, destino, casa = tmp_path / "raiz", tmp_path / "drive", tmp_path / "casa"
     for p in (raiz, destino, casa):
