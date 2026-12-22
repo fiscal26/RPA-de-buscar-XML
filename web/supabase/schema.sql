@@ -6033,6 +6033,20 @@ end $$;
 
 revoke all on function public.xml_agendar_pedido(uuid,uuid,date,date,timestamptz,text,text,jsonb,uuid,boolean,uuid[],text) from public, anon, authenticated;
 grant execute on function public.xml_agendar_pedido(uuid,uuid,date,date,timestamptz,text,text,jsonb,uuid,boolean,uuid[],text) to service_role;
+-- Pedidos do escritório na fila ou em coleta agora: sem os pausados e sem os marcados para depois.
+-- Roda com a permissão de quem chama (a RLS das tabelas decide o que a pessoa vê).
+create or replace function public.xml_pedidos_atuais(p_org uuid) returns jsonb
+language sql stable set search_path = pg_catalog, pg_temp as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'competencia', p.competencia, 'origem', p.origem, 'faltam', p.faltam)
+                            order by p.executar_em, p.criado_em, p.id), '[]'::jsonb)
+    from (select a.id, a.competencia, a.origem, a.executar_em, a.criado_em, count(*) faltam
+            from public.xml_agendamentos a join public.xml_tarefas t on t.agendamento_id = a.id
+           where a.org_id = p_org and a.pausado_em is null and a.executar_em <= now() and t.status in ('pendente', 'processando')
+           group by a.id) p
+$$;
+revoke all on function public.xml_pedidos_atuais(uuid) from public, anon;
+grant execute on function public.xml_pedidos_atuais(uuid) to authenticated, service_role;
+
 revoke all on function public.xml_pedido_pausar(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.xml_pedido_pausar(uuid, uuid) to service_role;
 revoke all on function public.xml_pedido_cancelar(uuid, uuid) from public, anon, authenticated;

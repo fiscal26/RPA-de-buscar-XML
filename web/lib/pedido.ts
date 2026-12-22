@@ -16,12 +16,9 @@ export type PedidosDaPrevia = {
 /** Pedidos do escritório na fila ou em coleta, sem os pausados e sem os marcados para depois. */
 export async function pedidosAtuais(supabase: SupabaseClient, orgId: string, executarEm: string | null): Promise<PedidoAtual[]> {
   if (executarEm && Date.parse(executarEm) > Date.now()) return [];
-  const { data } = await supabase.from("xml_agendamentos")
-    .select("id, competencia, origem, xml_tarefas!inner(id)")
-    .eq("org_id", orgId).is("pausado_em", null).lte("executar_em", new Date().toISOString())
-    .in("xml_tarefas.status", ["pendente", "processando"]).order("executar_em").limit(50);
-  return (data ?? []).map((a) => ({ id: a.id as string, competencia: a.competencia as string, origem: a.origem as string,
-    faltam: (a.xml_tarefas as unknown[]).length }));
+  const { data, error } = await supabase.rpc("xml_pedidos_atuais", { p_org: orgId });
+  if (error) console.error("xml_pedidos_atuais:", error.code, error.message); // sem a lista, vale o padrão: esperar
+  return (data ?? []) as PedidoAtual[];
 }
 
 type Pedido = {

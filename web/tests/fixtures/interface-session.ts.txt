@@ -65,14 +65,9 @@ export async function contexto() {
  if (h.get("x-interface-fila")) {
    const casos = cenarioFila();
    const db = { from: (tabela: string) => {
-     const q = consulta(tabela, casos[tabela] ?? []);
-     // a consulta dos pedidos em andamento filtra pela tarefa aninhada
-     const dentro = q.in;
-     q.in = (campo: string, valores: string[]) => { if (campo !== "xml_tarefas.status") return dentro(campo, valores);
-       return consulta(tabela, casos[tabela].filter((a) => !a.pausado_em && a.id === "00000000-0000-4000-8000-0000000000f1")); };
-     q.is = () => q; q.lte = () => q;
-     return q;
+     return consulta(tabela, casos[tabela] ?? []);
    }, rpc: async (nome: string, p: Record<string, any>) => {
+     if (nome === "xml_pedidos_atuais") return { data: [{ id: "00000000-0000-4000-8000-0000000000f1", competencia: "2026-10-01", origem: "sefaz", faltam: 2 }], error: null };
      if (nome === "xml_pausar_agendamento") { casos.xml_agendamentos.find((a) => a.id === p.p_id).pausado_em = p.p_pausar ? new Date().toISOString() : null; return { data: true, error: null }; }
      return interfaceDb.rpc(nome, p);
    } };
@@ -244,6 +239,7 @@ export const interfaceDb={from:consulta,async rpc(nome:string,p:Record<string,an
      .map(() => ({ id: `reprocessamento-${origem}`, competencia: p.p_inicio, origem })));
    return { data: { agendamentos: consultas.map((c) => c.id), existente: false, consultas }, error: null };
  }
+ if(nome==='xml_pedidos_atuais')return {data:[],error:null};
  if(nome==='xml_agendar_pedido'&&p.p_empresas.length===2&&!p.p_nova_captura)return {data:null,error:{code:'PT409',message:'Este mesmo pedido terminou há pouco.',details:'2026-11-15T12:10:00Z'}};
  if(nome==='xml_agendar_pedido'&&p.p_empresas.length===3)return {data:null,error:{code:'P0001',message:'Pedido repetido: detalhe técnico'}};
  if(nome==='xml_agendar_pedido'&&p.p_acao==='cancelar')estado.xml_fila_cancelados=p.p_atuais;

@@ -91,6 +91,20 @@ comBanco('caixa ocupada: volta à fila por 10 minutos, solta a vaga do escritór
   assert.equal(await adiar(de_novo), false);
 });
 
+comBanco('pedidos atuais: conta o que falta e deixa de fora o pausado, o futuro, o terminado e o de outro escritório', async ({ db, q, agendar, reservar }) => {
+  const primeiro = await agendar(1);
+  await falhar(q, (await reservar(1))[0], 'concluido', { nfe_saida: { situacao: 'concluido' } });
+  await q('select xml_pausar_agendamento($1,true)', [await agendar(2)]);
+  await agendar(3, { quando: new Date(Date.now() + 3600e3).toISOString() });
+  await agendar(1, { org: B });
+  await db.exec('grant select on xml_agendamentos, xml_tarefas to authenticated; set role authenticated'); // permissão padrão do Supabase
+  try {
+    const atuais = async (org) => (await q('select xml_pedidos_atuais($1) r', [org]))[0].r;
+    assert.deepEqual(await atuais(A), [{ id: primeiro, competencia: mes(1), origem: 'sefaz', faltam: 2 }]);
+    assert.deepEqual(await atuais(B), [], 'a RLS esconde o outro escritório');
+  } finally { await db.exec('reset role'); }
+});
+
 const erro = (motivo) => ({ nfe_saida: { situacao: 'erro', mensagem: 'x', ...(motivo ? { motivo } : {}) } });
 const falhar = async (q, t, status, detalhes) => q('select xml_atualizar_tarefa_reservada($1,$2,$3::jsonb)', [t.id, t.tentativa_id, JSON.stringify({ status, detalhes })]);
 
