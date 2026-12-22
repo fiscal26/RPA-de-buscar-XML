@@ -266,3 +266,15 @@ comBanco('Cancelar o atual e pedir de novo igual à repetição automática dele
   assert.notEqual(novo, auto);
   assert.deepEqual([await b.situacoes(auto), await b.situacoes(novo)], [['cancelado'], ['pendente']]);
 });
+
+comBanco('Cancelar os atuais e pedir de novo o mesmo mês com MEI: o complemento NFS-e nasce de novo; recusado o pedido, nada muda', async ({ q, agendar }) => {
+  const opcoes = { nomes: ['E1'], tipos: ['nfe_saida', 'mei'] };
+  await agendar(1, opcoes);
+  const atuais = (await q("select id from xml_agendamentos where org_id=$1 order by origem", [A])).map((x) => x.id);
+  assert.equal(atuais.length, 2, 'o pedido e o complemento');
+  const complementos = async () => (await q("select t.status from xml_tarefas t join xml_agendamentos g on g.id=t.agendamento_id where g.origem='nfse' order by t.status")).map((x) => x.status);
+  await assert.rejects(agendar(1, { ...opcoes, atuais: [atuais[0]], acao: 'cancelar' }), /Pedido repetido/);
+  assert.deepEqual(await complementos(), ['pendente']);
+  await agendar(1, { ...opcoes, atuais, acao: 'cancelar' });
+  assert.deepEqual(await complementos(), ['cancelado', 'pendente']);
+});

@@ -5968,6 +5968,10 @@ begin
   select jsonb_agg(jsonb_build_object('id', x.id, 'tipos', public.xml_tipos_expandidos(x.tipos))) into v_pedido
     from jsonb_to_recordset(p_empresas) x(id uuid, tipos text[]);
   if p_acao is not null and p_acao not in ('pausar','cancelar') then raise exception 'Ação inválida'; end if;
+  -- As consultas NFS-e que a pessoa mandou cancelar saem já: senão o gatilho do MEI acharia o complemento antigo ainda na
+  -- fila, não criaria o do pedido novo, e o antigo seria cancelado no fim.
+  perform public.xml_pedido_cancelar(a.id, p_org) from public.xml_agendamentos a
+    where a.id = any (v_cancelar) and a.org_id = p_org and a.origem = 'nfse';
   for v_mes in select d::date from generate_series(p_inicio,p_fim,interval '1 month') d loop
     -- Repetição automática dos erros ainda não iniciada: igual ao pedido novo, ela mesma é antecipada. Senão, o que o
     -- pedido novo vai coletar antes dela sai dela (no fim). Assim a mesma consulta não vai duas vezes à origem.
