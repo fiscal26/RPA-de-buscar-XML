@@ -60,3 +60,36 @@ test("CP-C5: recebidas de escritório suspenso com reserva vencida voltam à fil
     assert.equal(outra.length, 0, "suspenso não é reservado de novo");
   } finally { await db.close(); }
 });
+
+// PO-78-28 (revisor C): a coluna nova só é escrita pelo robô. O administrador do portal (authenticated, RLS) lê a
+// situação, mas não marca "Suspenso" por conta própria, nem direto na tabela nem pela função do robô.
+test("CP-S4: authenticated (admin) lê suspensao_efetiva_em e não consegue marcá-la", async () => {
+  const db = new PGlite({ extensions: { pgcrypto } });
+  const U = "00000000-0000-4000-8000-00000000ad01";
+  const M = "00000000-0000-4000-8000-00000000ad02";
+  const B = "00000000-0000-4000-8000-0000000000b1";
+  try {
+    await db.exec(auth.replace("select null::uuid", "select nullif(current_setting('t.uid', true), '')::uuid"));
+    // privilégios padrão do Supabase: tabelas e funções novas abertas a anon/authenticated (o RLS e os revoke decidem)
+    await db.exec(`grant usage on schema public, auth to anon, authenticated, service_role;
+      alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+      alter default privileges in schema public grant all on functions to anon, authenticated, service_role;`);
+    await db.exec(schema);
+    await db.exec(`insert into organizacoes(id,nome,ativo) values('${A}','Esc 1',true),('${B}','Esc 2',true);
+      insert into auth.users values ('${U}'),('${M}');
+      insert into perfis(id,org_id,nome,papel) values ('${U}',null,'Adm','admin'),('${M}','${B}','Colab','usuario');
+      update organizacoes set ativo=false where id='${A}';`);
+    const tentar = async (sql) => { try { return (await db.query(sql)).affectedRows ?? 0; } catch { return "negado"; } };
+    await db.exec(`set role authenticated; select set_config('t.uid', '${U}', false);`);
+    const lidas = (await db.query("select id, ativo, suspensao_efetiva_em from organizacoes order by id")).rows;
+    assert.deepEqual(lidas.map((x) => [x.id, x.ativo, x.suspensao_efetiva_em]), [[A, false, null], [B, true, null]]);
+    const direto = await tentar(`update organizacoes set suspensao_efetiva_em=now() where id='${A}'`);
+    assert.ok(direto === 0 || direto === "negado", `update direto: ${direto}`);
+    assert.equal(await tentar(`select xml_confirmar_suspensoes(array['${A}']::uuid[])`), "negado");
+    await db.exec(`select set_config('t.uid', '${M}', false);`);
+    const doMembro = (await db.query("select id from organizacoes")).rows.map((x) => x.id);
+    assert.deepEqual(doMembro, [B], "membro só lê o próprio escritório");
+    await db.exec("reset role");
+    assert.equal((await um(db, `select suspensao_efetiva_em from organizacoes where id='${A}'`)).suspensao_efetiva_em, null);
+  } finally { await db.close(); }
+});

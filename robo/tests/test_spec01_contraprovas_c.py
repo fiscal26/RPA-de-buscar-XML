@@ -211,3 +211,88 @@ def test_cp_k4d_nota_que_ganha_protocolo_depois_de_copiada_fica_superada_no_driv
           "| PDF:", (destino / rel.with_suffix(".pdf")).read_bytes())
     assert (destino / rel).read_bytes() == completo, "o Drive ficou com o XML sem protocolo"
     assert (destino / rel.with_suffix(".pdf")).read_bytes() == b"%PDF-COM PROTOCOLO", "o Drive ficou com o DANFE superado"
+
+
+# ------------------------------------------------------------- PO-78-28: suspensão em processamento (revisor C)
+def _exclusoes_copia(raiz: Path) -> Path:
+    return raiz / "_diagnostico" / suspensos.EXCLUSOES_COPIA
+
+
+def test_cp_s1_envio_por_tarefa_em_curso_no_mesmo_processo_segura_a_confirmacao(tmp_path):
+    """Hipótese refutada: a thread "entrega-drive" do mesmo processo segura a trava da publicação (outro descritor,
+    fcntl.flock) e a confirmação do sinal de vida não a atravessa."""
+    from armazenamento import trava_exclusiva
+    from entrega_drive import TRAVA_PUBLICACAO
+    raiz = tmp_path / "r"
+    raiz.mkdir()
+    suspensos.gravar(raiz, [A])
+    segurando, soltar = threading.Event(), threading.Event()
+
+    def entrega():
+        with trava_exclusiva(raiz / "_diagnostico" / TRAVA_PUBLICACAO):  # como EntregaDrive._processar_pedido
+            segurando.set()
+            soltar.wait(10)
+
+    t = threading.Thread(target=entrega)
+    t.start()
+    try:
+        assert segurando.wait(5)
+        assert suspensos.confirmar_efetivas(raiz, [A]) == []
+        assert not _exclusoes_copia(raiz).exists()
+    finally:
+        soltar.set()
+        t.join()
+    assert suspensos.confirmar_efetivas(raiz, [A]) == [A]
+
+
+def test_cp_s2_lista_de_reserva_nao_confirma_suspensao_que_o_robo_nao_gravou(tmp_path):
+    """Hipótese refutada: banco fora no meio do sinal de vida. Sem a lista nova gravada, nada é confirmado, nem com a
+    última válida guardada pela cópia periódica."""
+    raiz = tmp_path / "r"
+    raiz.mkdir()
+    suspensos.gravar(raiz, [])
+    drive_pdfs.escrever_exclusoes_copia(raiz, _exclusoes_copia(raiz))  # guarda a última válida (vazia)
+
+    class _Portal:
+        confirmados = []
+
+        def escritorios_suspensos(self):
+            raise RuntimeError("banco fora do ar")
+
+        def suspensoes_em_processamento(self):
+            return [A]
+
+        def confirmar_suspensoes(self, orgs):
+            self.confirmados.append(orgs)
+
+    robo = robo_xml.Robo.__new__(robo_xml.Robo)
+    robo.cfg, robo.portal = {"pastas": {"destino": str(raiz)}}, _Portal()
+    robo._gravar_suspensos()
+    assert robo.portal.confirmados == []
+    (raiz / "_diagnostico" / suspensos.LISTA).unlink()  # lista ausente: vale a última válida, que não tem A
+    assert suspensos.confirmar_efetivas(raiz, [A]) == []
+
+
+@pytest.mark.xfail(strict=True, reason="C12-P2-01: a cópia dos reativados lê a lista de suspensos uma vez só; o "
+                   "escritório suspenso enquanto a cópia de outro reativado roda tem a cópia dele iniciada depois da "
+                   "suspensão (trabalho novo em 'Suspensão em processamento', PO-78-27/28)")
+def test_cp_s3_suspenso_durante_a_copia_de_outro_reativado_nao_tem_a_propria_copia_iniciada(tmp_path, monkeypatch):
+    raiz = tmp_path / "r"
+    raiz.mkdir()
+    suspensos.gravar(raiz, [A, B])
+    suspensos.gravar(raiz, [])  # A e B reativados: os dois aguardam a cópia única
+    assert suspensos.reativados_pendentes(raiz) == [A, B]
+    drive_pdfs.escrever_exclusoes_copia(raiz, _exclusoes_copia(raiz))
+    copiados = []
+
+    def rclone_falso(*args):
+        filtro = Path(args[args.index("--filter-from") + 1]).read_text(encoding="utf-8")
+        org = A if f"org_{A}" in filtro else B
+        copiados.append(org)
+        if org == A:  # a cópia de A é longa; no meio dela o administrador suspende B e o robô grava a lista nova
+            suspensos.gravar(raiz, [B])
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(drive_pdfs, "_rclone", rclone_falso)
+    drive_pdfs.copiar_reativados(raiz, "remoto:", _exclusoes_copia(raiz))
+    assert copiados == [A], f"cópia de B iniciada depois da suspensão: {copiados}"
