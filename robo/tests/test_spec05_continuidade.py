@@ -371,3 +371,55 @@ def test_nota_informada_dentro_do_salto_reabre_a_busca(enviou_xml):
     dias = _em_dias(svrs, s, 2, DIA + timedelta(days=1))
     assert set(range(500, 531)) <= s.conhecidos and not set(s.vagos) & s.conhecidos
     assert dias[0] < 400 and dias[1] == 5
+
+
+# Achados do revisor C sobre 5befb3f
+@pytest.mark.parametrize("cstat", ["613", "562"])
+def test_numero_que_a_sefaz_diz_existir_nao_vira_salto(cstat):
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in [*range(1, 201), *range(1000, 1011)]})
+    svrs.forcado.update({("001", n): cstat for n in range(500, 520)})  # existe com outra chave, que não veio na resposta
+    s = _serie(1010, menor_consultado=1, maior_numero=200, conhecidos=set(range(1, 201)))
+    _em_dias(svrs, s, 1)
+    assert s.vagos_estado["499"] == {"salto": True} and not s.vagos_estado["500"].get("salto")
+    svrs.forcado.clear()
+    svrs.notas.update({("001", n): chave(n, "2611") for n in range(500, 520)})
+    _em_dias(svrs, s, 1, DIA + timedelta(days=1))
+    assert set(range(500, 520)) <= s.conhecidos
+
+
+def test_numero_sem_resposta_no_caminho_nao_interrompe_a_busca_reaberta():
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in [*range(1, 201), *range(1000, 1011)]})
+    svrs.forcado[("001", 495)] = "999"
+    s = _serie(1010, menor_consultado=1, maior_numero=200, conhecidos=set(range(1, 201)))
+    _em_dias(svrs, s, 1)
+    svrs.notas.update({("001", n): chave(n, "2611") for n in range(480, 521)})
+    s.referencia = chave(520, "2611")
+    _em_dias(svrs, s, 2, DIA + timedelta(days=1))
+    assert set(range(480, 521)) - {495} <= s.conhecidos
+
+
+def test_queda_na_rodada_da_nota_informada_nao_perde_as_notas_logo_acima():
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in [*range(1, 201), *range(1000, 1011)]})
+    s = _serie(1010, menor_consultado=1, maior_numero=200, conhecidos=set(range(1, 201)))
+    _em_dias(svrs, s, 1)
+    svrs.notas.update({("001", n): chave(n, "2611") for n in range(500, 531)})
+    s.referencia, amanha = chave(520, "2611"), DIA + timedelta(days=1)
+    with pytest.raises(nfce.Pausa):
+        nfce.descobrir(_cliente(svrs, 0), s, 300, 5, hoje=amanha)
+    s.conhecidos.add(520)  # o portal já gravou a nota informada
+    _em_dias(svrs, s, 2, amanha)
+    for _ in range(4):
+        nfce.descobrir(_cliente(svrs, 150), s, 300, 5, hoje=amanha)
+    assert set(range(500, 531)) <= s.conhecidos
+
+
+def test_busca_para_tras_pela_metade_nao_pede_ciencia_de_um_salto_que_nao_existe():
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in range(900, 951)})
+    s = _serie(950)
+    for _ in range(12):
+        try:
+            nfce.descobrir(_cliente(svrs, 40), s, 300, 5, hoje=DIA)
+            break
+        except nfce.Pausa:
+            assert not any(e.get("salto") for e in s.vagos_estado.values()), sorted(s.vagos_estado)[:3]
+    assert s.vagos == []

@@ -4,7 +4,7 @@ import { useActionState, useRef } from "react";
 import Icone from "@/components/Icones";
 import { dataBR } from "@/lib/documentos";
 import type { SerieEmitidas } from "@/lib/nfe-emitidas";
-import { classificarVagos, parcialAteNumero, rotuloVagos, vagosSemResposta } from "@/lib/vagos";
+import { classificarVagos, parcialAteNumero, rotuloVagos, vagosQueExistem, vagosSemResposta } from "@/lib/vagos";
 import type { AvisoSerie, SaltoNumeracao } from "@/lib/nfce-dados";
 import IntervalosSerie from "../../IntervalosSerie";
 import SaltosSerie from "../../SaltosSerie";
@@ -57,15 +57,16 @@ export default function SeriesEmitidas({ empresaId, series, gerencia, ie, hoje, 
                     competência parcial até o nº {ate}</span> : null;
                 })()}
                 {(() => {
-                  const sem = vagosSemResposta(s.vagos, s.vagos_estado, hoje);
-                  const { pendentes, encerrados } = classificarVagos(s.vagos.filter((n) => !sem.includes(n)), s.vagos_estado, hoje);
-                  if (!sem.length && !pendentes.length && !encerrados.length) return null;
+                  const sem = vagosSemResposta(s.vagos, s.vagos_estado, hoje), existem = vagosQueExistem(s.vagos, s.vagos_estado);
+                  const { pendentes, encerrados } = classificarVagos(s.vagos.filter((n) => !sem.includes(n) && !existem.includes(n)), s.vagos_estado, hoje);
+                  if (!sem.length && !existem.length && !pendentes.length && !encerrados.length) return null;
                   return (
                     <details className="detalhe-vago">
-                      <summary className="status st-alerta">{rotuloVagos(pendentes, encerrados, sem)}</summary>
+                      <summary className="status st-alerta">{rotuloVagos(pendentes, encerrados, sem, existem)}</summary>
                       <div className="menu-suspenso alinhar-direita texto-vago">
                         {pendentes.length > 0 && <p><strong>Série {Number(s.serie)}, pendentes de reconsulta:</strong> {pendentes.slice(0, 30).join(", ")}{pendentes.length > 30 ? "…" : ""}</p>}
                         {encerrados.length > 0 && <p><strong>Série {Number(s.serie)}, encerrados:</strong> {encerrados.slice(0, 30).join(", ")}{encerrados.length > 30 ? "…" : ""}</p>}
+                        {existem.length > 0 && <p><strong>Série {Number(s.serie)}, com nota sem chave:</strong> {existem.slice(0, 30).join(", ")}{existem.length > 30 ? "…" : ""}. A SEFAZ informou que a nota existe, mas não a chave dela. Informe a chave como nota de referência.</p>}
                         {sem.length > 0 && <p><strong>Série {Number(s.serie)}, sem resposta da SEFAZ:</strong> {sem.slice(0, 30).join(", ")}{sem.length > 30 ? "…" : ""}. A nota pode existir: confira no emissor ou na EFD.</p>}
                         {pendentes.length + encerrados.length > 0 && <p className="suave">A SEFAZ respondeu que os números pendentes e encerrados não existem. Costuma ser nota rejeitada ou número pulado: o emitente
                           deve inutilizar o número (confira no emissor ou na EFD, C100 com COD_SIT 05). O robô confere uma vez por dia até o fim da

@@ -287,8 +287,10 @@ def _data(texto) -> date | None:
 
 def marcar_saltos(s: EstadoSerie, hoje: date) -> None:
     """PO-78-37: número pulado em um salto da numeração é consultado uma vez só; o portal avisa e o cliente confirma que
-    está ciente. Sem resposta da SEFAZ, ou ainda não consultado, não conta como consultado. Se aparecer uma nota no meio e
-    o trecho deixar de ser um salto, o número volta à reconsulta diária."""
+    está ciente. Sem resposta da SEFAZ, ou ainda não consultado, não conta como consultado; e o número que a SEFAZ diz
+    existir, sem informar a chave, continua na reconsulta diária. Se aparecer uma nota no meio e o trecho deixar de ser um
+    salto, os números voltam à reconsulta diária. Abaixo da menor nota ainda não há salto: a busca para trás não terminou."""
+    menor = min(s.conhecidos, default=0)
     trecho: list[int] = []
     for n in [*sorted(s.vagos), None]:
         if trecho and n != trecho[-1] + 1:
@@ -297,7 +299,7 @@ def marcar_saltos(s: EstadoSerie, hoje: date) -> None:
                 if len(trecho) <= SALTO_MINIMO:
                     if e.pop("salto", None):
                         e["visto"] = hoje.isoformat()
-                elif e.get("ultima") and not e.get("inconclusiva") and not e.get("novo"):
+                elif trecho[0] > menor and e.get("ultima") and not (e.get("inconclusiva") or e.get("novo") or e.get("existe")):
                     s.vagos_estado[str(v)] = {"salto": True}
             trecho = []
         if n is not None:
@@ -378,10 +380,10 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         s.vagos = sorted(vagos)
         entre = intervalo_abaixo_da_referencia(s, minimo)
         n = ref
-        if ref_nova:  # nota informada dentro de um salto: os números logo abaixo dela são consultados de novo
-            while estado.get(str(n - 1), {}).get("salto"):
+        if ref_nova:  # nota informada dentro de um salto: os números dele abaixo dela são consultados de novo
+            while n - 1 in vagos:  # sem parar no que não teve resposta
                 n -= 1
-            entre = [*entre, *range(n, ref)]
+            entre = [*entre, *(v for v in range(n, ref) if estado.get(str(v), {}).get("salto"))]
         vagos.update(entre)
         s.vagos = sorted(vagos)
         for n in entre:
@@ -403,6 +405,13 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             s.menor_consultado = menor_seguro[0]
         provisorios.clear()
 
+    def reabrir_vizinhos(numero: int):
+        """Nota achada dentro de um salto: as vizinhas podem ter chegado depois da consulta única delas. O registro fica
+        para a rodada seguinte, se esta for interrompida."""
+        for n in range(numero - tolerancia, numero + tolerancia + 1):
+            if estado.get(str(n), {}).get("salto"):
+                estado[str(n)] = {"visto": hoje.isoformat(), "novo": True}
+
     def provar(numero: int) -> bool:
         r = cliente.achar(s.referencia, s.serie, numero)
         consultados.add(numero)
@@ -413,6 +422,7 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             s.achadas[numero] = r.chave
             s.conhecidos.add(numero)
             vagos.discard(numero)
+            reabrir_vizinhos(numero)
             nunca_consultado = (estado.pop(str(numero), None) or {}).get("novo")
             if nunca_consultado and r.chave[2:6] < competencia_mais_antiga(hoje):
                 estado[str(numero)] = {"antiga": True}  # daqui para baixo a busca do intervalo não continua
@@ -444,6 +454,9 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             e.pop("encerrado", None)
         else:
             e.pop("inconclusiva", None)
+            e.pop("existe", None)
+            if r.cstat != "217":  # existe com outra chave, que não veio na resposta
+                e["existe"] = True
             e["ultima"] = hoje.isoformat()  # resposta de verdade: só volta amanhã. Inconclusiva: volta já na próxima rodada
         return False
 
@@ -457,6 +470,8 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             s.conhecidos.add(ref)
             vagos.discard(ref)
             estado.pop(str(ref), None)
+            reabrir_vizinhos(ref)
+
         def para_tras(inicio: int, fim: int):
             for numero in range(inicio, fim - 1, -1):
                 if numero not in s.conhecidos:

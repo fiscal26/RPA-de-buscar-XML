@@ -2,7 +2,7 @@
 // o número sem nota fica "pendente de reconsulta": o robô confere uma vez por dia, até o fim da competência em que foi
 // visto (visto nos dias 29 a 31: até o dia 2 do mês seguinte, mesmo que não seja dia útil); depois fica "encerrado".
 
-export type EstadoVago = { visto?: string; ultima?: string; encerrado?: boolean; inconclusiva?: boolean; novo?: boolean; salto?: boolean };
+export type EstadoVago = { visto?: string; ultima?: string; encerrado?: boolean; inconclusiva?: boolean; novo?: boolean; salto?: boolean; existe?: boolean };
 export type EstadoVagos = Record<string, EstadoVago>;
 
 const dia = /^\d{4}-\d{2}-\d{2}$/;
@@ -30,6 +30,10 @@ export function vagosSemResposta(vagos: number[], estado: EstadoVagos | null | u
     return hoje > new Date(Date.UTC(a, m, 2)).toISOString().slice(0, 10);
   });
 }
+
+/** Números que a SEFAZ diz existir, sem informar a chave: o robô não tem como buscar a nota sem ela. */
+export const vagosQueExistem = (vagos: number[], estado: EstadoVagos | null | undefined) =>
+  [...vagos].sort((a, b) => a - b).filter((n) => estado?.[String(n)]?.existe && !estado[String(n)].inconclusiva);
 
 /** Separa os vagos que ainda serão reconsultados dos encerrados. Sem registro (vago antigo) conta como pendente. O número
  * de um salto fica fora: é consultado uma vez e tem aviso próprio, com a ciência do escritório (PO-78-37). */
@@ -85,8 +89,9 @@ export function intervaloNaoProcurado(conhecidos: number[], vagos: number[]): [n
 /** Data de hoje (AAAA-MM-DD) no horário de Brasília. */
 export const hojeBR = (agora = new Date()) => agora.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" });
 
-export const rotuloVagos = (pendentes: number[], encerrados: number[], semResposta: number[] = []) => {
+export const rotuloVagos = (pendentes: number[], encerrados: number[], semResposta: number[] = [], existem: number[] = []) => {
   const partes: string[] = [];
+  if (existem.length) partes.push(existem.length === 1 ? `nº ${existem[0]} com nota sem chave` : `${existem.length} números com nota sem chave`);
   if (semResposta.length) partes.push(semResposta.length === 1 ? `nº ${semResposta[0]} sem resposta da SEFAZ` : `${semResposta.length} números sem resposta da SEFAZ`);
   if (pendentes.length) partes.push(pendentes.length === 1 ? `nº ${pendentes[0]} pendente de reconsulta` : `${pendentes.length} números pendentes de reconsulta`);
   if (encerrados.length) partes.push(encerrados.length === 1 ? `nº ${encerrados[0]} encerrado` : `${encerrados.length} números encerrados`);

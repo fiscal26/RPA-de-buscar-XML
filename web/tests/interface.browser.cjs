@@ -955,6 +955,7 @@ async function acessivel(page, seletor = 'main') {
         const mudo = page.locator('details', { hasText: 'nº 1002 sem resposta da SEFAZ' });
         await mudo.locator('summary').click();
         assert.ok(await mudo.getByText(/A nota pode existir/).isVisible());
+        assert.ok(await mudo.getByText(/com nota sem chave: 999\. A SEFAZ informou que a nota existe/).isVisible());
         assert.equal(await mudo.getByText(/não existem/).count(), 0);
         await mudo.locator('summary').click();
         assert.equal(await page.getByText('data estimada', { exact: true }).count(), 1);

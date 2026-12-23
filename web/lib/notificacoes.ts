@@ -124,7 +124,8 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
     supabase.from("xml_tarefas").select("org_id, agendamento_id, ie, nome, detalhes, concluido_em, criado_em")
       .not("detalhes->conferencia_xml", "is", null).neq("status", "cancelado")
       .order("criado_em", { ascending: false }).order("id", { ascending: false }).limit(LIMITE_CONFERENCIAS + 1),
-    carregarSaltos(supabase).catch(() => []),
+    // só o escritório confirma a ciência: a LotiVisse vê o salto na tela da empresa
+    admin ? [] : carregarSaltos(supabase).catch(() => []),
   ]);
   const recorteConferencias = erroConferencias
     ? (tarefas ?? []).filter((t) => t.status !== "cancelado")

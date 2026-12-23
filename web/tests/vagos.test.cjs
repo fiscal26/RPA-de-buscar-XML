@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { vagosSemResposta, intervaloNaoProcurado, intervaloSemNotas, prazoDoVago, classificarVagos, parcialAteNumero, rotuloVagos } = require('../lib/vagos.ts');
+const { vagosQueExistem, vagosSemResposta, intervaloNaoProcurado, intervaloSemNotas, prazoDoVago, classificarVagos, parcialAteNumero, rotuloVagos } = require('../lib/vagos.ts');
 
 test('prazo do vago: fim da competência; visto nos dias 29 a 31, dia 2 do mês seguinte', () => {
   assert.equal(prazoDoVago('2026-12-10'), '2026-12-31');
@@ -69,4 +69,10 @@ test('número de um salto não aparece como pendente nem encerrado (PO-78-37)', 
   const estado = { 10: { salto: true }, 11: { visto: '2026-12-01' } };
   assert.deepEqual(classificarVagos([10, 11], estado, '2026-12-11'), { pendentes: [11], encerrados: [] });
   assert.deepEqual(classificarVagos([10, 11], estado, '2027-01-11'), { pendentes: [], encerrados: [11] });
+});
+
+test('número que a SEFAZ diz existir, sem a chave, não é contado como inexistente', () => {
+  const estado = { 10: { visto: '2026-11-01', ultima: '2026-11-30', existe: true, encerrado: true }, 11: { visto: '2026-11-01' } };
+  assert.deepEqual(vagosQueExistem([11, 10], estado), [10]);
+  assert.equal(rotuloVagos([], [11], [], [10]), 'nº 10 com nota sem chave · nº 11 encerrado');
 });

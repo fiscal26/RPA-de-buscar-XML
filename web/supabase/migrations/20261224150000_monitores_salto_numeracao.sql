@@ -53,7 +53,7 @@ language sql stable security invoker set search_path = '' as $$
     having bool_or(coalesce(k.salto, false)) and not bool_or(coalesce(k.novo, false))
   )
   select s.modelo, s.monitor_id, s.org_id, s.cnpj, s.nome, s.serie, x.de, x.ate, c.ciente_nome, c.ciente_em,
-         coalesce(s.org_id = (select public.minha_org()), false)
+         coalesce(s.org_id = (select public.minha_org()) and not (select public.sou_admin()), false)
     from saltos x join series s on s.modelo = x.modelo and s.monitor_id = x.monitor_id and s.serie = x.serie
     left join lateral (
       select k.ciente_nome, k.ciente_em from public.xml_saltos_ciencia k

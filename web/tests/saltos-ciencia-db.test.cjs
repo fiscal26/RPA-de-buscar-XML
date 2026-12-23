@@ -54,6 +54,9 @@ for (const [nome, modelo, monitor, series] of [["NFC-e", "65", "xml_nfce_monitor
 
       assert.equal(await confirmar(bia, id, 201, 999), false);
       assert.equal(await confirmar(adm, id, 201, 999), false, "a LotiVisse não confirma pelo cliente");
+      await db.query("update perfis set org_id=$1 where id=$2", [orgA, adm]);
+      assert.equal(await confirmar(adm, id, 201, 999), false, "nem com o escritório no cadastro dela");
+      await db.query("update perfis set org_id=null where id=$1", [adm]);
       assert.equal(await confirmar(ana, id, 201, 1500), false, "só o salto que existe");
       assert.equal(await confirmar(ana, id, 201, 999), true);
       assert.equal(await confirmar(caio, id, 201, 999), true, "repetir não dá erro");

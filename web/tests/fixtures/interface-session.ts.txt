@@ -183,7 +183,7 @@ dados.perfis=[{id:'usuario-exemplo',org_id:'org-1',nome:'Marina Oliveira',email:
    dados[monitores].push({...dados[monitores][0],id,cnpj:empresas[4].cnpj,nome:empresas[4].nome,codigo:empresas[4].codigo,mensagem:''});
    for(const n of [1000,1001,1003,5000])dados[notas].push({...dados[notas][0],chave:pulo(modelo,n),cnpj:empresas[4].cnpj,serie:'002',numero:n,situacao:'autorizada',reaproveitada:false,
      emissao:new Date(Date.UTC(ano,mesN,1,15)).toISOString(),emissao_estimada:n===1003});
-   dados[series].push({monitor_id:id,serie:'002',chave_referencia:pulo(modelo,5000),ativa:true,maior_numero:5000,menor_consultado:700,vagos:[1002],vagos_estado:{1002:mudo},atualizado_em:agora.toISOString()});
+   dados[series].push({monitor_id:id,serie:'002',chave_referencia:pulo(modelo,5000),ativa:true,maior_numero:5000,menor_consultado:700,vagos:[999,1002],vagos_estado:{1002:mudo,999:{visto:'2026-01-10',existe:true}},atualizado_em:agora.toISOString()});
  }
  // PO-78-37: salto da numeração; o segundo é de uma empresa que a sessão só pode ver
  dados.saltos=[['65','nfce-pulo'],['55','emit-pulo']].flatMap(([modelo,monitor_id])=>[[201,1899,true],[6001,6400,false]].map(([de,ate,pode])=>({modelo,monitor_id,

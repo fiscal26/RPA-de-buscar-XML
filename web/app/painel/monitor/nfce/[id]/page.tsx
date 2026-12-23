@@ -7,7 +7,7 @@ import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
 import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce, avisosDaNumeracao, carregarSaltos } from "@/lib/nfce-dados";
 import { SITUACAO_EMPRESA_NFCE, competenciaBR, limitesMes, mesAnterior, mesDe, reais, resumir } from "@/lib/nfce";
-import { classificarVagos, hojeBR, parcialAteNumero, rotuloVagos, vagosSemResposta } from "@/lib/vagos";
+import { classificarVagos, hojeBR, parcialAteNumero, rotuloVagos, vagosQueExistem, vagosSemResposta } from "@/lib/vagos";
 import { consultarAgoraNfce, reconsultarNfce, removerNfce } from "../actions";
 import AdicionarNfce from "../AdicionarNfce";
 import IntervalosSerie from "../../IntervalosSerie";
@@ -152,15 +152,16 @@ export default async function NotasNfce({ params, searchParams }: {
                 competência parcial até o nº {ate_}</span> : null;
             })()}
             {(() => {
-              const sem = vagosSemResposta(x.vagos, x.vagos_estado, hojeBR());
-              const { pendentes, encerrados } = classificarVagos(x.vagos.filter((n) => !sem.includes(n)), x.vagos_estado, hojeBR());
-              if (!sem.length && !pendentes.length && !encerrados.length) return null;
+              const sem = vagosSemResposta(x.vagos, x.vagos_estado, hojeBR()), existem = vagosQueExistem(x.vagos, x.vagos_estado);
+              const { pendentes, encerrados } = classificarVagos(x.vagos.filter((n) => !sem.includes(n) && !existem.includes(n)), x.vagos_estado, hojeBR());
+              if (!sem.length && !existem.length && !pendentes.length && !encerrados.length) return null;
               return (
                 <details className="detalhe-vago">
-                  <summary className="status st-alerta">{rotuloVagos(pendentes, encerrados, sem)}</summary>
+                  <summary className="status st-alerta">{rotuloVagos(pendentes, encerrados, sem, existem)}</summary>
                   <div className="menu-suspenso texto-vago">
                     {pendentes.length > 0 && <p><strong>Série {x.serie}, pendentes de reconsulta:</strong> {pendentes.slice(0, 30).join(", ")}{pendentes.length > 30 ? "…" : ""}</p>}
                     {encerrados.length > 0 && <p><strong>Série {x.serie}, encerrados:</strong> {encerrados.slice(0, 30).join(", ")}{encerrados.length > 30 ? "…" : ""}</p>}
+                    {existem.length > 0 && <p><strong>Série {x.serie}, com nota sem chave:</strong> {existem.slice(0, 30).join(", ")}{existem.length > 30 ? "…" : ""}. A SEFAZ informou que a nota existe, mas não a chave dela. Informe a chave como nota de referência.</p>}
                     {sem.length > 0 && <p><strong>Série {x.serie}, sem resposta da SEFAZ:</strong> {sem.slice(0, 30).join(", ")}{sem.length > 30 ? "…" : ""}. A nota pode existir: confira no emissor ou na EFD.</p>}
                     {pendentes.length + encerrados.length > 0 && <p className="suave">A SEFAZ respondeu que os números pendentes e encerrados não existem. Costuma ser nota rejeitada e número pulado: o emitente deve
                       inutilizar o número (confira no emissor ou na EFD, C100 com COD_SIT 05). O robô confere uma vez por dia até o fim da competência
