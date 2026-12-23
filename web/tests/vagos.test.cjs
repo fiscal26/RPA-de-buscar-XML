@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { prazoDoVago, classificarVagos, parcialAteNumero, rotuloVagos } = require('../lib/vagos.ts');
+const { vagosSemResposta, prazoDoVago, classificarVagos, parcialAteNumero, rotuloVagos } = require('../lib/vagos.ts');
 
 test('prazo do vago: fim da competência; visto nos dias 29 a 31, dia 2 do mês seguinte', () => {
   assert.equal(prazoDoVago('2026-12-10'), '2026-12-31');
@@ -32,4 +32,13 @@ test('cobertura parcial da competência: só quando a leitura ainda não saiu do
 test('rótulo dos vagos', () => {
   assert.equal(rotuloVagos([4], []), 'nº 4 pendente de reconsulta');
   assert.equal(rotuloVagos([4, 5], [9]), '2 números pendentes de reconsulta · nº 9 encerrado');
+});
+
+test('número sem resposta da SEFAZ: pendente até o dia 2 do mês seguinte; depois fica à parte, nunca encerrado', () => {
+  const estado = { 10: { visto: '2026-11-12', inconclusiva: true }, 11: { visto: '2026-11-12' } };
+  assert.deepEqual(vagosSemResposta([11, 10], estado, '2026-12-02'), []);
+  assert.deepEqual(classificarVagos([11, 10], estado, '2026-12-02'), { pendentes: [10], encerrados: [11] });
+  assert.deepEqual(vagosSemResposta([11, 10], estado, '2026-12-03'), [10]);
+  assert.deepEqual(vagosSemResposta([5], null, '2026-12-03'), []);
+  assert.equal(rotuloVagos([], [11], [10]), 'nº 10 sem resposta da SEFAZ · nº 11 encerrado');
 });

@@ -1246,6 +1246,11 @@ class Portal:
         return self._r("POST", "/rest/v1/rpc/xml_nfe_devolver",
                        json={"p_id": m["id"], "p_tentativa": m["tentativa_id"]}).json() is True
 
+    def lacunas_monitor(self, m: dict, lacunas: dict | None = None) -> dict | None:
+        """NF-e recebidas: lê (sem `lacunas`) ou grava os NSU que não abriram. None: reserva perdida."""
+        return self._r("POST", "/rest/v1/rpc/xml_nfe_lacunas",
+                       json={"p_id": m["id"], "p_tentativa": m["tentativa_id"], "p_lacunas": lacunas}).json()
+
     def concluir_monitor(self, mid: str, r: dict, tentativa: str | None = None) -> int:
         return self._r("POST", "/rest/v1/rpc/xml_nfe_concluir", json={
             "p_id": mid, "p_ultimo_nsu": r.get("ultimo_nsu") or 0, "p_max_nsu": r.get("max_nsu") or 0,
@@ -1764,6 +1769,10 @@ class Robo:
             try:
                 if not confirmar_reserva():
                     raise nfe.ReservaMonitorPerdida
+                try:
+                    m["lacunas"] = self.portal.lacunas_monitor(m)
+                except Exception as e:  # banco sem o registro: o documento que não abre segura o cursor, como antes
+                    log.warning("   Monitor Fiscal de %s: documentos sem leitura não consultados no portal: %s", m["nome"], e)
                 r = executar_monitor(self.cfg, m, self.privada, confirmar_reserva=confirmar_reserva)
             finally:
                 trava.release()
@@ -1785,6 +1794,12 @@ class Robo:
             log.exception("Erro inesperado no Monitor Fiscal de %s", m["nome"])
             r = {"status": "erro", "mensagem": "Falha inesperada na consulta; o robô tenta de novo em 1 hora.",
                  "ultimo_nsu": m.get("ultimo_nsu") or 0, "notas": [], "espera_minutos": 61}
+        if r.get("lacunas") is not None and r["lacunas"] != m.get("lacunas"):
+            try:
+                self.portal.lacunas_monitor(m, r["lacunas"])
+            except Exception as e:  # sem o registro da lacuna, o cursor não passa do documento que não abriu
+                log.warning("   Monitor Fiscal de %s: documentos sem leitura não registrados (%s); o NSU não avança.", m["nome"], e)
+                r["ultimo_nsu"] = m.get("ultimo_nsu") or 0
         try:
             novas = self.portal.concluir_monitor(m["id"], r, m.get("tentativa_id"))
         except Exception as e:  # os arquivos já estão salvos; a próxima consulta continua do NSU antigo
@@ -2178,7 +2193,8 @@ def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None, *, confirma
                                      assinador=nfe.assinador_do_pfx(pfx, senha), dormir=time.sleep)
             r = nfe.monitorar(cliente, int(m.get("ultimo_nsu") or 0), cfg["pastas"]["destino"], contexto_recebidas(m),
                               ciencia=bool(m.get("ciencia", True)), pendentes=m.get("pendentes") or [],
-                              pdf=bool(opc.get("pdf", True)), confirmar_reserva=confirmar_reserva)
+                              pdf=bool(opc.get("pdf", True)), confirmar_reserva=confirmar_reserva,
+                              lacunas=m.get("lacunas"))
     except (nfse.ErroADN, nfe.ErroSefaz) as e:
         texto = str(e)
         if "certificado" in texto.lower():
@@ -2194,6 +2210,7 @@ def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None, *, confirma
     if r.aviso:
         partes.append(r.aviso)
     return {"status": "erro" if r.parcial else "ok", "mensagem": ", ".join(partes), "ultimo_nsu": r.ult_nsu, "max_nsu": r.max_nsu,
+            "lacunas": r.lacunas,
             "notas": [n.para_portal() for n in r.notas.values()], "espera_minutos": r.espera_minutos}
 
 

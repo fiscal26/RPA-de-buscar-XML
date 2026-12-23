@@ -21,7 +21,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from armazenamento import (ArmazenamentoOcupado, ContextoArmazenamento, IdentidadeArmazenamentoInvalida, abrir_empresa,
@@ -41,6 +41,9 @@ _ACAO_EVENTO = "http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRe
 PASTA_RECEBIDAS = "NF-e Recebidas"
 CANCELAMENTO = "110111"
 CIENCIA = "210210"
+TENTATIVAS_ILEGIVEL = 3  # rodadas com o cursor parado antes do documento que não abre; depois segue e registra a lacuna
+DIAS_ILEGIVEL = 90  # a SEFAZ guarda o documento por cerca de 90 dias: até lá, uma nova tentativa por dia
+LACUNAS_POR_RODADA = 5
 LIMITE_CONSULTAS_PONTUAIS = 20  # consChNFe e consNSU compartilham a cota por hora
 ESPERA_SEFAZ_MINUTOS = 61
 XML_FORA_PRAZO = "632"
@@ -106,6 +109,7 @@ class Retorno:
     max_nsu: int = 0
     documentos: list[Documento] = field(default_factory=list)
     ilegiveis: int = 0  # docZip que não abriu (base64/gzip inválido): contado, nunca em silêncio
+    nsus_ilegiveis: list[int] = field(default_factory=list)  # 0: a resposta não informou o NSU
 
 
 @dataclass
@@ -164,6 +168,7 @@ def ler_retorno(conteudo: bytes) -> Retorno:
             xml = gzip.decompress(base64.b64decode("".join((doc.text or "").split()), validate=True))
         except (ValueError, OSError, EOFError):
             r.ilegiveis += 1
+            r.nsus_ilegiveis.append(int(doc.get("NSU") or 0))
             continue
         r.documentos.append(Documento(int(doc.get("NSU") or 0), doc.get("schema") or "", xml))
     return r
@@ -317,6 +322,9 @@ class ClienteNfe:
 
     def distribuicao(self, ult_nsu: int) -> Retorno:
         return self._dist(f"<distNSU><ultNSU>{ult_nsu:015d}</ultNSU></distNSU>")
+
+    def por_nsu(self, nsu: int) -> Retorno:
+        return self._dist(f"<consNSU><NSU>{nsu:015d}</NSU></consNSU>", tentativas=1)
 
     def por_chave(self, chave: str) -> Retorno:
         # Um timeout pode ocorrer após a SEFAZ receber a consulta e contabilizá-la na cota.
@@ -613,6 +621,7 @@ class ResultadoMonitor:
     espera_minutos: int = 0
     aviso: str = ""
     parcial: bool = False
+    lacunas: dict[str, dict] | None = None  # NSU que não abriu -> {"desde", "ultima", "tentativas"}; None: portal sem o registro
 
     def nota(self, chave: str) -> Nota:
         return self.notas.setdefault(chave, Nota(chave=chave))
@@ -642,7 +651,8 @@ def _confirmador(confirmar_reserva, relogio=time.monotonic):
 
 def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArmazenamento, ciencia: bool = True,
               pendentes: list[dict] | None = None, pdf: bool = True, max_consultas: int = 60,
-              max_por_chave: int = LIMITE_CONSULTAS_PONTUAIS, confirmar_reserva=None) -> ResultadoMonitor:
+              max_por_chave: int = LIMITE_CONSULTAS_PONTUAIS, confirmar_reserva=None,
+              lacunas: dict | None = None, hoje: date | None = None) -> ResultadoMonitor:
     """Uma rodada do Monitor Fiscal para uma empresa: baixa tudo o que é novo desde ult_nsu, manifesta a ciência
     nas notas que vieram só em resumo e busca o XML completo delas (as que ficaram para depois chegam na próxima).
     Os arquivos vão para a pasta do escritório (contexto org_id + CNPJ). confirmar_reserva() -> bool é chamado antes
@@ -650,7 +660,8 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArma
     if contexto.origem != ORIGEM or contexto.documento != cliente.cnpj:
         raise IdentidadeArmazenamentoInvalida("Contexto de armazenamento incompatível com as NF-e recebidas deste CNPJ.")
     confirmar = _confirmador(confirmar_reserva)
-    res = ResultadoMonitor(ult_nsu=ult_nsu)
+    res = ResultadoMonitor(ult_nsu=ult_nsu, lacunas=None if lacunas is None else {k: dict(v) for k, v in lacunas.items()})
+    hoje = hoje or datetime.now(_FUSO).date()
     resumos: dict[str, Nota] = {}
     aviso_nsu = ""
     pendentes = pendentes or []
@@ -684,10 +695,7 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArma
             res.espera_minutos = ESPERA_SEFAZ_MINUTOS
             break
         res.max_nsu = max(res.max_nsu, r.max_nsu)
-        if r.ilegiveis:
-            log.warning("   %s documento(s) do Ambiente Nacional vieram ilegíveis, mantendo o cursor", r.ilegiveis)
-            res.parcial = True
-            res.aviso += f"{'. ' if res.aviso else ''}{r.ilegiveis} documento(s) ilegível(is) do Ambiente Nacional. A página será consultada novamente"
+        segurar = _registrar_ilegiveis(res, r, hoje)
         # o NSU só avança até o último documento que foi gravado: a nota que não gravou volta na próxima rodada
         ultimo_ok = res.ult_nsu
         falhou = None
@@ -696,9 +704,15 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArma
                 falhou = doc
                 break
             ultimo_ok = max(ultimo_ok, doc.nsu)
-        # O lote não informa em que NSU ocorreu o erro de leitura. Guardamos os
-        # válidos por chave, mas só confirmamos a página quando toda ela for legível.
-        if r.ilegiveis:
+            if res.lacunas:
+                res.lacunas.pop(str(doc.nsu), None)
+        # Os válidos já foram guardados por chave. O cursor para logo antes do documento que não abriu, para ele voltar
+        # na próxima rodada, mas só nas primeiras tentativas: depois a lacuna fica registrada e o monitor segue.
+        if segurar is not None:
+            res.parcial = True
+            res.aviso += (f"{'. ' if res.aviso else ''}{r.ilegiveis} documento(s) ilegível(is) do Ambiente Nacional. "
+                          "O robô consulta de novo na próxima rodada")
+            res.ult_nsu = max(res.ult_nsu, min(segurar - 1, ultimo_ok if falhou is not None else segurar - 1))
             res.espera_minutos = ESPERA_SEFAZ_MINUTOS
             break
         if falhou is not None:
@@ -714,6 +728,7 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArma
                          "No primeiro acesso, a distribuição começa a gerar NSU a partir da consulta")
         if r.cstat == "137" or res.ult_nsu >= res.max_nsu:
             break
+    pontuais = _reler_lacunas(cliente, res, resumos, destino, contexto, pdf, confirmar, hoje)
     # notas que só vieram em resumo (nesta rodada ou antes): ciência e XML completo pela chave
     a_manifestar = [c for c, n in resumos.items() if n.situacao == "autorizada"]
     ja_manifestadas = dict.fromkeys(p["chave"] for p in pendentes if p.get("manifestada"))
@@ -750,7 +765,7 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArma
             cliente.dormir(3)  # o XML completo fica disponível logo depois da ciência
     por_chave = [c for c in dict.fromkeys(buscar_xml)
                  if c not in res.notas or (not res.notas[c].completa and res.notas[c].situacao == "autorizada")]
-    limite = max(0, min(max_por_chave, LIMITE_CONSULTAS_PONTUAIS))
+    limite = max(0, min(max_por_chave, LIMITE_CONSULTAS_PONTUAIS - pontuais))
     tentativas_xml: dict[str, str] = {}
     for chave in por_chave[:limite]:
         tentativas_xml[chave] = ""
@@ -788,6 +803,58 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArma
             res.espera_minutos = ESPERA_SEFAZ_MINUTOS
     res.aviso = res.aviso or aviso_nsu
     return res
+
+
+def _registrar_ilegiveis(res: ResultadoMonitor, r: Retorno, hoje: date) -> int | None:
+    """Conta a tentativa de cada documento da página que não abriu. Devolve o primeiro NSU que ainda segura o cursor
+    (None: nenhum). Sem o NSU na resposta, ou sem onde registrar, a página inteira volta na próxima rodada."""
+    if not r.ilegiveis:
+        return None
+    log.warning("   %s documento(s) do Ambiente Nacional vieram ilegíveis (NSU %s)", r.ilegiveis, r.nsus_ilegiveis)
+    if res.lacunas is None or not all(r.nsus_ilegiveis):
+        return 0
+    segurar = []
+    for nsu in r.nsus_ilegiveis:
+        lacuna = res.lacunas.setdefault(str(nsu), {"desde": hoje.isoformat(), "tentativas": 0})
+        lacuna["tentativas"] += 1
+        lacuna["ultima"] = hoje.isoformat()
+        if lacuna["tentativas"] < TENTATIVAS_ILEGIVEL:
+            segurar.append(nsu)
+    return min(segurar, default=None)
+
+
+def _reler_lacunas(cliente: ClienteNfe, res: ResultadoMonitor, resumos, destino, contexto, pdf, confirmar, hoje: date) -> int:
+    """Documentos que ficaram para trás sem abrir: uma consulta por dia, pelo NSU, enquanto a SEFAZ os guarda. Devolve
+    quantas consultas fez (a cota por hora é a mesma da consulta pela chave)."""
+    atras = {int(n): v for n, v in (res.lacunas or {}).items() if int(n) <= res.ult_nsu}
+    if not atras:
+        return 0
+    feitas = 0
+    no_prazo = {n for n, v in atras.items() if (hoje - date.fromisoformat(v["desde"])).days <= DIAS_ILEGIVEL}
+    vencidas = sorted((n for n in no_prazo if atras[n]["ultima"] < hoje.isoformat()), key=lambda n: (atras[n]["ultima"], n))
+    for nsu in ([] if res.espera_minutos else vencidas[:LACUNAS_POR_RODADA]):
+        feitas += 1
+        try:
+            r = cliente.por_nsu(nsu)
+        except ErroSefaz as e:
+            log.warning("   NSU %s não relido: %s", nsu, e)
+            break
+        if r.cstat == "656":
+            _avisar_bloqueio(res, r)
+            feitas = LIMITE_CONSULTAS_PONTUAIS  # a SEFAZ pediu para esperar: nenhuma outra consulta nesta rodada
+            break
+        atras[nsu]["ultima"] = hoje.isoformat()
+        atras[nsu]["tentativas"] += 1
+        docs = [d for d in r.documentos if d.nsu == nsu]
+        if docs and all(_guardar_documento(d, res, resumos, destino, contexto, pdf, confirmar) for d in docs):
+            del res.lacunas[str(nsu)], atras[nsu]
+    if atras:
+        res.parcial = res.parcial or bool(no_prazo & atras.keys())
+        lista = ", ".join(map(str, sorted(atras)[:5])) + (" e outros" if len(atras) > 5 else "")
+        res.aviso += (f"{'. ' if res.aviso else ''}{len(atras)} documento(s) ilegível(is) da SEFAZ (NSU {lista}). "
+                      + ("O robô tenta de novo uma vez por dia" if no_prazo & atras.keys()
+                         else "O prazo da SEFAZ para baixar acabou; confira com o fornecedor"))
+    return feitas
 
 
 def _avisar_bloqueio(res: ResultadoMonitor, retorno: Retorno) -> None:

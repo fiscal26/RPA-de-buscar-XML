@@ -25,7 +25,7 @@ from armazenamento import (
     ContextoArmazenamento, abrir_empresa, arquivo_validado, criar_subpasta_validada,
     pasta_da_competencia, publicar_arquivo,
 )
-from nfce import (AUTORIZADA, CANCELADA, EstadoSerie, ErroNfce, Pausa, ReservaNfcePerdida, descobrir, exigir_conclusiva,
+from nfce import (AUTORIZADA, CANCELADA, EstadoSerie, ErroNfce, Pausa, ReservaNfcePerdida, descobrir_series, exigir_conclusiva,
                   janela_rodizio)
 
 log = logging.getLogger("robo_xml")
@@ -184,8 +184,7 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
             if pendente:
                 consultar_situacao(chave, pendente=True)
         try:
-            for s in res.series:
-                descobrir(cliente, s, int(opcoes.get("historico", 100)), int(opcoes.get("tolerancia", 5)))
+            descobrir_series(cliente, res.series, int(opcoes.get("historico", 100)), int(opcoes.get("tolerancia", 5)))
         finally:
             for s in res.series:
                 for numero, chave in s.achadas.items():

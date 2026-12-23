@@ -4,7 +4,7 @@ import { useActionState, useRef } from "react";
 import Icone from "@/components/Icones";
 import { dataBR } from "@/lib/documentos";
 import type { SerieEmitidas } from "@/lib/nfe-emitidas";
-import { classificarVagos, parcialAteNumero, rotuloVagos } from "@/lib/vagos";
+import { classificarVagos, parcialAteNumero, rotuloVagos, vagosSemResposta } from "@/lib/vagos";
 import { alternarSerie, salvarEmitidas } from "../actions";
 
 /**
@@ -51,16 +51,18 @@ export default function SeriesEmitidas({ empresaId, series, gerencia, ie, hoje, 
                     competência parcial até o nº {ate}</span> : null;
                 })()}
                 {s.vagos.length > 0 && (() => {
-                  const { pendentes, encerrados } = classificarVagos(s.vagos, s.vagos_estado, hoje);
+                  const sem = vagosSemResposta(s.vagos, s.vagos_estado, hoje);
+                  const { pendentes, encerrados } = classificarVagos(s.vagos.filter((n) => !sem.includes(n)), s.vagos_estado, hoje);
                   return (
                     <details className="detalhe-vago">
-                      <summary className="status st-alerta">{rotuloVagos(pendentes, encerrados)}</summary>
+                      <summary className="status st-alerta">{rotuloVagos(pendentes, encerrados, sem)}</summary>
                       <div className="menu-suspenso alinhar-direita texto-vago">
                         {pendentes.length > 0 && <p><strong>Série {Number(s.serie)}, pendentes de reconsulta:</strong> {pendentes.slice(0, 30).join(", ")}{pendentes.length > 30 ? "…" : ""}</p>}
                         {encerrados.length > 0 && <p><strong>Série {Number(s.serie)}, encerrados:</strong> {encerrados.slice(0, 30).join(", ")}{encerrados.length > 30 ? "…" : ""}</p>}
-                        <p className="suave">A SEFAZ respondeu que estes números não existem. Costuma ser nota rejeitada ou número pulado: o emitente
+                        {sem.length > 0 && <p><strong>Série {Number(s.serie)}, sem resposta da SEFAZ:</strong> {sem.slice(0, 30).join(", ")}{sem.length > 30 ? "…" : ""}. A nota pode existir: confira no emissor ou na EFD.</p>}
+                        {pendentes.length + encerrados.length > 0 && <p className="suave">A SEFAZ respondeu que os números pendentes e encerrados não existem. Costuma ser nota rejeitada ou número pulado: o emitente
                           deve inutilizar o número (confira no emissor ou na EFD, C100 com COD_SIT 05). O robô confere uma vez por dia até o fim da
-                          competência (visto nos dias 29 a 31, até o dia 2 do mês seguinte); depois o número fica encerrado.</p>
+                          competência (visto nos dias 29 a 31, até o dia 2 do mês seguinte); depois o número fica encerrado.</p>}
                       </div>
                     </details>
                   );
