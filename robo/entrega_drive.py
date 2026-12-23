@@ -322,7 +322,7 @@ class EntregaDrive:
         if aviso is not None and not banco.entrega_anotar(tarefa, aviso):
             self._recusada(caminho, tarefa)
             return
-        falhas = self._espera.get(caminho.name, (0, 0.0))[0] + 1
+        falhas = 0 if aviso == PAUSADA else self._espera.get(caminho.name, (0, 0.0))[0] + 1  # a retomada aparece logo
         self._espera[caminho.name] = (falhas, time.monotonic() + min(3600, 30 * 2 ** min(falhas, 7)))
 
     @staticmethod

@@ -504,7 +504,7 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             #    no fim e em rodízio, menos do que o bastante para parecer serviço fora do ar
             mudos_da_rodada: list[int] | None = None
             def ha_novos() -> bool:  # vizinhas de uma nota achada agora dentro de um salto
-                return any(e.get("novo") and int(n) in vagos and int(n) not in consultados for n, e in estado.items())
+                return any(e.get("novo") and int(n) in vagos and int(n) not in consultados | s.conhecidos for n, e in estado.items())
             while mudos_da_rodada is None or registrar_intervalo(tolerancia) or ha_novos():
                 s.vagos = sorted(vagos)
                 fila = [n for n in vagos_a_reconsultar(s, hoje) if n not in consultados and n not in s.conhecidos]
@@ -529,7 +529,7 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         # antes da nota mais antiga é numeração anterior à série). Enquanto o histórico não terminou, a nota de baixo
         # ainda pode aparecer: o número abaixo da menor nota achada até agora fica guardado, senão uma pausa o perderia.
         historico_completo = historico_terminou(s, historico)
-        s.vagos = sorted(n for n in vagos
+        s.vagos = sorted(n for n in vagos - s.conhecidos  # a nota do XML enviado já está gravada
                          if (not historico_completo or n > base or estado.get(str(n), {}).get("inconclusiva"))
                          and n < (s.maior_numero or 0))
         for chave_n in list(estado):

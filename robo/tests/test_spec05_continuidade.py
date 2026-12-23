@@ -444,3 +444,15 @@ def test_bloco_que_chega_tarde_dentro_do_salto_e_achado_no_mesmo_dia():
     svrs.notas.update({("001", n): chave(n, "2611") for n in range(440, 561)})
     _em_dias(svrs, s, 1, DIA + timedelta(days=1))
     assert set(range(440, 561)) <= s.conhecidos
+
+
+def test_dois_xmls_enviados_dentro_do_salto_nao_prendem_a_busca():
+    """O escritório envia a 503 e, antes da rodada, a 520: as duas já estão gravadas como nota, e só a 520 é a referência."""
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in [*range(1, 201), *range(500, 521), *range(1000, 1011)]})
+    s = _serie(1010, menor_consultado=1, maior_numero=1010, conhecidos={*range(1, 201), 503, 520, *range(1000, 1011)},
+               vagos=list(range(201, 1000)), vagos_estado={str(n): {"salto": True} for n in range(201, 1000)})
+    s.referencia = chave(520, "2611")
+    _em_dias(svrs, s, 1)
+    assert set(range(500, 521)) <= s.conhecidos
+    assert not s.conhecidos & set(s.vagos), "nota gravada continuou como número sem nota"
+    assert not any(e.get("novo") for e in s.vagos_estado.values()), "o aviso do salto ficaria escondido"

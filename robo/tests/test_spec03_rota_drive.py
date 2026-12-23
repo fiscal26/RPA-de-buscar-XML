@@ -112,6 +112,11 @@ def test_corte_de_um_escritorio_cancelado_fica_fora_autorizado_chega_uma_vez_e_o
     _passada(lab)
     lab.rodar()
     assert not lab.no_drive(rel2) and _status(lab, t2) == "entregando"
+    for _ in range(4):  # pausa longa: a espera entre as tentativas não cresce como na falha do Drive
+        lab.publicador._espera = {nome: (falhas, 0.0) for nome, (falhas, _) in lab.publicador._espera.items()}
+        lab.publicador.processar(lab.portal.atualizar_tarefa_reservada, motivo=lab.portal.motivo_recusa, banco=lab.portal)
+    [(_, volta)] = lab.publicador._espera.values()
+    assert volta - time.monotonic() <= 60, "a retomada demoraria a aparecer na tela"
     assert "em pausa" in lab.sql(f"select mensagem from xml_tarefas where id='{t2['id']}'")
     lab.rota_futura("nova")
     _passada(lab)
