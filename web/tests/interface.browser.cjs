@@ -697,8 +697,11 @@ async function acessivel(page, seletor = 'main') {
     // dica de um mês sem consulta (dezembro): o nome do mês numa linha, a observação na linha de baixo
     const area = page.locator('.grafico-area');
     const caixa = await area.boundingBox();
-    await page.mouse.move(caixa.x + caixa.width - 30, caixa.y + caixa.height / 2);
     const dica = page.locator('.dica');
+    for (let i = 0; i < 60 && !(await dica.isVisible()); i++) { // o gráfico só reage ao mouse depois de a página carregar por inteiro
+      await page.mouse.move(caixa.x + caixa.width - 30 - (i % 2), caixa.y + caixa.height / 2);
+      await page.waitForTimeout(100);
+    }
     await dica.waitFor();
     const [mes, obs] = await dica.evaluate((el) => [el.querySelector(':scope > b'), el.querySelector(':scope > .suave')].map((x) => x.getBoundingClientRect().toJSON()));
     assert.match(await dica.innerText(), /^Dezembro\nainda não consultado$/);

@@ -40,16 +40,20 @@ Com dados fictícios, um escritório ativo, uma empresa e uma competência da SE
 3. Implementar a exclusão da pasta pelo timer normal, retomada, reconciliação e ferramenta de ZIPs do desenho 02. Só trocar a rota quando a exclusão estiver confirmada e os arquivos sem registro estiverem explicados. Repetir a prova com o timer real do laboratório. O cancelado deve ficar fora, o autorizado chegar uma vez e outra origem continuar sendo atendida.
 4. Frente 04 cobre reenvio sem recaptura, conflitos de substituição, recibo e retenção. A janela de 35 dias do timer continua existindo. Na 05, revisar as correções integradas de lacunas, certificados e rodízio das reservas. Não considerar as frentes encerradas por este commit.
 
-### Trocar a rota da pasta `sefaz_pb` (só no laboratório ou no escritório de teste)
+### Rota da pasta `sefaz_pb` (só no laboratório ou no escritório de teste)
 
-Os itens 1 a 3 acima estão implementados. A prova está em `robo/tests/test_spec03_rota_drive.py`, com PostgreSQL e rclone locais e as linhas de `servidor/drive.sh`. Não há tela: a rota muda por SQL, feito pela LotiVisse.
+A pasta fica fora dos cinco caminhos que escrevem no Drive em volta da entrega por tarefa. A prova está em `robo/tests/test_spec03_rota_drive.py`, com PostgreSQL e rclone locais e as linhas de `servidor/drive.sh`. Não há tela: a rota muda por SQL, feito pela LotiVisse.
 
-1. `update organizacoes set drive_rotas = '{"sefaz_pb": "preparando"}' where id = '<escritório>';` A partir daqui ninguém escreve nessa pasta: a entrega por tarefa espera e a cópia periódica a deixa de lado no ciclo seguinte do timer. As outras origens continuam.
+**A rota nova ainda não pode ser ligada, e o banco a recusa.** A entrega por tarefa só leva os XMLs dos pedidos concluídos. `Aviso do Sistema.txt`, `Conferir XML/`, anexo ilegível, certidões, faturas, extrato, omissão, cartão e Dossiê MEI chegam hoje pela cópia periódica e deixariam de chegar. Falta dar entrega própria a eles, com regra para os que são regravados no mesmo nome (passo 4 da ordem no desenho 03). A migração que fizer isso libera `"nova"`.
+
+O que já pode ser feito é o ensaio da parada:
+
+1. `update organizacoes set drive_rotas = '{"sefaz_pb": "preparando"}' where id = '<escritório>';` A partir daqui ninguém escreve nessa pasta: a entrega por tarefa espera, com aviso na tela, e a cópia periódica a deixa de lado no ciclo seguinte do timer. As outras origens continuam.
 2. Esperar um ciclo do timer que **começou** depois do passo 1 e conferir a pasta em `_diagnostico/drive-exclusoes.txt`.
-3. Rodar o diagnóstico abaixo. Todo arquivo `sem_registro` precisa ter quem o entregue, porque a cópia periódica não o levará mais.
-4. Trocar para `"nova"`. Só a entrega por tarefa escreve, com autorização do banco antes de cada arquivo.
+3. Rodar o diagnóstico abaixo com `--drive`. Sobra em `sem_registro` o que ainda não chegou ao Drive e não tem quem o entregue.
+4. Gravar `null` para voltar ao normal. A cópia periódica só alcança os últimos 35 dias: não ensaiar com escritório suspenso, nem reativar durante o ensaio.
 
-Para desistir antes do passo 4, gravar `null`. Depois do passo 4 não há volta para a cópia periódica, que levaria o que foi cancelado: para interromper, usar `"pausada"` e, para retomar, `"nova"`. O banco recusa qualquer outra mudança. Com o banco fora do ar, nada é copiado. Robô anterior a esta versão não conhece a rota: atualizar robô e `drive.sh` antes do passo 1.
+Com o banco fora do ar, nada é copiado. Robô anterior a esta versão não conhece a rota: atualizar robô e `drive.sh` antes do passo 1 e não voltar de versão com a rota gravada. Não reaplicar sozinha uma migração anterior que recrie `xml_entrega_autorizar`: ela desfaz a pausa.
 
 No banco descartável, exporte o resultado abaixo em JSON para a entrada padrão. Substitua o UUID pelo do piloto. Restrinja a saída ao laboratório, pois os caminhos identificam empresas.
 
@@ -60,7 +64,7 @@ from (select org_id, caminho, md5, tamanho, estado from public.xml_entregas
 ```
 
 ```bash
-python robo/observar_entregas.py "$RAIZ_DE_TESTE" 00000000-0000-4000-8000-0000000000a1 < entregas.json
+python robo/observar_entregas.py "$RAIZ_DE_TESTE" 00000000-0000-4000-8000-0000000000a1 --drive "$DRIVE_DE_TESTE" < entregas.json
 ```
 
 ## Evidência e implantação

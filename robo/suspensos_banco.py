@@ -84,15 +84,20 @@ def _esgotado(*_):
 
 
 def ativo_agora(org: str, config: Path) -> bool:
-    """Uso manual. A organização precisa existir na leitura completa e estar ativa."""
+    """Uso manual, na pasta do ATF. A organização precisa existir na leitura completa, estar ativa e não ter rota própria no
+    Drive (Spec 03, 02-F: ali só a entrega por tarefa escreve). A lista em disco pode ser de um ciclo antigo."""
     try:
         url, chave = _configuracao(config)
         signal.signal(signal.SIGALRM, _esgotado)
         signal.alarm(PRAZO_TOTAL)
         try:
             _, ativos = consultar(url, chave)
+            rotas = consultar_rotas(url, chave)
         finally:
             signal.alarm(0)
+        if rotas is not None and org in rotas[0]:
+            log.warning("A pasta do ATF do escritório %s tem entrega própria no Drive", org)
+            return False
         return org in ativos
     except Exception as erro:
         log.warning("Consulta de autorização indisponível (%s)", type(erro).__name__)

@@ -29,6 +29,7 @@ AGUARDANDO = 'Os arquivos do ATF foram salvos. Aguardando confirmação da entre
 FALHA = 'Entrega no Drive pendente. O robô tentará novamente com os arquivos já coletados.'
 CONFLITO = ('Entrega pendente: o Drive já tem um arquivo com o mesmo nome e conteúdo diferente. Mova ou renomeie o que '
             'está lá para o robô enviar o novo.')
+PAUSADA = 'A entrega no Drive está em pausa. Os arquivos já foram coletados e serão enviados quando ela for retomada.'
 AGUARDANDO_DANFE = 'Entrega pendente: o Drive ainda precisa reconciliar o conjunto de DANFEs.'
 LOCAL_MUDOU = 'Entrega pendente: um arquivo salvo foi alterado ou apagado antes do envio. Peça a coleta desta competência de novo.'
 DESTINO_MUDOU = 'O destino do Drive mudou durante a entrega.'
@@ -287,6 +288,9 @@ class EntregaDrive:
                 aviso = DESTINO_MUDOU
             for relativo, esperado, tipo in self._a_entregar(pedido, confirmados) if aviso is None else ():
                 if not banco.entrega_autorizar(tarefa):
+                    if self._motivo and self._motivo(tarefa) is None:  # a tarefa vale: é a rota do Drive que está fechada
+                        aviso = PAUSADA
+                        break
                     self._recusada(caminho, tarefa)
                     return
                 try:

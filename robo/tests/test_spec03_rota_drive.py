@@ -19,7 +19,6 @@ import suspensos
 import suspensos_banco
 from armazenamento import (ContextoArmazenamento, abrir_empresa, criar_subpasta_validada, pasta_da_competencia,
                            registrar_versao_anterior)
-from entrega_drive import assinatura
 from observar_entregas import observar
 from test_spec01_s6_c import _Banco, _casa, _rodar, precisa
 from test_spec02_entrega_e2e_pg import A, _coleta, _estados, _passada, _status, amb, pg  # noqa: F401
@@ -57,6 +56,12 @@ def lab(amb, tmp_path):  # noqa: F811
     amb.rodar, amb.banco = rodar, banco
     amb.rota = lambda valor: amb.sql(f"update organizacoes set drive_rotas="
                                      f"{'null' if valor is None else repr(json.dumps({'sefaz_pb': valor}))} where id='{A}'")
+    def rota_futura(valor):
+        """"nova" e "pausada": o banco ainda não deixa ligar (falta a entrega dos avisos e dos outros documentos)."""
+        amb.sql("alter table organizacoes disable trigger xml_drive_rota_mudar")
+        amb.rota(valor)
+        amb.sql("alter table organizacoes enable trigger xml_drive_rota_mudar")
+    amb.rota_futura = rota_futura
     amb.no_drive = lambda rel: (amb.drive / rel).is_file()
     yield amb
     banco.parar()
@@ -89,7 +94,7 @@ def test_corte_de_um_escritorio_cancelado_fica_fora_autorizado_chega_uma_vez_e_o
     assert observar(lab.raiz, A, registros) == {"total": 2, "sem_registro": [], "cancelados_em_disco": [rel_c]}
 
     # 2. nova: só a entrega por tarefa escreve, e uma vez
-    lab.rota("nova")
+    lab.rota_futura("nova")
     lab.rodar()
     assert not lab.no_drive(rel_v), "a cópia periódica não escreve mais na pasta"
     _passada(lab)
@@ -101,13 +106,14 @@ def test_corte_de_um_escritorio_cancelado_fica_fora_autorizado_chega_uma_vez_e_o
     assert (lab.drive / rel_v).stat().st_mtime_ns == antes and not lab.no_drive(rel_c)
 
     # 3. pausada: o pedido espera; reaberta, segue
-    lab.rota("pausada")
+    lab.rota_futura("pausada")
     t2, [rel2] = _coleta(lab, meses_atras=2)
     _envelhecer(lab.raiz / rel2)
     _passada(lab)
     lab.rodar()
     assert not lab.no_drive(rel2) and _status(lab, t2) == "entregando"
-    lab.rota("nova")
+    assert "em pausa" in lab.sql(f"select mensagem from xml_tarefas where id='{t2['id']}'")
+    lab.rota_futura("nova")
     _passada(lab)
     assert lab.no_drive(rel2) and _status(lab, t2) == "concluido"
 
@@ -132,8 +138,7 @@ def test_escritorio_sem_rota_continua_como_antes(lab):
 @com_pg
 @precisa
 def test_reativado_com_rota_recebe_as_outras_origens_e_nao_o_atf(lab):
-    lab.rota("preparando")
-    lab.rota("nova")
+    lab.rota_futura("nova")
     lab.sql(f"update organizacoes set ativo=false where id='{A}'")
     lab.rodar()
     atf, nfse = _arquivo(lab.raiz, A, "sefaz_pb", "retido.xml", 40), _arquivo(lab.raiz, A, "nfse_nacional", "retido.xml", 40)
@@ -210,17 +215,15 @@ def test_banco_so_aceita_as_mudancas_de_rota_previstas(lab):
         with pytest.raises(RuntimeError):
             lab.rota(proibida)
     lab.rota("preparando")
+    with pytest.raises(RuntimeError, match="ainda não pode ser ligada"):
+        lab.rota("nova")
     with pytest.raises(RuntimeError):
         lab.rota("pausada")
-    lab.rota("nova")
-    for volta in (None, "preparando"):
-        with pytest.raises(RuntimeError, match="permitido"):
-            lab.rota(volta)
-    lab.rota("pausada")
-    for volta in (None, "preparando"):
-        with pytest.raises(RuntimeError, match="permitido"):
-            lab.rota(volta)
-    lab.rota("nova")
+    for ligada in ("nova", "pausada"):
+        lab.rota_futura(ligada)
+        for volta in (None, "preparando"):
+            with pytest.raises(RuntimeError, match="permitido"):
+                lab.rota(volta)
     for invalida in ('{}', '[]', 'null', '{"nfse":"preparando"}', '{"sefaz_pb":"nova","nfse":"nova"}'):
         with pytest.raises(RuntimeError):
             lab.sql(f"update organizacoes set drive_rotas='{invalida}' where id='{B}'")
@@ -286,14 +289,43 @@ def test_rota_nao_conta_como_suspensao_nem_reativacao(tmp_path):
     assert not any(suspensos.e_exclusao_de_suspensao(x.strip()) for x in rotas_drive.exclusoes(tmp_path))
 
 
-def test_ferramenta_de_zips_antigos_recusa_a_pasta_com_rota(tmp_path, monkeypatch):
-    monkeypatch.setattr(mover_zips_antigos.suspensos_banco, "ativo_agora", lambda *a: True)
-    rel = _arquivo(tmp_path, A, "sefaz_pb", "NF-e 2026-11.zip")
-    destino = str(Path(rel).parent.parent / Path(rel).name)
-    (tmp_path / destino).write_bytes((tmp_path / rel).read_bytes())
-    rotas_drive.gravar(tmp_path, ({A}, {A}))
-    chamadas = []
-    monkeypatch.setattr(mover_zips_antigos, "_rclone", lambda *a, **k: chamadas.append(a))
-    with pytest.raises(mover_zips_antigos.FalhaDrive, match="entrega própria"):
-        mover_zips_antigos.aplicar("gdrive:x", tmp_path, {"origem": rel, "destino": destino, "md5": assinatura(tmp_path / rel)})
-    assert chamadas == []
+@precisa
+@pytest.mark.parametrize("com_rota", [False, True])
+def test_ferramenta_de_zips_antigos_nao_mexe_na_pasta_com_rota(tmp_path, monkeypatch, com_rota):
+    """A rota é perguntada ao banco: a lista em disco, sem o escritório, pode ser de um ciclo antigo. Nada muda na VPS."""
+    raiz, drive = tmp_path / "raiz", tmp_path / "drive"
+    drive.mkdir()
+    raiz.mkdir()
+    (tmp_path / "rclone.conf").touch()
+    monkeypatch.setenv("RCLONE_CONFIG", str(tmp_path / "rclone.conf"))
+    with abrir_empresa(raiz, ContextoArmazenamento("portal", A, "sefaz_pb", "ie", "160100003", "Padaria", "15", "Esc")) as empresa:
+        antigo = empresa / "112026" / "NF-e Saida - R$ 10,00" / "NF-e Saida 2026-11.zip"
+    antigo.parent.mkdir(parents=True)
+    antigo.write_bytes(b"PK")
+    (drive / antigo.relative_to(raiz)).parent.mkdir(parents=True)
+    (drive / antigo.relative_to(raiz)).write_bytes(b"PK")
+    monkeypatch.setattr(suspensos_banco, "_configuracao", lambda c: ("https://x", "y"))
+    monkeypatch.setattr(suspensos_banco, "consultar", lambda *a: ([], [A]))
+    monkeypatch.setattr(suspensos_banco, "consultar_rotas", lambda *a: ({A} if com_rota else set(), {A}))
+    novo = antigo.parent.parent / antigo.name
+    assert mover_zips_antigos.main([str(raiz), "--mover", "--drive", str(drive)]) == int(com_rota)
+    assert (antigo.is_file(), novo.is_file()) == (com_rota, not com_rota)
+    assert (drive / novo.relative_to(raiz)).is_file() is not com_rota
+    assert not mover_zips_antigos.Pendencias(raiz).itens
+
+
+@precisa
+def test_diagnostico_do_corte_mostra_so_o_que_falta_no_drive(tmp_path, monkeypatch):
+    raiz, drive = tmp_path / "raiz", tmp_path / "drive"
+    raiz.mkdir()
+    (tmp_path / "rclone.conf").touch()
+    monkeypatch.setenv("RCLONE_CONFIG", str(tmp_path / "rclone.conf"))
+    entregue, falta, outro = (_arquivo(raiz, A, "sefaz_pb", n) for n in ("entregue.xml", "falta.xml", "outro.xml"))
+    mei = (raiz / entregue).parents[2] / "Dossiê MEI"
+    mei.mkdir()
+    (mei / "Faturamento MEI 2026.json").write_text("{}")
+    assert observar(raiz, A, [], str(drive))["sem_registro"] == sorted((entregue, falta, outro)), "pasta ainda não existe no Drive"
+    (drive / entregue).parent.mkdir(parents=True)
+    (drive / entregue).write_bytes((raiz / entregue).read_bytes())
+    (drive / outro).write_bytes(b"outro conteudo")
+    assert observar(raiz, A, [], str(drive)) == {"total": 3, "sem_registro": sorted((falta, outro)), "cancelados_em_disco": []}

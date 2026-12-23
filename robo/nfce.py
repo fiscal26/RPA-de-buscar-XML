@@ -42,7 +42,8 @@ UFS_ATENDIDAS = {"24": "RN"}  # descoberta pela SVRS e documentos pela consulta 
 PASTA_EMITIDAS = "NFC-e Emitidas"
 AUTORIZADA = {"100", "150"}
 CANCELADA = {"101", "151", "155"}
-SEM_NOTA = {"217", "613", "562"}  # 217: não consta; 613/562: existe com outra chave (sem a chave legível, o número fica vago e é reconsultado)
+EXISTE_COM_OUTRA_CHAVE = {"613", "562"}
+SEM_NOTA = {"217", *EXISTE_COM_OUTRA_CHAVE}  # 217: não consta; 613/562: existe com outra chave (sem a chave legível, o número fica vago e é reconsultado)
 TRANSITORIAS = {"", "108", "109", "999"}  # vazia/ilegível (5xx, HTML, SOAP fault), serviço paralisado, 999 "erro não catalogado": falha do serviço, não da chave
 _FUSO = timezone(timedelta(hours=-3))
 
@@ -455,7 +456,7 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         else:
             e.pop("inconclusiva", None)
             e.pop("existe", None)
-            if r.cstat != "217":  # existe com outra chave, que não veio na resposta
+            if r.cstat in EXISTE_COM_OUTRA_CHAVE:  # e a chave não veio na resposta
                 e["existe"] = True
             e["ultima"] = hoje.isoformat()  # resposta de verdade: só volta amanhã. Inconclusiva: volta já na próxima rodada
         return False
@@ -502,7 +503,9 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             # 3. números vagos pendentes de reconsulta (uma vez por dia, até o prazo). Os que a SEFAZ nunca respondeu vão
             #    no fim e em rodízio, menos do que o bastante para parecer serviço fora do ar
             mudos_da_rodada: list[int] | None = None
-            while mudos_da_rodada is None or registrar_intervalo(tolerancia):
+            def ha_novos() -> bool:  # vizinhas de uma nota achada agora dentro de um salto
+                return any(e.get("novo") and int(n) in vagos and int(n) not in consultados for n, e in estado.items())
+            while mudos_da_rodada is None or registrar_intervalo(tolerancia) or ha_novos():
                 s.vagos = sorted(vagos)
                 fila = [n for n in vagos_a_reconsultar(s, hoje) if n not in consultados and n not in s.conhecidos]
                 mudos = [n for n in fila if estado.get(str(n), {}).get("inconclusiva")]

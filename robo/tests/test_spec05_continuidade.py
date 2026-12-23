@@ -423,3 +423,24 @@ def test_busca_para_tras_pela_metade_nao_pede_ciencia_de_um_salto_que_nao_existe
         except nfce.Pausa:
             assert not any(e.get("salto") for e in s.vagos_estado.values()), sorted(s.vagos_estado)[:3]
     assert s.vagos == []
+
+
+@pytest.mark.parametrize("cstat", ["526", "731", "252"])
+def test_recusa_da_consulta_nao_vira_nota_existente(cstat):
+    """A SEFAZ recusou a chave consultada: nada diz que existe nota com aquele número."""
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in [*range(1, 201), *range(1000, 1011)]})
+    svrs.forcado.update({("001", n): cstat for n in range(201, 1000)})
+    s = _serie(1010, menor_consultado=1, maior_numero=200, conhecidos=set(range(1, 201)))
+    assert _em_dias(svrs, s, 2)[1] == 5
+    assert not any(e.get("existe") for e in s.vagos_estado.values())
+
+
+def test_bloco_que_chega_tarde_dentro_do_salto_e_achado_no_mesmo_dia():
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in [*range(1, 201), *range(1000, 1011)]})
+    s = _serie(1010, menor_consultado=1, maior_numero=200, conhecidos=set(range(1, 201)))
+    svrs.forcado[("001", 500)] = "562"
+    _em_dias(svrs, s, 1)
+    svrs.forcado.clear()
+    svrs.notas.update({("001", n): chave(n, "2611") for n in range(440, 561)})
+    _em_dias(svrs, s, 1, DIA + timedelta(days=1))
+    assert set(range(440, 561)) <= s.conhecidos

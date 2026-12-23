@@ -6800,6 +6800,8 @@ grant execute on function public.xml_salto_ciente(uuid, text, integer, integer) 
 --   preparando: ninguém escreve. É a pausa em que se confirma que a cópia periódica já deixou a pasta de lado
 --   nova:       só a entrega por tarefa escreve
 --   pausada:    ninguém escreve. Depois de "nova" não há volta para a cópia periódica: ela levaria o que foi cancelado
+-- "nova" ainda não pode ser ligada: a entrega por tarefa só leva os XMLs dos pedidos concluídos. Aviso do Sistema,
+-- Conferir XML, certidões, faturas e Dossiê MEI deixariam de chegar. A migração que lhes der entrega própria a libera.
 alter table public.organizacoes add column if not exists drive_rotas jsonb;
 alter table public.organizacoes drop constraint if exists organizacoes_drive_rotas_check;
 alter table public.organizacoes add constraint organizacoes_drive_rotas_check check (drive_rotas is null
@@ -6812,8 +6814,11 @@ declare
   v_de text := case when tg_op = 'UPDATE' then coalesce(old.drive_rotas->>'sefaz_pb', '') else '' end;
   v_para text := coalesce(new.drive_rotas->>'sefaz_pb', '');
 begin
-  if v_de = v_para or (v_de, v_para) in (('', 'preparando'), ('preparando', ''), ('preparando', 'nova'), ('nova', 'pausada'), ('pausada', 'nova')) then
+  if v_de = v_para or (v_de, v_para) in (('', 'preparando'), ('preparando', '')) then
     return new;
+  end if;
+  if v_para = 'nova' then
+    raise exception 'A rota nova do Drive ainda não pode ser ligada: avisos, certidões e outros documentos do ATF não têm entrega própria.';
   end if;
   raise exception 'Rota do Drive: de "%" para "%" não é permitido.', v_de, v_para;
 end $$;

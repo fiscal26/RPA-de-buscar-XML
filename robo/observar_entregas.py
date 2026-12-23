@@ -1,4 +1,5 @@
-"""Frente 03. Compara a pasta ATF de um escritório de teste com uma exportação local de xml_entregas."""
+"""Frente 03. Compara a pasta ATF de um escritório de teste com uma exportação local de xml_entregas e, com --drive, com
+o que já está no Drive (só leitura): sobra o que ninguém entregou."""
 import argparse
 import json
 from pathlib import Path
@@ -8,7 +9,21 @@ import sys
 from armazenamento import PASTA_CONTEXTOS, normalizar_id_contexto, subpasta_existente_validada
 
 
-def observar(raiz: Path, org: str, entregas: list[dict]) -> dict:
+def _listar(pasta: str) -> list[dict]:
+    # Mesmos arquivos visíveis para a cópia, inclusive os que ainda não atingiram a idade mínima.
+    r = subprocess.run(
+        ["rclone", "lsjson", pasta, "--recursive", "--files-only", "--hash", "--hash-type", "MD5",
+         "--exclude", ".v2-*", "--exclude", "_diagnostico/**", "--exclude", "/*/empresa.json",
+         "--exclude", "/*/Dossiê MEI/Faturamento MEI *.json"],
+        capture_output=True, text=True,
+    )
+    if r.returncode == 3:  # a pasta ainda não existe
+        return []
+    r.check_returncode()
+    return json.loads(r.stdout)
+
+
+def observar(raiz: Path, org: str, entregas: list[dict], drive: str | None = None) -> dict:
     org = normalizar_id_contexto(org)
     portal = subpasta_existente_validada(raiz, PASTA_CONTEXTOS, "portal")
     prefixo = f"org_{org}"
@@ -16,21 +31,18 @@ def observar(raiz: Path, org: str, entregas: list[dict]) -> dict:
     if len(pastas) != 1:
         raise ValueError("Esperada uma única pasta do escritório de teste.")
     atf = subpasta_existente_validada(portal, pastas[0], "sefaz_pb")
-    # Mesmos arquivos visíveis para a cópia, inclusive os que ainda não atingiram a idade mínima.
-    arquivos = subprocess.run(
-        ["rclone", "lsjson", str(atf.resolve()), "--recursive", "--files-only", "--hash", "--hash-type", "MD5",
-         "--exclude", ".v2-*", "--exclude", "_diagnostico/**", "--exclude", "/*/empresa.json"],
-        check=True, capture_output=True, text=True,
-    )
+    pasta = atf.relative_to(raiz)
+    no_drive = {(i["Path"], i["Hashes"]["md5"]) for i in _listar(f"{drive.rstrip('/')}/{pasta.as_posix()}")} if drive else set()
     registros = {(r["caminho"], r["md5"]): r for r in entregas if r["org_id"] == org}
     sem_registro, cancelados = [], []
     total = 0
-    for item in json.loads(arquivos.stdout):
+    for item in _listar(str(atf.resolve())):
         total += 1
-        caminho = (atf.relative_to(raiz) / item["Path"]).as_posix()
+        caminho = (pasta / item["Path"]).as_posix()
         registro = registros.get((caminho, item["Hashes"]["md5"]))
         if registro is None or registro["tamanho"] != item["Size"]:
-            sem_registro.append(caminho)
+            if (item["Path"], item["Hashes"]["md5"]) not in no_drive:
+                sem_registro.append(caminho)
         elif registro["estado"] == "cancelada":
             cancelados.append(caminho)
     return {"total": total, "sem_registro": sorted(sem_registro), "cancelados_em_disco": sorted(cancelados)}
@@ -40,5 +52,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("raiz", type=Path)
     parser.add_argument("escritorio")
+    parser.add_argument("--drive", help="pasta de destino, como gdrive:<pasta do drive.sh>")
     args = parser.parse_args()
-    print(json.dumps(observar(args.raiz, args.escritorio, json.load(sys.stdin)), ensure_ascii=False, indent=2))
+    print(json.dumps(observar(args.raiz, args.escritorio, json.load(sys.stdin), args.drive), ensure_ascii=False, indent=2))
