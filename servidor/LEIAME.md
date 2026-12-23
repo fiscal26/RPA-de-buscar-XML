@@ -124,10 +124,30 @@ RPA XML LotiVisse/
 ├── Contábil Sousa/Arquivos baixados/15-Padaria Central/2026-09/...
 └── Outro Escritório/Arquivos baixados/...
 ```
-- O envio **só copia**: apagar no Drive não apaga na VPS.
-- Só vão os arquivos **dos últimos 35 dias**. O que o escritório apagar, mover ou arquivar no Drive depois disso
-  não volta. Na VPS continua tudo guardado.
+- O envio copia os arquivos novos. Para NF-e do ATF, depois de confirmar todas as partes do DANFE novo no Drive,
+  a unidade envia à lixeira só as partes antigas do próprio robô que tenham identidade comprovada.
+  A retirada usa uma reserva técnica na raiz do destino, fora das pastas compartilhadas com os escritórios.
+  Habilite a retirada ao instalar `drive.sh` quando a reserva estiver sob escrita exclusiva da conta do robô.
+  Em instalações que usam a própria conta editável do escritório, o envio continua e a retirada automática fica em espera.
+  Apagar no Drive não apaga na VPS.
+- A cópia periódica só envia arquivos **dos últimos 35 dias**. O que o escritório apagar, mover ou arquivar no Drive
+  depois disso fica guardado na VPS. A retomada de uma entrega ativa usa os arquivos daquela tentativa, mesmo
+  que a cópia periódica já não os selecione.
+- **Escritório suspenso no portal:** nada novo da pasta dele vai ao Drive; os arquivos ficam na VPS e seguem quando ele for
+  liberado. Antes de cada envio, a rotina consulta o banco com o `config.json` do robô. Por isso os outros escritórios
+  continuam recebendo com o robô desligado. Sem consulta ao banco, a cópia periódica espera o próximo ciclo.
+  Reaplique drive.sh junto de suspensos_banco.py. O comando manual --mover --drive exige contexto v2 do portal
+  e escritório ativo. Caminhos antigos sem identificação não são movidos pelo comando remoto.
+- **Só os documentos dos escritórios vão ao Drive** (`Arquivos por empresa v2/portal/`). Cache, notas para conferência, reservas
+  e travas do robô ficam na VPS. O que versões anteriores já tinham enviado dessas pastas continua no Drive: a rotina não apaga.
 - O acesso dado ao robô é o mais restrito do Drive: ele só enxerga a pasta que ele mesmo criou, nada mais da conta.
+
+Com a configuração do Drive instalada, as tarefas fiscais do ATF ficam em **Aguardando o Drive** até o robô conferir os
+arquivos no destino. Em caso de falha, o robô reaproveita a coleta e tenta novamente. Um caminho ocupado por outro
+conteúdo fica pendente para conferência. A cópia periódica também preserva arquivos preexistentes com conteúdo diferente.
+Ao atualizar a VPS, reaplique `drive.sh` para que a cópia periódica e a entrega do ATF usem a mesma trava e reinicie
+o serviço do robô de XML para que ele carregue a configuração da entrega. A tentativa da tarefa precisa continuar válida
+para que o robô retome a entrega. A importação na Domínio é validada separadamente em homologação.
 
 ### Dar a cada escritório só a pasta dele
 A pasta de um escritório aparece no Drive depois do primeiro agendamento dele.
@@ -179,9 +199,16 @@ só os PDFs. Para levar de uma vez os ZIPs que já estavam dentro da pasta do ti
 2. Se a lista estiver certa, repita com `--mover` no fim. Com `--drive`, a mesma mudança é feita dentro do
    Google Drive (o arquivo é movido lá, sem ficar a cópia antiga no lugar errado).
 
-O envio automático ao Drive só copia (nunca apaga nem move); por isso, sem `--drive`, a cópia antiga
+Para ZIPs, o envio automático ao Drive só copia. Por isso, sem `--drive`, a cópia antiga
 continuaria no Drive no lugar errado. Se o robô rodar de novo a mesma competência antes disso, ele mesmo
 move os ZIPs daquela empresa na VPS.
+
+Com `--mover --drive`, cada mudança do Drive é anotada em `/home/lotivisse/xml/.mover_zips_pendentes_drive.json` (fora da pasta que vai para o Drive)
+antes de o arquivo da VPS ser mexido, e só sai dessa lista quando o Drive confirma o destino com o mesmo
+conteúdo (MD5). A cópia antiga do Drive só é apagada depois dessa conferência. Se o Drive falhar, o script
+termina com **código 1** e a linha `ATENÇÃO: ... pendente(s)`: rode o mesmo comando de novo (quantas vezes
+precisar; o que já foi feito não se repete). Se o Drive não tiver o arquivo em lugar nenhum (competência
+fora da janela de 35 dias do envio automático), o script envia o arquivo da VPS para o lugar novo.
 
 ## Memória
 A VPS tem 4 GB e 4 GB de reserva (swap), e cada robô usa um Chrome. Confira de vez em quando com

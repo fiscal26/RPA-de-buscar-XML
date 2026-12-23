@@ -39,7 +39,7 @@ export default async function Certificados() {
         <FormCertificado organizacoes={organizacoes} />
       </section>
 
-      <section className="cartao">
+      <section className={certificados.length ? "cartao cartao-solto" : "cartao"}>
         <div className="cartao-topo">
           <h2 className="titulo-cartao">Certificados guardados</h2>
           <span className="suave">{certificados.length} {certificados.length === 1 ? "certificado" : "certificados"}</span>
@@ -59,13 +59,13 @@ export default async function Certificados() {
                   return (
                     <tr key={x.id}>
                       {admin && <td>{x.organizacoes?.nome}</td>}
-                      <td>{x.nome || <span className="suave">sem nome</span>}</td>
+                      <td className="cel-titulo">{x.nome || <span className="suave">sem nome</span>}</td>
                       <td className="doc">{formatarDocumento(x.cnpj)}</td>
                       <td>{x.procurador ? <b>Escritório (procuração)</b> : "Da empresa"}</td>
                       <td>{x.validade ? dataBR(x.validade.slice(0, 10)) : "—"}</td>
                       <td><span className={`status ${s.classe}`}>{s.nome}</span></td>
                       <td>{dataBR(x.atualizado_em.slice(0, 10))}</td>
-                      <td>
+                      <td className="cel-acoes">
                         <form action={removerCertificado}>
                           <input type="hidden" name="id" value={x.id} />
                           <BotaoRemover apelido={`o certificado de ${x.nome || formatarDocumento(x.cnpj)}`} />

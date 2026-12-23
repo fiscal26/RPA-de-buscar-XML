@@ -15,15 +15,20 @@ test('reprocessamento SEFAZ: limite, horário, serviços, permissões e repetiç
       create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.uid',true),'')::uuid $$;
       grant usage on schema auth to authenticated; grant execute on function auth.uid() to authenticated;`);
     await db.exec(fs.readFileSync(path.join(__dirname,'../supabase/schema.sql'),'utf8'));
-    await db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations/20261115002947_sefaz_reprocessar_erros.sql'),'utf8'));
+    // Testa a versão atual do schema (antes recarregava a 20261115002947 por cima e testava código já substituído).
+    const migracaoAtual=path.join(__dirname,'../supabase/migrations/20261224100000_fila_pausa_repeticao.sql');
     await db.exec(`insert into auth.users values ('${user}');
       insert into organizacoes(id,nome) values ('${org}','A'),('${outro}','B');
       insert into perfis(id,org_id,nome,email,papel) values ('${user}','${org}','Gestor','a@example.test','gestor');
       select set_config('test.uid','${user}',false);
-      insert into xml_empresas(org_id,ie,nome,tipos) select '${org}',lpad(i::text,9,'0'),'Empresa '||i,array['nfe_saida','nfce'] from generate_series(1,16) i;`);
+      insert into xml_acessos(org_id,login,senha_cifrada) values ('${org}','login-a','v1:x'),('${outro}','login-b','v1:x');
+      insert into xml_empresas(org_id,ie,nome,tipos,acesso_id) select '${org}',lpad(i::text,9,'0'),'Empresa '||i,array['nfe_saida','nfce'],
+        (select id from xml_acessos where org_id='${org}') from generate_series(1,16) i;
+      insert into xml_empresas(org_id,ie,nome,tipos,acesso_id) values ('${outro}','000000001','Empresa B',array['nfe_saida','nfce'],
+        (select id from xml_acessos where org_id='${outro}'));`);
     const agendar=async(n,origem='sefaz',escritorio=org)=>{
       const [a]=await q(`insert into xml_agendamentos(org_id,criado_por,competencia,total,origem) values($1,$2,'2026-09-01',$3,$4) returning id`,[escritorio,user,n,origem]);
-      await q(`insert into xml_tarefas(org_id,agendamento_id,empresa_id,ie,nome,tipos) select $2,$1,id,ie,nome,array['nfe_saida','nfce'] from xml_empresas order by ie limit $3`,[a.id,escritorio,n]);return a.id;
+      await q(`insert into xml_tarefas(org_id,agendamento_id,empresa_id,ie,nome,tipos) select $2,$1,id,ie,nome,array['nfe_saida','nfce'] from xml_empresas where org_id=$2 order by ie limit $3`,[a.id,escritorio,n]);return a.id;
     };
     const filhos=id=>q('select * from xml_agendamentos where reprocessamento_de=$1',[id]);
     const falhar=async id=>q(`update xml_tarefas set status='erro',detalhes='{"nfe_saida":{"situacao":"concluido","arquivos":1},"nfce":{"situacao":"erro"}}' where agendamento_id=$1`,[id]);
@@ -40,8 +45,13 @@ test('reprocessamento SEFAZ: limite, horário, serviços, permissões e repetiç
     });
     const pequeno=await agendar(14);
     await q("update xml_tarefas set status='erro' where agendamento_id=$1",[pequeno]);
-    await t.test('14 empresas com erros não criam automático',async()=>assert.equal((await filhos(pequeno)).length,0));
+    // D5 revogou o mínimo de 15: qualquer quantidade de erros cria a repetição automática, uma vez
+    await t.test('14 empresas com erros criam um automático às 22h',async()=>{
+      const f=await filhos(pequeno);assert.equal(f.length,1);assert.equal(f[0].reprocessamento_automatico,true);assert.equal(f[0].total,14);
+      assert.equal((await q('select executar_em=xml_proxima_22h(now()) as ok from xml_agendamentos where id=$1',[f[0].id]))[0].ok,true);
+    });
     await falhar(pequeno);
+    await t.test('corrigir o detalhe de uma tarefa terminada não cria outro automático',async()=>assert.equal((await filhos(pequeno)).length,1));
     await t.test('gestor cria uma tentativa imediata apenas dos serviços com erro',async()=>{
       await db.exec('set role authenticated');
       const [r]=await q('select xml_reprocessar_erros_sefaz($1) as id',[pequeno]);
@@ -49,7 +59,22 @@ test('reprocessamento SEFAZ: limite, horário, serviços, permissões e repetiç
       await db.exec('reset role');
       const tarefas=await q('select tipos,status from xml_tarefas where agendamento_id=$1',[r.id]);
       assert.equal(tarefas.length,14); assert.deepEqual(tarefas[0].tipos,['nfce']);assert.equal(tarefas[0].status,'pendente');
-      assert.equal((await filhos(pequeno))[0].reprocessamento_automatico,false);
+      // D5: a automática que não começou passa a valer agora (é a mesma); nenhuma segunda repetição
+      const f=await filhos(pequeno);assert.equal(f.length,1);assert.equal(f[0].id,r.id);
+      assert.equal((await q('select executar_em<=now() as ok from xml_agendamentos where id=$1',[r.id]))[0].ok,true);
+    });
+    await t.test('sem automática (pedido antigo), o gestor cria a repetição manual',async()=>{
+      const antigo=await agendar(3);
+      // outra competência: nesta, as mesmas empresas já estão na repetição de cima, e a mesma empresa não fica ativa em dois
+      await q("update xml_agendamentos set repete_erros=false, competencia='2026-08-01' where id=$1",[antigo]);
+      await falhar(antigo);
+      assert.equal((await filhos(antigo)).length,0);
+      await db.exec('set role authenticated');
+      let r;
+      try {[r]=await q('select xml_reprocessar_erros_sefaz($1) as id',[antigo]);} finally {await db.exec('reset role');}
+      const [f]=await filhos(antigo);assert.equal(f.id,r.id);assert.equal(f.reprocessamento_automatico,false);
+      assert.equal((await q('select executar_em<=now() as ok from xml_agendamentos where id=$1',[r.id]))[0].ok,true);
+      assert.deepEqual((await q('select tipos from xml_tarefas where agendamento_id=$1',[r.id])).map(x=>x.tipos),[['nfce'],['nfce'],['nfce']]);
     });
     const grande=await agendar(16);
     await q(`update xml_tarefas set status='erro' where id in (select id from xml_tarefas where agendamento_id=$1 limit 15)`,[grande]);
@@ -73,8 +98,21 @@ test('reprocessamento SEFAZ: limite, horário, serviços, permissões e repetiç
     });
     await t.test('reaplicar migração preserva tentativas e histórico',async()=>{
       const antes=await filhos(grande);
-      await db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations/20261115002947_sefaz_reprocessar_erros.sql'),'utf8'));
+      await db.exec(fs.readFileSync(migracaoAtual,'utf8'));
       assert.equal((await filhos(grande))[0].id,antes[0].id);
+    });
+    await t.test('suspender cancela também a repetição já marcada para as 22h', async () => {
+      const original = await agendar(1, 'sefaz', outro);
+      await falhar(original);
+      const [auto] = await filhos(original);
+      assert.equal(auto.reprocessamento_automatico, true);
+      const estados = () => q('select status from xml_tarefas where agendamento_id=$1', [auto.id]);
+      assert.deepEqual(await estados(), [{ status: 'pendente' }]);
+      await q('update organizacoes set ativo=false where id=$1', [outro]);
+      await q('update organizacoes set ativo=true where id=$1', [outro]);
+      await q('update xml_agendamentos set executar_em=now() where id=$1', [auto.id]);
+      assert.deepEqual(await estados(), [{ status: 'cancelado' }]);
+      assert.equal((await filhos(original)).length, 1);
     });
     await t.test('outro escritório, perfil inativo e sessão ausente são recusados',async()=>{
       await db.exec('set role authenticated');

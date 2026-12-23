@@ -4,6 +4,8 @@ import Formulario from "@/components/ui/Formulario";
 
 import PeriodoCompetencias from "@/components/ui/PeriodoCompetencias";
 import Tabela from "@/components/ui/Tabela";
+import { ConfirmarNovaConsulta, EscolhaPedidoAtual } from "@/components/PedidoAtual";
+import type { EscolhaAtual } from "@/lib/pedido";
 
 import Escolha from "@/components/ui/Escolha";
 import Segmentado from "@/components/ui/Segmentado";
@@ -20,7 +22,8 @@ export type EmpresaSefazOpcao = {id:string;org_id:string;ie:string;cnpj:string;n
 export default function FormAgendamento({ organizacoes, competencia, empresas = [], fonteInicial = "planilha", orgInicial, empresaInicial }: { organizacoes?: OrgOpcao[]; competencia: string; empresas?: EmpresaSefazOpcao[]; fonteInicial?: "planilha"|"cadastro"; orgInicial?:string; empresaInicial?:string }) {
   const [previa, ler, lendo] = useActionState(prepararAgendamento, undefined);
   const conferencia = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (previa?.itens && !previa.erro) conferencia.current?.focus(); }, [previa]);
+  useEffect(() => { if (previa?.itens && !previa.erro) conferencia.current?.focus(); setResultado(null); setEscolha("aguardar"); }, [previa]);
+  const [escolha, setEscolha] = useState<EscolhaAtual>("aguardar");
   const [resultado, setResultado] = useState<Previa | null>(null);
   const sucesso = useRef<HTMLDivElement>(null);
   useEffect(() => { if (resultado?.ok) sucesso.current?.focus(); }, [resultado?.ok]);
@@ -36,9 +39,9 @@ export default function FormAgendamento({ organizacoes, competencia, empresas = 
   const visivel=(e:EmpresaSefazOpcao)=>!termo||`${e.nome} ${e.codigo} ${e.ie} ${e.cnpj}`.toLocaleLowerCase("pt-BR").includes(termo)||(/^[-.\d\s/]+$/.test(termo)&&`${e.ie} ${e.cnpj}`.includes(termo.replace(/\D/g,"")));
   const [quando, setQuando] = useState<"agora" | "agendar">("agora");
 
-  function confirmar() {
+  function confirmar(novaCaptura = false) {
     if (!previa) return;
-    iniciar(async () => setResultado(await confirmarAgendamento(previa)));
+    iniciar(async () => setResultado(await confirmarAgendamento({ ...previa, escolha, novaCaptura })));
   }
 
   function alternarEmpresa(id: string, marcada: boolean) {
@@ -108,7 +111,7 @@ export default function FormAgendamento({ organizacoes, competencia, empresas = 
                     checked={marcadas.has(e.id)} onChange={(ev) => alternarEmpresa(e.id, ev.target.checked)} />
                   <span className="empresa-selecao-dados">
                     <span className="nome-empresa">{e.nome}{!e.acesso_id && <small className="suave"> · falta login ATF</small>}</span>
-                    <span className="doc suave">IE {formatarIe(e.ie)}</span>
+                    <span className="doc suave">IE{"\u00a0"}{formatarIe(e.ie)}</span>
                   </span>
                 </label>
               ))}
@@ -177,8 +180,11 @@ export default function FormAgendamento({ organizacoes, competencia, empresas = 
               </table>
             </Tabela>
           </details>
+          {!!previa.atuais?.length && <EscolhaPedidoAtual atuais={previa.atuais} valor={escolha} aoMudar={setEscolha} />}
           {resultado?.erro && <div className="faixa erro" role="alert" style={{ marginTop: "1rem" }}>{resultado.erro}</div>}
-          <p><button onClick={confirmar} disabled={enviando}>{enviando ? "Agendando…" : "Confirmar agendamento"}</button></p>
+          {resultado?.concluidoEm !== undefined
+            ? <ConfirmarNovaConsulta concluidoEm={resultado.concluidoEm} enviando={enviando} aoConfirmar={() => confirmar(true)} />
+            : <p><button onClick={() => confirmar()} disabled={enviando}>{enviando ? "Agendando…" : "Confirmar agendamento"}</button></p>}
           <p className="suave">As senhas já estão cifradas: nem o portal consegue lê-las, só o robô.</p>
         </div>
       )}

@@ -1,3 +1,5 @@
+export const ROBO_ONLINE_SEGUNDOS = 120;
+
 // Serviços do robô (as colunas da planilha modelo) e situações das tarefas — os mesmos do banco e do robô.
 
 export const TIPOS = [
@@ -38,24 +40,31 @@ export const SITUACAO: Record<string, { nome: string; classe: string }> = {
   fila: { nome: "Na fila", classe: "st-neutro" },
   andamento: { nome: "Em andamento", classe: "st-fila st-vivo" },
   aguardando: { nome: "Aguardando o ATF", classe: "st-alerta" },
+  espera_entrega: { nome: "Aguardando a entrega anterior", classe: "st-alerta" },
+  aguardando_drive: { nome: "Aguardando o Drive", classe: "st-alerta" },
   concluido: { nome: "Concluído", classe: "st-ok" },
   sem_movimento: { nome: "Sem movimento", classe: "st-calmo" },
+  superado: { nome: "Substituído", classe: "st-neutro" },
   erro: { nome: "Erro", classe: "st-erro" },
+  cancelando: { nome: "Cancelando", classe: "st-alerta" },
   cancelado: { nome: "Cancelado", classe: "st-neutro" },
 };
-export const SITUACOES_ABERTAS = ["fila", "andamento", "aguardando"];
+export const SITUACOES_ABERTAS = ["fila", "andamento", "aguardando", "espera_entrega", "aguardando_drive", "cancelando"];
 
-type TarefaBase = { status: string; mensagem?: string; detalhes?: Record<string, { situacao?: string; mensagem?: string;
+type TarefaBase = { status: string; mensagem?: string; parada_ate?: string | null; tentar_novamente_em?: string | null; detalhes?: Record<string, { situacao?: string; mensagem?: string;
   arquivos?: number; repetidos?: number; sem_notas?: boolean }> };
 
 /** Situação de um serviço de uma empresa: a que o robô gravou, ou a deduzida da situação da empresa. */
 export function situacaoTarefa(t: TarefaBase, tipo: string): { chave: string; mensagem: string } {
   const d = t.detalhes?.[tipo];
   const emCurso = t.status === "pendente" || t.status === "processando";
+  const aberta = EM_ANDAMENTO.includes(t.status);
   // a empresa já terminou, mas o serviço ficou "fazendo/aguardando": a execução parou no meio
-  if (d?.situacao && (emCurso || !SITUACOES_ABERTAS.includes(d.situacao))) return { chave: d.situacao, mensagem: d.mensagem ?? "" };
-  if (emCurso) return { chave: "fila", mensagem: "" };
-  if (t.status === "cancelado") return { chave: "cancelado", mensagem: "" };
+  if (d?.situacao && (aberta || !SITUACOES_ABERTAS.includes(d.situacao))) return { chave: d.situacao, mensagem: d.mensagem ?? "" };
+  // devolvida à fila com hora marcada (caixa do ATF ou pasta em uso): o motivo aparece junto
+  if (emCurso) return { chave: "fila", mensagem: t.tentar_novamente_em && Date.parse(t.tentar_novamente_em) > Date.now() ? t.mensagem ?? "" : "" };
+  // cancelada em coleta: só está parada quando o robô confirma ou quando vence o prazo da reserva
+  if (t.status === "cancelado") return { chave: t.parada_ate && Date.parse(t.parada_ate) > Date.now() ? "cancelando" : "cancelado", mensagem: "" };
   if (d && ((d.arquivos ?? 0) > 0 || (d.repetidos ?? 0) > 0)) return { chave: "concluido", mensagem: "" };
   if (d?.sem_notas || t.status === "sem_notas") return { chave: "sem_movimento", mensagem: "" };
   return { chave: "erro", mensagem: motivoDoTipo(t, tipo) };
@@ -80,6 +89,7 @@ function motivoDoTipo(t: TarefaBase, tipo: string): string {
 export const STATUS: Record<string, { nome: string; classe: string }> = {
   pendente: { nome: "Na fila", classe: "st-fila" },
   processando: { nome: "Em andamento", classe: "st-fila" },
+  entregando: { nome: "Aguardando o Drive", classe: "st-alerta" },
   concluido: { nome: "Concluído", classe: "st-ok" },
   sem_notas: { nome: "Sem movimento", classe: "st-neutro" },
   senha_invalida: { nome: "Login recusado", classe: "st-erro" },
@@ -88,4 +98,4 @@ export const STATUS: Record<string, { nome: string; classe: string }> = {
   fora_do_ar: { nome: "Fora do ar", classe: "st-alerta" },
   cancelado: { nome: "Cancelado", classe: "st-neutro" },
 };
-export const EM_ANDAMENTO = ["pendente", "processando"];
+export const EM_ANDAMENTO = ["pendente", "processando", "entregando"];

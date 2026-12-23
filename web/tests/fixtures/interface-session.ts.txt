@@ -1,26 +1,99 @@
 // Exclusivo para testes locais: dados fictícios; nenhuma escrita externa.
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { headers } from "next/headers";
 const orgs = Array.from({length:12},(_,i)=>({id:`org-${i+1}`,nome:i?`Escritório ${String(i+1).padStart(2,'0')}`:'Contabilidade Horizonte',ativo:true,monitor_hora:'11:00'}));
 function cnpj(i:number) { let s=`12345${String(i).padStart(3,'0')}0001`; for(const len of [12,13]) { const w=len===12?[5,4,3,2,9,8,7,6,5,4,3,2]:[6,5,4,3,2,9,8,7,6,5,4,3,2]; const r=[...s].reduce((a,d,j)=>a+Number(d)*w[j],0)%11; s+=r<2?'0':String(11-r); } return s; }
 const nomes=['Ateliê Ponto Fino','Mercado Sol','Padaria Central','Papelaria Boa Vista','Restaurante Sabor da Terra','Comercial São José'];
 const empresas=Array.from({length:62},(_,i)=>({id:`empresa-${i+1}`,org_id:'org-1',nome:nomes[i]||`Empresa Exemplo ${String(i+1).padStart(2,'0')}`,nome_fixo:false,acesso_id:'acesso-1',filial:'',ie:`160${String(i+12345).padStart(6,'0')}`,cnpj:cnpj(i+1),codigo:String(i+1).padStart(3,'0'),tipos:['nfe_saida','nfe_entrada','nfce','faturas'],xml_acessos:{login:'contador.exemplo'},organizacoes:{nome:orgs[0].nome}}));
 const ags=[{id:'execucao-outubro',org_id:'org-1',nome_arquivo:'empresas_outubro.xlsx',competencia:'2026-10',criado_em:'2026-11-15T11:30:00Z',executar_em:'2026-11-15T12:00:00Z',origem:'sefaz',total:empresas.length,organizacoes:{nome:orgs[0].nome}},{id:'execucao-nfse',org_id:'org-1',nome_arquivo:'servicos_outubro.xlsx',competencia:'2026-10',criado_em:'2026-11-14T11:30:00Z',executar_em:'2026-11-14T12:00:00Z',origem:'nfse',total:6,organizacoes:{nome:orgs[0].nome}}];
 const tarefas=empresas.map((e,i)=>({...e,empresa_id:e.id,agendamento_id:ags[0].id,status:i===1?'erro':i===2?'processando':i>40?'pendente':'concluido',qtd_xml:i<40?12:0,concluido_em:i<40?'2026-11-15T12:10:00Z':null,mensagem:'',detalhes:Object.fromEntries(e.tipos.map((tipo,j)=>[tipo,{situacao:i===1&&j===1?'erro':i===2&&j<2?'aguardando':i>40?'fila':i===2?'andamento':'concluido',mensagem:i===1&&j===1?'O ATF não entregou o XML em Minhas Mensagens. Reprocesse este serviço após a liberação.':i===2?'Consulta enviada. Aguardando o ATF disponibilizar os arquivos.':i>40?'':'Arquivos salvos na pasta da empresa.'}]))}));
-const certs=empresas.slice(0,12).map((e,i)=>({id:`cert-${i}`,org_id:e.org_id,cnpj:e.cnpj,nome:e.nome,procurador:i===0,validade:i===3?'2026-10-01T00:00:00Z':'2027-10-01T00:00:00Z'}));
-const monitores=empresas.slice(0,32).map((e,i)=>({...e,ciencia:true,ativo:true,status:i===1?'erro':'ok',mensagem:i===1?'O Ambiente Nacional está temporariamente indisponível. Uma nova consulta será realizada no horário programado.':'Consulta concluída. XML e DANFE organizados na pasta da empresa.',proxima_consulta:'2026-11-16T14:00:00Z',ultima_consulta:'2026-11-15T14:00:00Z',ultima_nota_em:'2026-11-15T13:45:00Z'}));
-const dados:Record<string,any[]>={organizacoes:orgs,xml_empresas:empresas,xml_nfse_empresas:empresas.slice(0,12).map(e=>({...e,tipos:['nfse_emitidas','nfse_recebidas']})),xml_agendamentos:ags,xml_tarefas:tarefas,xml_acessos:[{id:'acesso-1',org_id:'org-1',login:'contador.exemplo',atualizado_em:'2026-11-13T12:00:00Z'}],xml_nfse_certificados:certs,xml_robos:[{id:'Robô XML',ultimo_sinal:new Date().toISOString()}],xml_nfe_monitor:monitores,xml_nfe_notas:empresas.slice(0,32).flatMap(e=>Array.from({length:3},(_,i)=>({org_id:e.org_id,cnpj:e.cnpj,valor:3200+i*173,situacao:'autorizada',emissao:'2026-11-12T12:00:00Z',encontrada_em:'2026-11-15T14:00:00Z'}))),xml_mei_cadastros:[]};
+const selecaoXml = { competencia: '2026-10', selecionados: {
+  ['1'.repeat(44)]: { arquivo: 'NF-e Saida 2026-10.zip', sha256: 'a'.repeat(64) },
+  ['2'.repeat(44)]: { arquivo: 'NF-e Saida 2026-10.xml', sha256: 'b'.repeat(64) },
+} };
+for (const indice of [0, 2]) Object.assign(tarefas[indice].detalhes.nfe_saida, { importacao_xml: selecaoXml });
+const certs=empresas.slice(0,12).map((e,i)=>({id:`cert-${i}`,org_id:e.org_id,cnpj:e.cnpj,nome:e.nome,procurador:i===0,atualizado_em:'2026-11-13T12:00:00Z',validade:i===3?'2026-10-01T00:00:00Z':'2027-10-01T00:00:00Z'}));
+// mensagem crua do robô (erro de conexão com o Ambiente Nacional): a tela mostra a versão simples
+const ERRO_TECNICO="0 nota(s) com XML, 4 aguardando o XML completo, ciência da operação não registrada: sem contato com o Ambiente Nacional da NF-e: HTTPSConnectionPool(host='www.nfe.fazenda.gov.br', port=443): Max retries exceeded with url: /NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx (Caused by SSLError(SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1001)')))";
+const monitores=empresas.slice(0,32).map((e,i)=>({...e,ciencia:true,ativo:true,status:i===1?'erro':'ok',mensagem:i===1?'O Ambiente Nacional está temporariamente indisponível. Uma nova consulta será realizada no horário programado.':i===2?ERRO_TECNICO:'Consulta concluída. XML e DANFE organizados na pasta da empresa.',proxima_consulta:'2026-11-16T14:00:00Z',ultima_consulta:'2026-11-15T14:00:00Z',ultima_nota_em:'2026-11-15T13:45:00Z'}));
+const notasMonitor=empresas.slice(0,32).flatMap((e, j) => Array.from({length:3}, (_, i) => ({
+  org_id:e.org_id, cnpj:e.cnpj, chave:String(j*3+i+1).padStart(44,'0'), numero:String(j*3+i+1), serie:'1',
+  emitente_cnpj:empresas[0].cnpj, emitente_nome:'Fornecedor de teste', emitente_uf:'PB',
+  valor:3200+i*173, situacao:'autorizada', emissao:'2026-11-12T12:00:00Z', encontrada_em:'2026-11-15T14:00:00Z',
+  completa:true, pdf:true, manifestada_em:'2026-11-15T14:00:00Z',
+})));
+const dados:Record<string,any[]>={organizacoes:orgs,xml_empresas:empresas,xml_nfse_empresas:empresas.slice(0,12).map(e=>({...e,tipos:['nfse_emitidas','nfse_recebidas']})),xml_agendamentos:ags,xml_tarefas:tarefas,xml_acessos:[{id:'acesso-1',org_id:'org-1',login:'contador.exemplo',atualizado_em:'2026-11-13T12:00:00Z'}],xml_nfse_certificados:certs,xml_robos:[{id:'Robô XML',ultimo_sinal:new Date().toISOString()}],xml_nfe_monitor:monitores,xml_nfe_notas:notasMonitor,xml_mei_cadastros:[]};
 const fontesMei = [
   { nome: 'MEI de serviços', origens: ['nfse'] },
   { nome: 'MEI de comércio', origens: ['sefaz'] },
   { nome: 'MEI misto', origens: ['nfse', 'sefaz'] },
 ] as const;
-function consulta(tabela:string) {
+function consulta(tabela:string, substitutas?: any[]) {
  if(estadoGlobal.__meiInterface)Object.assign(dados,estadoGlobal.__meiInterface);
- let linhas=[...(dados[tabela]??[])],unica=false,novo:any=null;
+ let linhas=[...(substitutas ?? dados[tabela] ?? [])],unica=false,novo:any=null;
  let intervalo: [number, number] | undefined;
- const q:any={select:()=>q,order:()=>q,eq:(k:string,v:unknown)=>{linhas=linhas.filter(x=>x[k]===v);return q},neq:(k:string,v:unknown)=>{linhas=linhas.filter(x=>x[k]!==v);return q},in:(k:string,v:unknown[])=>{linhas=linhas.filter(x=>v.includes(x[k]));return q},limit:(n:number)=>{linhas=linhas.slice(0,n);return q},range:(a:number,b:number)=>{intervalo=[a,b];return q},gte:()=>q,lte:()=>q,not:()=>q,is:()=>q,contains:()=>{linhas=[];return q},maybeSingle:()=>{unica=true;return q},single:()=>{unica=true;return q},then:(resolve:any,reject:any)=>{if(novo){if(!['xml_empresas','xml_nfse_empresas','xml_acessos'].includes(tabela))throw Error('Escrita fictícia não prevista');const chave=tabela==='xml_empresas'?'ie':tabela==='xml_nfse_empresas'?'cnpj':'login';if((dados[tabela]??[]).some((e:any)=>e.org_id===novo.org_id&&e[chave]===novo[chave]))return Promise.resolve({data:null,error:{code:'23505',message:'Duplicado'}}).then(resolve,reject);const registro={...novo,id:'individual-'+Date.now(),organizacoes:{nome:orgs[0].nome},xml_acessos:{login:'contador.exemplo'}};dados[tabela]??=[];dados[tabela].push(registro);linhas=[registro];novo=null;}const pagina=intervalo?linhas.slice(intervalo[0],intervalo[1]+1):linhas;return Promise.resolve({data:unica?pagina[0]??null:tabela==='xml_nfe_monitor'?pagina.slice(0,1000):pagina,error:null,count:linhas.length}).then(resolve,reject)},insert:(r:any)=>{novo=r;return q},update:()=>{throw Error('Comparação: escrita desativada')},delete:()=>{throw Error('Comparação: escrita desativada')},upsert:()=>{throw Error('Comparação: escrita desativada')}};return q;
+ const q:any={select:()=>q,order:()=>q,eq:(k:string,v:unknown)=>{linhas=linhas.filter(x=>x[k]===v);return q},neq:(k:string,v:unknown)=>{linhas=linhas.filter(x=>x[k]!==v);return q},in:(k:string,v:unknown[])=>{linhas=linhas.filter(x=>v.includes(x[k]));return q},limit:(n:number)=>{linhas=linhas.slice(0,n);return q},range:(a:number,b:number)=>{intervalo=[a,b];return q},gte:(k:string,v:string)=>{if(['xml_nfce_notas','xml_nfe_emit_notas'].includes(tabela))linhas=linhas.filter(x=>x[k]>=v);return q},lte:()=>q,lt:(k:string,v:string)=>{if(['xml_nfce_notas','xml_nfe_emit_notas'].includes(tabela))linhas=linhas.filter(x=>x[k]!=null&&x[k]<v);return q},not:()=>q,is:()=>q,contains:()=>{linhas=[];return q},maybeSingle:()=>{unica=true;return q},single:()=>{unica=true;return q},then:(resolve:any,reject:any)=>{if(novo){if(!['xml_empresas','xml_nfse_empresas','xml_acessos'].includes(tabela))throw Error('Escrita fictícia não prevista');const chave=tabela==='xml_empresas'?'ie':tabela==='xml_nfse_empresas'?'cnpj':'login';if((dados[tabela]??[]).some((e:any)=>e.org_id===novo.org_id&&e[chave]===novo[chave]))return Promise.resolve({data:null,error:{code:'23505',message:'Duplicado'}}).then(resolve,reject);const registro={...novo,id:'individual-'+Date.now(),organizacoes:{nome:orgs[0].nome},xml_acessos:{login:'contador.exemplo'}};dados[tabela]??=[];dados[tabela].push(registro);linhas=[registro];novo=null;}const pagina=intervalo?linhas.slice(intervalo[0],intervalo[1]+1):linhas;return Promise.resolve({data:unica?pagina[0]??null:tabela==='xml_nfe_monitor'?pagina.slice(0,1000):pagina,error:null,count:linhas.length}).then(resolve,reject)},insert:(r:any)=>{novo=r;return q},update:()=>{throw Error('Comparação: escrita desativada')},delete:()=>{throw Error('Comparação: escrita desativada')},upsert:()=>{throw Error('Comparação: escrita desativada')}};return q;
 }
-export async function contexto() {const perfil={id:'usuario-exemplo',org_id:'org-1',nome:'Marina Oliveira',email:'marina@example.invalid',papel:'admin' as const,ativo:true};return {supabase:interfaceDb as unknown as SupabaseClient,user:{id:perfil.id},perfil,org:orgs[0],admin:true};}
+export async function contexto() {
+ const h = await headers();
+ const admin = h.get("x-interface-papel") !== "usuario";
+ const perfil: Perfil = {id:"usuario-exemplo",org_id:"org-1",nome:"Marina Oliveira",email:"marina@example.invalid",papel:admin ? "admin" : "usuario",ativo:true};
+ const testeConferencia = h.get("x-interface-conferencia-xml");
+ if (testeConferencia) {
+   const casos = cenarioConferenciaXml();
+   const db = { ...interfaceDb, from: (tabela: string) => {
+     if (!casos[tabela]) return interfaceDb.from(tabela);
+     const q = consulta(tabela, casos[tabela]);
+     if (tabela === "xml_tarefas") {
+       const order = q.order;
+       q.order = (campo: string, opcoes?: { ascending?: boolean }) =>
+         // As linhas do cenário já vêm na ordem decrescente de criação.
+         campo === "id" && opcoes?.ascending === false ? q : order(campo, opcoes);
+       const not = q.not;
+       q.not = (campo: string, operador: string, valor: unknown) => {
+         if (testeConferencia === "falha" && campo === "detalhes->conferencia_xml") {
+           q.then = (resolver: any, rejeitar: any) => Promise.resolve({ data: null, error: { code: "08006" } }).then(resolver, rejeitar);
+           return q;
+         }
+         return not(campo, operador, valor);
+       };
+     }
+     return q;
+   } };
+   return {supabase:db as unknown as SupabaseClient,user:{id:perfil.id},perfil,org:orgs[0],admin};
+ }
+ if (h.get("x-interface-fila")) {
+   const casos = cenarioFila();
+   const db = { from: (tabela: string) => {
+     return consulta(tabela, casos[tabela] ?? []);
+   }, rpc: async (nome: string, p: Record<string, any>) => {
+     if (nome === "xml_pedidos_atuais") return { data: [{ id: "00000000-0000-4000-8000-0000000000f1", competencia: "2026-10-01", origem: "sefaz", faltam: 2 }], error: null };
+     if (nome === "xml_cancelar_agendamento") return { data: null, error: { code: "08006", message: "falha técnica" } };
+     if (nome === "xml_pausar_agendamento") { casos.xml_agendamentos.find((a) => a.id === p.p_id).pausado_em = p.p_pausar ? new Date().toISOString() : null; return { data: true, error: null }; }
+     return interfaceDb.rpc(nome, p);
+   } };
+   return {supabase:db as unknown as SupabaseClient,user:{id:perfil.id},perfil,org:orgs[0],admin};
+ }
+ if (h.get("x-interface-pdf-aviso")) {
+   const casos = cenarioPdfAviso();
+   const db = { ...interfaceDb, from: (tabela: string) => {
+     if (!casos[tabela]) return interfaceDb.from(tabela);
+     const q = consulta(tabela, casos[tabela]);
+     if (tabela === "xml_tarefas") {
+       const order = q.order;
+       q.order = (campo: string, opcoes?: { ascending?: boolean }) =>
+         campo === "id" && opcoes?.ascending === false ? q : order(campo, opcoes);
+     }
+     return q;
+   } };
+   return {supabase:db as unknown as SupabaseClient,user:{id:perfil.id},perfil,org:orgs[0],admin};
+ }
+ const sinal = h.get("x-interface-sinal");
+ const robos = sinal === "ausente" ? [] : [{id:"Robô XML",ultimo_sinal:new Date(Date.now() - 600_000).toISOString()}];
+ const equipe = h.get("x-interface-equipe") === "completa" ? [...dados.perfis,{id:'colaborador-exemplo',org_id:'org-1',nome:'Rafael Souza',email:'rafael@example.invalid',papel:'usuario',ativo:true,criado_em:'2026-10-29T12:00:00Z'}] : null;
+ const db = sinal || equipe ? {...interfaceDb,from:(tabela: string) => consulta(tabela,tabela === "xml_robos" && sinal ? robos : tabela === "perfis" && equipe ? equipe : undefined)} : interfaceDb;
+ return {supabase:db as unknown as SupabaseClient,user:{id:perfil.id},perfil,org:orgs[0],admin};
+}
 export type Perfil={id:string;org_id:string|null;nome:string;email:string;papel:'admin'|'gestor'|'usuario';ativo:boolean};
 export type Organizacao={id:string;nome:string;ativo:boolean};
 
@@ -31,7 +104,7 @@ else {
  const hoje = new Date().toISOString();
  for (const nota of dados.xml_nfe_notas) nota.emissao = hoje;
  const mercado = dados.xml_nfe_notas.find((n) => n.cnpj === empresas[1].cnpj);
- dados.xml_nfe_notas.push({ ...mercado, emissao: '2024-01-01T12:00:00Z' }, { ...mercado, situacao: 'cancelada' });
+ dados.xml_nfe_notas.push({ ...mercado, chave:'1'.repeat(44), emissao: '2024-01-01T12:00:00Z' }, { ...mercado, chave:'2'.repeat(44), situacao: 'cancelada' });
  const modeloMonitor = dados.xml_nfe_monitor[0];
  for (let i = 0; i < 968; i++) {
    dados.xml_nfe_monitor.push({ ...modeloMonitor, id: `monitor-extra-${i}`, nome: `Monitor adicional ${i}`,
@@ -45,12 +118,108 @@ else {
    for (const origem of caso.origens) dados[origem === 'nfse' ? 'xml_nfse_empresas' : 'xml_empresas'].push(empresa);
    dados.xml_mei_cadastros.push({ ...empresa, ativo: true, inicio_atividade: '2024-01-01', inicio_mei: '2024-01-01', fim_mei: null });
  }
+ // MEI com faturamento alto em alguns meses (gráfico "Mês a mês"): barras acima das linhas de referência
+ {const anoMei=new Date().getUTCFullYear();const fat=[3000,5300,7600,4600,4500,3400,7900,28300,4800,39200,5600];const comp=[5000,2300,0,0,0,0,0,0,0,0,0];
+  dados.xml_mei_meses=fat.map((v,i)=>({org_id:'org-1',ie:'161234567',nome:'MEI Gráfico Exemplo',competencia:`${anoMei}-${String(i+1).padStart(2,'0')}-01`,
+   saidas:v,entradas:comp[i],qtd_saidas:3,qtd_entradas:comp[i]?2:0,cartao:0,qtd_cartao:0,sem_movimento:false,simei:true,inicio_atividade:'2023-01-01',itens:[],consultado_em:`${anoMei}-${String(i+2).padStart(2,'0')}-05T12:00:00Z`}));}
+ // Equipe: só a pessoa logada (o passo "Cadastrar a equipe" segue pendente na Visão geral). Com o cabeçalho
+ // x-interface-equipe: completa entra também um colaborador (linha com Desativar, Senha e Excluir).
+ dados.xml_api_saldos=[{servico:'2captcha',saldo:1.8,unidade:'USD',uso_mes:0,mes:new Date().toISOString().slice(0,7),aviso:'',aviso_em:null,atualizado_em:new Date().toISOString()},{servico:'meudanfe',saldo:null,unidade:'BRL',uso_mes:40,mes:new Date().toISOString().slice(0,7),aviso:'acabaram os créditos do Meu Danfe; adicione créditos na Área do Cliente e o robô continua na próxima rodada',aviso_em:new Date().toISOString(),atualizado_em:new Date().toISOString()}];
+dados.perfis=[{id:'usuario-exemplo',org_id:'org-1',nome:'Marina Oliveira',email:'marina@example.invalid',papel:'admin',ativo:true,criado_em:'2026-10-21T12:00:00Z'}];
  dados.xml_mei_worker=[{ultimo_sinal:new Date().toISOString()}];
+ // Monitor NFC-e: cupons fictícios no mês atual e no anterior (numeração com um vago, um reaproveitado e um cancelado)
+ const lojasNfce=[{e:empresas[1],uf:'RN',status:'ok',series:['001']},{e:empresas[2],uf:'RN',status:'ok',series:['001','002']},
+   {e:empresas[4],uf:'RN',status:'processando',series:['001']},{e:empresas[5],uf:'PB',status:'erro',series:['001']},
+   {e:empresas[3],uf:'RN',status:'referencia',series:[]}];
+ const agora=new Date();const ano=agora.getUTCFullYear(),mesN=agora.getUTCMonth();
+ const nomesConsumidor=['Ana Souza','Bruno Lima','Carla Mendes','Diego Rocha'];
+ dados.xml_nfce_monitor=lojasNfce.map((l,i)=>({id:`nfce-${i+1}`,org_id:'org-1',cnpj:l.e.cnpj,nome:l.e.nome,codigo:l.e.codigo,uf:l.uf,ativo:true,status:l.status,
+   mensagem:l.status==='erro'?'A SEFAZ não respondeu à consulta de protocolo. Uma nova tentativa sai em 1 hora.':l.status==='referencia'?'Informe uma NFC-e de cada série para o robô começar a busca.':'',
+   ultima_consulta:new Date(agora.getTime()-3*3600e3).toISOString(),proxima_consulta:new Date(agora.getTime()+21*3600e3).toISOString(),
+   ultima_nota_em:l.series.length?new Date(agora.getTime()-5*3600e3).toISOString():null,organizacoes:{nome:orgs[0].nome}}));
+ dados.xml_nfce_notas=[];dados.xml_nfce_series=[];
+ lojasNfce.forEach((l,i)=>{l.series.forEach((serie,si)=>{
+   let numero=2560+si*400+i*900;const vagos:number[]=[];
+   for(const m of [mesN-1,mesN]){const dias=m===mesN?Math.max(1,agora.getUTCDate()-1):27;const qtd=m===mesN?14-i*2-si*4:10;
+     for(let k=0;k<qtd;k++){numero++;if(i===0&&m===mesN&&k===8){vagos.push(numero);numero++;}
+       const d=new Date(Date.UTC(ano,m,1+Math.floor(k*dias/qtd),11+Math.floor(k*10/qtd),(k*17)%60));
+       const reap=i===0&&m===mesN&&k===5;const n=reap?2541:numero;
+       const chave=`24${String(d.getUTCFullYear()).slice(2)}${String(d.getUTCMonth()+1).padStart(2,'0')}${l.e.cnpj}65${serie}${String(n).padStart(9,'0')}1${String(10000000+n*7919%89999999).slice(0,8)}${n%10}`;
+       const valor=[165,320,1480,80,120,4800,370,160,100,1940,245.9,58.5][(k+i)%12];
+       const cancelada=i===0&&m===mesN&&k===3;const conferir=i===1&&m===mesN&&k===2;
+       const pronto=!(i===2&&k>=qtd-2&&m===mesN)&&!cancelada&&!conferir;
+       dados.xml_nfce_notas.push({org_id:'org-1',cnpj:l.e.cnpj,chave,serie,numero:n,emissao:d.toISOString(),valor,situacao:cancelada?'cancelada':'autorizada',
+         protocolo:`2242604${String(n).padStart(8,'0')}`,autorizacao:d.toISOString(),consumidor_doc:k%4===1?`${String(11122233300+k*101).padStart(11,'0')}`:'',
+         consumidor_nome:k%4===1?nomesConsumidor[k%4]:'',pdf_sefaz:!(i===2&&k>=qtd-2&&m===mesN),danfce:!(i===2&&k>=qtd-2&&m===mesN),
+         xml_pronto:pronto,xml_importacao:pronto?`<nfeProc><NFe><infNFe Id="NFe${chave}"><total><ICMSTot><vNF>${valor.toFixed(2)}</vNF></ICMSTot></total></infNFe></NFe></nfeProc>`:null,reler:false,conferencia:conferir?'itens R$ 4.712,00 - descontos R$ 40,00 não fecham com o total R$ 4.800,00':'',reaproveitada:reap});}}
+   dados.xml_nfce_series.push({monitor_id:`nfce-${i+1}`,serie,maior_numero:numero,menor_consultado:numero-300,vagos,atualizado_em:agora.toISOString()});});});
+ // NF-e emitidas: uma empresa em dia (série 1 com um vago e uma nota sem XML), uma esperando a nota de referência
+ const emitentes=[{e:empresas[1],status:'ok',series:['001']},{e:empresas[3],status:'referencia',series:[]}];
+ dados.xml_nfe_emit_monitor=emitentes.map((l,i)=>({id:`emit-${i+1}`,org_id:'org-1',cnpj:l.e.cnpj,nome:l.e.nome,codigo:l.e.codigo,uf:'RN',ie:i===0?'200123456':'',ativo:true,baixar_xml:true,reconsultar:false,status:l.status,
+   mensagem:l.status==='referencia'?'Falta nota de referência: informe a chave (ou o XML) de uma NF-e emitida de cada série.':'',
+   ultima_consulta:new Date(agora.getTime()-2*3600e3).toISOString(),proxima_consulta:new Date(agora.getTime()+22*3600e3).toISOString(),
+   ultima_nota_em:l.series.length?new Date(agora.getTime()-4*3600e3).toISOString():null,organizacoes:{nome:orgs[0].nome}}));
+ dados.xml_nfe_emit_notas=[];dados.xml_nfe_emit_series=[];
+ const clientesNfe=[['78592532002015','LEAO DIESEL LTDA - RECIFE'],['11444777000161','Comercial Potiguar de Peças Ltda'],['12345678909','João Batista Ferreira'],['33000167000101','Transportes Litoral Norte S/A']];
+ const naturezas=['VENDA DE MERCADORIA','VENDA DE MERCADORIA','DEVOLUCAO DE COMPRA','REMESSA PARA CONSERTO'];
+ let numeroNfe=6985;const vagosNfe:number[]=[];
+ for(const m of [mesN-1,mesN]){const dias=m===mesN?Math.max(1,agora.getUTCDate()-1):27;const qtd=m===mesN?7:6;
+   for(let k=0;k<qtd;k++){numeroNfe++;if(m===mesN&&k===3){vagosNfe.push(numeroNfe);numeroNfe++;}
+     const d=new Date(Date.UTC(ano,m,1+Math.floor(k*dias/qtd),12+k%6,(k*13)%60));
+     const chave=`24${String(d.getUTCFullYear()).slice(2)}${String(d.getUTCMonth()+1).padStart(2,'0')}${emitentes[0].e.cnpj}55001${String(numeroNfe).padStart(9,'0')}1${String(20000000+numeroNfe*7919%79999999).slice(0,8)}${numeroNfe%10}`;
+     const [doc,nomeCli]=clientesNfe[k%4];const valor=[3257.74,12480,860.5,1520.3,47210.9,299][k%6];
+     const cancelada=m===mesN&&k===2;const semXml=m===mesN&&k===qtd-1;
+     dados.xml_nfe_emit_notas.push({org_id:'org-1',cnpj:emitentes[0].e.cnpj,chave,serie:'001',numero:numeroNfe,emissao:d.toISOString(),valor:semXml?null:valor,
+       situacao:cancelada?'cancelada':'autorizada',protocolo:`2242600${String(numeroNfe).padStart(8,'0')}`,autorizacao:d.toISOString(),
+       destinatario_doc:semXml?'':doc,destinatario_nome:semXml?'':nomeCli,natureza:semXml?'':naturezas[k%4],danfe:!semXml,arquivos:!semXml,
+       problema_xml:semXml?'o portal da SVRS não mostrou o download do XML':'',reaproveitada:false,xml_pronto:!semXml,
+       xml:semXml?null:`<nfeProc><NFe><infNFe Id="NFe${chave}"><total><ICMSTot><vNF>${valor.toFixed(2)}</vNF></ICMSTot></total></infNFe></NFe></nfeProc>`});}}
+ const refNfe=dados.xml_nfe_emit_notas[2].chave;
+ dados.xml_nfe_emit_series.push({monitor_id:'emit-1',serie:'001',chave_referencia:refNfe,ativa:true,maior_numero:numeroNfe,menor_consultado:numeroNfe-100,vagos:vagosNfe,atualizado_em:new Date(agora.getTime()-6*86400e3).toISOString()});
  dados.xml_mei_acompanhamento=[];dados.xml_mei_sincronizacoes=[];dados.xml_mei_sincronizacao_itens=[];
  estadoGlobal.__meiInterface=dados;
 }
 export const interfaceDb={from:consulta,async rpc(nome:string,p:Record<string,any>) {
  const estado=estadoGlobal.__meiInterface!;
+ if (nome === 'xml_nfe_emit_resumo') {
+   const porEmpresa = new Map<string, any>();
+   for (const n of estado.xml_nfe_emit_notas ?? []) {
+     if (!(n.emissao >= p.p_inicio && n.emissao < p.p_fim)) continue;
+     const k = `${n.org_id}:${n.cnpj}`;
+     const r = porEmpresa.get(k) ?? { org_id: n.org_id, cnpj: n.cnpj, notas: 0, valor: 0, canceladas: 0, sem_xml: 0, ultima: null, series: [] };
+     r.notas++; if (n.situacao === 'autorizada') r.valor += n.valor ?? 0; if (n.situacao === 'cancelada') r.canceladas++;
+     if (n.situacao === 'autorizada' && !n.xml_pronto) r.sem_xml++;
+     if (!r.ultima || n.emissao > r.ultima) r.ultima = n.emissao; if (!r.series.includes(n.serie)) r.series.push(n.serie);
+     porEmpresa.set(k, r);
+   }
+   return { data: [...porEmpresa.values()], error: null };
+ }
+ if (['xml_nfe_emit_consultar_agora', 'xml_nfe_emit_pedir_reconsulta'].includes(nome)) {
+   const m = (estado.xml_nfe_emit_monitor ?? []).find((x: any) => x.id === p.p_id);
+   if (m && nome === 'xml_nfe_emit_pedir_reconsulta') m.reconsultar = true;
+   if (m) { m.proxima_consulta = new Date().toISOString(); if (m.status !== 'processando') m.status = 'fila'; }
+   return { data: !!m, error: null };
+ }
+ if (nome === 'xml_nfce_resumo') {
+   const porEmpresa = new Map<string, any>();
+   for (const n of estado.xml_nfce_notas ?? []) {
+     if (!(n.emissao >= p.p_inicio && n.emissao < p.p_fim)) continue;
+     const k = `${n.org_id}:${n.cnpj}`;
+     const r = porEmpresa.get(k) ?? { org_id: n.org_id, cnpj: n.cnpj, notas: 0, valor: 0, canceladas: 0, conferir: 0, ultima: null, series: [] };
+     r.notas++; if (n.situacao === 'autorizada') r.valor += n.valor; if (n.situacao === 'cancelada') r.canceladas++;
+     if (n.situacao === 'autorizada' && !n.xml_pronto) r.conferir++;
+     if (!r.ultima || n.emissao > r.ultima) r.ultima = n.emissao; if (!r.series.includes(n.serie)) r.series.push(n.serie);
+     porEmpresa.set(k, r);
+   }
+   return { data: [...porEmpresa.values()], error: null };
+ }
+ if (['xml_nfce_consultar_agora', 'xml_nfce_pedir_reconsulta', 'xml_nfce_pedir_releitura'].includes(nome)) {
+   const m = (estado.xml_nfce_monitor ?? []).find((x: any) => x.id === p.p_id);
+   if (m && nome === 'xml_nfce_pedir_reconsulta') m.reconsultar = true;
+   if (m && nome === 'xml_nfce_pedir_releitura') { const n = estado.xml_nfce_notas.find((x: any) => x.chave === p.p_chave); if (n) n.reler = true; }
+   if (m) { m.proxima_consulta = new Date().toISOString(); if (m.status !== 'processando') m.status = 'fila'; }
+   return { data: !!m, error: null };
+ }
  if (nome === 'xml_nfe_resumo_monitor') {
    const porEmpresa = new Map();
    for (const nota of estado.xml_nfe_notas) {
@@ -71,7 +240,11 @@ export const interfaceDb={from:consulta,async rpc(nome:string,p:Record<string,an
      .map(() => ({ id: `reprocessamento-${origem}`, competencia: p.p_inicio, origem })));
    return { data: { agendamentos: consultas.map((c) => c.id), existente: false, consultas }, error: null };
  }
- if(nome==='xml_agendar_periodo'){const id='agendamento-individual';estado.xml_agendamentos.push({id,org_id:p.p_org,competencia:p.p_inicio,origem:p.p_origem,nome_arquivo:p.p_nome,total:p.p_empresas.length});return {data:[id],error:null};}
+ if(nome==='xml_pedidos_atuais')return {data:[],error:null};
+ if(nome==='xml_agendar_pedido'&&p.p_empresas.length===2&&!p.p_nova_captura)return {data:null,error:{code:'PT409',message:'Este mesmo pedido terminou há pouco.',details:'2026-11-15T12:10:00Z'}};
+ if(nome==='xml_agendar_pedido'&&p.p_empresas.length===3)return {data:null,error:{code:'P0001',message:'Pedido repetido: detalhe técnico'}};
+ if(nome==='xml_agendar_pedido'&&p.p_acao==='cancelar')estado.xml_fila_cancelados=p.p_atuais;
+ if(nome==='xml_agendar_periodo'||nome==='xml_agendar_pedido'){const id='agendamento-individual';estado.xml_agendamentos.push({id,org_id:p.p_org,competencia:p.p_inicio,origem:p.p_origem,nome_arquivo:p.p_nome,total:p.p_empresas.length});return {data:[id],error:null};}
  if(nome==='xml_cnpja_reservar')return {data:p.p_cnpj==='37335118000180'?{status:'cache',dados:{cnpj:p.p_cnpj,razaoSocial:'Prestadora Sugerida',nomeFantasia:null,mei:true,abertura:'2024-01-15',inicioMei:'2024-02-01',atualizadoEm:null},consultado_em:new Date().toISOString()}:{status:'aguardar',segundos:13},error:null};
  if(nome==='xml_mei_enfileirar'){
   const id='lote-teste';estado.xml_mei_sincronizacoes=[{id,org_id:'org-1',origem:'manual',estado:'concluido',criado_em:new Date().toISOString()}];
@@ -93,3 +266,63 @@ export const interfaceDb={from:consulta,async rpc(nome:string,p:Record<string,an
  }
  throw new Error('Escrita fictícia não prevista neste teste');
 }};
+
+function cenarioFila(): Record<string, any[]> {
+  const g = globalThis as unknown as { __fila?: Record<string, any[]> };
+  if (g.__fila) return g.__fila;
+  const daqui = (min: number) => new Date(Date.now() + min * 60000).toISOString();
+  const ag = (id: string, resto = {}) => ({ ...ags[0], id, competencia: "2026-10-01", pausado_em: null, xml_tarefas: [{ id: "t1" }, { id: "t2" }], ...resto });
+  const t = (agendamento_id: string, i: number, status: string, detalhes = {}, resto = {}) => ({ ...empresas[i], id: `${agendamento_id}-${i}`,
+    empresa_id: empresas[i].id, agendamento_id, tipos: ["nfe_saida", "nfe_entrada"], status, detalhes, mensagem: "", concluido_em: null, parada_ate: null, tentar_novamente_em: null, ...resto });
+  const erro = { nfe_saida: { situacao: "erro", mensagem: "O ATF não entregou o arquivo." }, nfe_entrada: { situacao: "concluido" } };
+  return g.__fila = {
+    organizacoes: orgs, xml_empresas: empresas, xml_nfse_empresas: empresas, xml_acessos: dados.xml_acessos, xml_robos: dados.xml_robos,
+    xml_agendamentos: [ag("00000000-0000-4000-8000-0000000000f1"), ag("00000000-0000-4000-8000-0000000000f2"), ag("00000000-0000-4000-8000-0000000000f3"),
+      ag("00000000-0000-4000-8000-0000000000f4", { reprocessamento_de: "00000000-0000-4000-8000-0000000000f3", reprocessamento_automatico: true, executar_em: daqui(240), xml_tarefas: [{ status: "pendente", empresa_id: empresas[0].id, tipos: ["nfe_saida"] }] }),
+      ag("00000000-0000-4000-8000-0000000000f5"), ag("00000000-0000-4000-8000-0000000000f6", { reprocessamento_de: "00000000-0000-4000-8000-0000000000f5", reprocessamento_automatico: true, executar_em: daqui(-60),
+        xml_tarefas: [{ status: "concluido", empresa_id: empresas[0].id, tipos: ["nfe_saida"] }, { status: "cancelado", empresa_id: empresas[1].id, tipos: ["nfe_saida"] },
+          { status: "concluido", empresa_id: empresas[2].id, tipos: ["nfe_saida"] }] })],
+    xml_entregas: [{ org_id: "org-1", ie: empresas[2].ie, servico: "nfe_saida", competencia: "2026-10-01", estado: "pendente" }],
+    xml_tarefas: [t("00000000-0000-4000-8000-0000000000f1", 0, "processando", { nfe_saida: { situacao: "andamento", mensagem: "Consultando no ATF." } }),
+      t("00000000-0000-4000-8000-0000000000f1", 1, "pendente", {}, { tentar_novamente_em: daqui(8), mensagem: "O login do ATF está em uso por outra consulta. O robô tenta de novo em 10 minutos." }),
+      t("00000000-0000-4000-8000-0000000000f1", 2, "pendente"), t("00000000-0000-4000-8000-0000000000f1", 3, "entregando", { nfe_saida: { situacao: "aguardando_drive" }, nfe_entrada: { situacao: "concluido" } }),
+      t("00000000-0000-4000-8000-0000000000f2", 0, "cancelado", {}, { parada_ate: daqui(4) }), t("00000000-0000-4000-8000-0000000000f2", 1, "cancelado"),
+      t("00000000-0000-4000-8000-0000000000f5", 0, "erro", erro), t("00000000-0000-4000-8000-0000000000f5", 1, "erro", erro), t("00000000-0000-4000-8000-0000000000f5", 2, "senha_invalida"),
+      t("00000000-0000-4000-8000-0000000000f3", 0, "erro", erro), t("00000000-0000-4000-8000-0000000000f3", 1, "concluido", { nfe_saida: { situacao: "concluido" }, nfe_entrada: { situacao: "concluido" } })],
+  };
+}
+
+function cenarioConferenciaXml(): Record<string, any[]> {
+  const antiga = { ...ags[0], id: "xml-conferencia-antes", competencia: "2026-09" };
+  const repeticao = { ...antiga, id: "xml-conferencia", criado_em: "2026-11-17T12:00:00Z" };
+  const recentes = Array.from({ length: 51 }, (_, i) => ({ ...ags[0], id: `xml-recente-${i}` }));
+  const mensagem = "XMLs divergentes em 1 chave(s). Subtotal parcial de R$ 89,21. Confira Aviso do Sistema.txt.";
+  const detalhe = { situacao: "erro", mensagem, competencia: "2026-09", pdf: { pendentes: 1 } };
+  const conferencia_xml = { competencia: "2026-09", servicos: { nfe_saida: {
+    quantidade: 1, assinatura: "a".repeat(64), aviso_gravado: true, copias_destacadas: true,
+    pdf_incompleto: true, pdfs_danificados_retirados: 1,
+  } } };
+  const t = { ...tarefas[0], tipos: ["nfe_saida", "nfe_entrada"], status: "erro", mensagem,
+    detalhes: { nfe_saida: detalhe, conferencia_xml,
+      nfe_entrada: { situacao: "concluido", competencia: "2026-09", pdf: { pendentes: 1 } } } };
+  return { xml_agendamentos: [...recentes, repeticao, antiga], xml_tarefas: [
+    { ...t, id: "xml-ok", agendamento_id: recentes[0].id, status: "concluido", mensagem: "",
+      detalhes: { nfe_saida: { situacao: "concluido" } } },
+    { ...t, id: "xml-repeticao", agendamento_id: repeticao.id, criado_em: repeticao.criado_em },
+    { ...t, id: "xml-primeiro", agendamento_id: antiga.id, criado_em: antiga.criado_em },
+  ] };
+}
+
+function cenarioPdfAviso(): Record<string, any[]> {
+  const base = { ...tarefas[0], tipos: ["nfe_saida", "cte_dest"], status: "concluido", mensagem: "" };
+  const limpa = { situacao: "concluido", competencia: "2026-10" };
+  return { xml_agendamentos: [{ ...ags[0], id: "xml-pdf-antes", competencia: "2026-10" }, { ...ags[0], id: "xml-pdf-depois", competencia: "2026-11" }], xml_tarefas: [
+    // 11/2026: uma nota sem PDF e um PDF refeito. 10/2026: pendente na primeira execução e resolvida na seguinte.
+    { ...base, id: "xml-pdf-novembro", agendamento_id: "xml-pdf-depois", criado_em: "2026-11-18T12:00:00Z", detalhes: {
+      nfe_saida: { situacao: "concluido", competencia: "2026-11", pdf: { pendentes: 1, chaves: ["x"], refeitos: [] } },
+      cte_dest: { situacao: "concluido", competencia: "2026-11", pdf: { pendentes: 0, chaves: [], refeitos: ["a.pdf: danificado"] } } } },
+    { ...base, id: "xml-pdf-outubro-b", agendamento_id: "xml-pdf-antes", criado_em: "2026-11-17T12:00:00Z", detalhes: { nfe_saida: limpa } },
+    { ...base, id: "xml-pdf-outubro-a", agendamento_id: "xml-pdf-antes", criado_em: "2026-11-16T12:00:00Z", detalhes: {
+      nfe_saida: { ...limpa, pdf: { pendentes: 3, chaves: [], refeitos: [] } } } },
+  ] };
+}

@@ -13,7 +13,7 @@ export default function SiteRodape() {
         <p>lotivisse.com.br</p>
         <p className="rodape-aviso">SEFAZ, ATF, o Portal Nacional da NFS-e e os portais das prefeituras são sistemas dos governos federal, estaduais e municipais. A LotiVisse não tem vínculo com esses órgãos.</p>
       </div>
-      <p className="marca-gigante" aria-hidden="true"><Simbolo tamanho={120} /><span>Loti<span className="logo-v">Visse</span></span></p>
+      <p className="marca-gigante" aria-hidden="true"><Simbolo tamanho={120} /><span>Lotivisse</span></p>
     </footer>
   );
 }

@@ -1,12 +1,13 @@
 import Tabela from "@/components/ui/Tabela";
+import { situacaoEscritorio } from "@/lib/suspensao";
 import { redirect } from "next/navigation";
 import { contexto } from "@/lib/sessao";
 import { dataHoraBR, formatarDocumento } from "@/lib/documentos";
-import { alternarAcesso, alternarEscritorio } from "./actions";
-import { ExcluirEscritorio, ExcluirPessoa, FormEscritorio, FormPessoa, FormSenha } from "./Formularios";
+import { alternarAcesso } from "./actions";
+import { ExcluirEscritorio, ExcluirPessoa, FormEscritorio, FormPessoa, FormSenha, FormSituacao } from "./Formularios";
 
 type Pessoa = { id: string; org_id: string | null; nome: string; email: string; papel: string; ativo: boolean; criado_em: string };
-type Org = { id: string; nome: string; documento: string; ativo: boolean };
+type Org = { id: string; nome: string; documento: string; ativo: boolean; suspensao_efetiva_em?: string | null };
 
 const PAPEL: Record<string, string> = { admin: "Administrador", gestor: "Gestor", usuario: "Colaborador" };
 
@@ -14,9 +15,11 @@ export default async function Equipe() {
   const { supabase, perfil, org, admin } = await contexto();
   if (!admin && perfil.papel !== "gestor") redirect("/painel");
 
-  const [{ data: p }, { data: o }] = await Promise.all([
+  // "*" em escritórios: suspensao_efetiva_em (PO-78-28) pode ainda não existir no banco, e pedi-la pelo nome
+  // derrubaria a consulta inteira.
+  const [{ data: p, error: erroPessoas }, { data: o, error: erroEscritorios }] = await Promise.all([
     supabase.from("perfis").select("id, org_id, nome, email, papel, ativo, criado_em").order("nome"),
-    admin ? supabase.from("organizacoes").select("id, nome, documento, ativo").order("nome") : Promise.resolve({ data: [] }),
+    admin ? supabase.from("organizacoes").select("*").order("nome") : Promise.resolve({ data: [], error: null }),
   ]);
   const pessoas = (p ?? []) as Pessoa[];
   const escritorios = (o ?? []) as Org[];
@@ -37,6 +40,10 @@ export default async function Equipe() {
         </div>
       </div>
 
+      {(erroPessoas || erroEscritorios) && (
+        <p className="faixa erro" role="alert">Não consegui carregar a equipe completa. O que falta na tela não foi apagado. Recarregue a página.</p>
+      )}
+
       <div className={admin ? "duas-colunas" : ""}>
         {admin && (
           <section className="cartao">
@@ -51,26 +58,26 @@ export default async function Equipe() {
         </section>
       </div>
 
-      {grupos.map(({ org: e, pessoas: lista }) => (
+      {grupos.map(({ org: e, pessoas: lista }) => {
+        const situacao = e && situacaoEscritorio(e);
+        return (
         <section key={e?.id ?? "sem"} className="cartao">
           <div className="cabeca-cartao">
             <div>
               <h2 className="titulo-cartao">{e?.nome ?? "Escritório"}</h2>
               {admin && e && (
-                <p className="suave">
-                  {e.documento ? `CNPJ ${formatarDocumento(e.documento)}. ` : ""}
-                  {e.ativo ? "Acesso liberado." : "Acesso suspenso: ninguém deste escritório consegue entrar."}
-                </p>
+                <>
+                  {e.documento && <p className="suave">CNPJ {formatarDocumento(e.documento)}</p>}
+                  <div className="situacao-escritorio" role="status">
+                    <span className={`status ${situacao?.classe}`}>{situacao?.rotulo}</span>
+                    {situacao?.texto && <p className="suave">{situacao.texto}</p>}
+                  </div>
+                </>
               )}
             </div>
             {admin && e && (
-              <div className="acoes-linha">
-                <form action={alternarEscritorio}>
-                  <input type="hidden" name="id" value={e.id} />
-                  <button type="submit" className="secundario pequeno">
-                    {e.ativo ? "Suspender escritório" : "Liberar escritório"}
-                  </button>
-                </form>
+              <div className="acoes-linha acoes-escritorio">
+                <FormSituacao id={e.id} nome={e.nome} ativo={e.ativo} />
                 <ExcluirEscritorio id={e.id} nome={e.nome} />
               </div>
             )}
@@ -87,14 +94,14 @@ export default async function Equipe() {
                     const podeMexer = x.id !== perfil.id && (admin || x.papel === "usuario");
                     return (
                       <tr key={x.id}>
-                        <td>{x.nome || "—"}{x.id === perfil.id && <span className="suave"> (você)</span>}</td>
+                        <td className="cel-titulo">{x.nome || "—"}{x.id === perfil.id && <span className="suave"> (você)</span>}</td>
                         <td>{x.email}</td>
                         <td>{PAPEL[x.papel] ?? x.papel}</td>
                         <td><span className={`status ${x.ativo ? "st-ok" : "st-neutro"}`}>{x.ativo ? "Ativo" : "Desativado"}</span></td>
                         <td>{dataHoraBR(x.criado_em).slice(0, 10)}</td>
-                        <td className="acoes-linha">
+                        <td className="cel-acoes">
                           {podeMexer && (
-                            <>
+                            <div className="acoes-linha">
                               <form action={alternarAcesso}>
                                 <input type="hidden" name="id" value={x.id} />
                                 <button type="submit" className={x.ativo ? "perigo pequeno" : "secundario pequeno"}>
@@ -106,7 +113,7 @@ export default async function Equipe() {
                                 <FormSenha id={x.id} />
                               </details>
                               <ExcluirPessoa id={x.id} nome={x.nome || x.email} />
-                            </>
+                            </div>
                           )}
                         </td>
                       </tr>
@@ -117,7 +124,8 @@ export default async function Equipe() {
             </Tabela>
           )}
         </section>
-      ))}
+        );
+      })}
     </>
   );
 }

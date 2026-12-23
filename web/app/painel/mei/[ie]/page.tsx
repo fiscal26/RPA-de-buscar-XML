@@ -50,7 +50,8 @@ export default async function PainelMei({ params, searchParams }: {
   }
   const a = mei.ano;
   const nivel = NIVEIS[a.nivel];
-  const classeFaixa = a.conferirFontes ? "alerta" : nivel.classe === "st-erro" ? "erro" : nivel.classe === "st-alerta" ? "alerta" : "ok";
+  // sem consulta ainda é informação neutra, não sucesso
+  const classeFaixa = a.conferirFontes ? "alerta" : nivel.classe === "st-erro" ? "erro" : nivel.classe === "st-alerta" ? "alerta" : a.nivel === "sem_dados" ? "neutra" : "ok";
   const consultado = mei.meses.map((m) => m.consultado_em).filter(Boolean).sort().at(-1);
   const docs = new Map<string, { entradas: number; saidas: number; qtdE: number; qtdS: number }>();
   for (const m of mei.meses) for (const i of m.itens ?? []) {
@@ -68,7 +69,7 @@ export default async function PainelMei({ params, searchParams }: {
         <div>
           <h1>{mei.nome || "MEI"}</h1>
           <p className="suave">
-            {mei.cnpj ? `CNPJ ${formatarDocumento(mei.cnpj)}` : `IE ${formatarIe(mei.ie)}`}
+            {mei.cnpj ? `CNPJ\u00a0${formatarDocumento(mei.cnpj)}` : `IE\u00a0${formatarIe(mei.ie)}`}
             {a.inicio && ` · início da atividade em ${dataBR(a.inicio)}`}
             {a.simei && " · optante pelo SIMEI"}
             {consultado && ` · dados atualizados em ${dataHoraBR(consultado)}`}
@@ -125,8 +126,8 @@ export default async function PainelMei({ params, searchParams }: {
             <dt>Receitas manuais</dt><dd>{reais(a.receitaManual)}</dd>
             <dt>Notas de entrada</dt><dd>{reais(a.entradas)}</dd>
             <dt>Compras manuais</dt><dd>{reais(a.compraManual)}</dd>
-            <dt>Disponível no ano</dt>
-            <dd className={a.faturamento.limite - a.faturamento.total < 0 ? "negativo" : ""}>{reais(a.faturamento.limite - a.faturamento.total, 0)}</dd>
+            <dt className="total">Disponível no ano</dt>
+            <dd className={a.faturamento.limite - a.faturamento.total < 0 ? "total negativo" : "total"}>{reais(a.faturamento.limite - a.faturamento.total, 0)}</dd>
           </dl>
         </section>
       </div>
@@ -152,7 +153,7 @@ export default async function PainelMei({ params, searchParams }: {
                 <tbody>
                   {mesesVisiveis.map((m) => (
                     <tr key={m.mes}>
-                      <td>{MESES[m.mes]}{m.semMovimento && <span className="status st-neutro" style={{ marginLeft: 6 }}>sem movimento</span>}
+                      <td className="cel-titulo">{MESES[m.mes]}{m.semMovimento && <span className="status st-neutro" style={{ marginLeft: 6 }}>sem movimento</span>}
                         {!m.consultado && <span className="status st-neutro" style={{ marginLeft: 6 }}>não consultado</span>}
                         <small className="suave">{m.consultadoAtf ? " · ATF consultado" : " · ATF sem consulta"}{m.consultadoNfse ? " · NFS-e consultada" : " · NFS-e sem consulta"}</small></td>
                       <td>{m.consultadoAtf ? reais(m.notas) : "—"}</td><td>{m.consultadoNfse ? reais(m.nfse) : "—"}</td><td>{reais(m.cartao)}</td><td>{m.receitaManual ? reais(m.receitaManual) : "—"}</td>
@@ -173,7 +174,7 @@ export default async function PainelMei({ params, searchParams }: {
                     <thead><tr><th scope="col">Documento</th><th scope="col">Qtd. entradas</th><th scope="col">Entradas</th><th scope="col">Qtd. saídas</th><th scope="col">Saídas</th></tr></thead>
                     <tbody>
                       {[...docs].map(([tipo, d]) => (
-                        <tr key={tipo}><td>{tipo}</td><td>{d.qtdE}</td><td>{reais(d.entradas)}</td><td>{d.qtdS}</td><td>{reais(d.saidas)}</td></tr>
+                        <tr key={tipo}><td className="cel-titulo">{tipo}</td><td>{d.qtdE}</td><td>{reais(d.entradas)}</td><td>{d.qtdS}</td><td>{reais(d.saidas)}</td></tr>
                       ))}
                     </tbody>
                   </table>

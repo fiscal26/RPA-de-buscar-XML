@@ -73,16 +73,16 @@ PADRAO = {
     },
     "pastas": {
         # Onde os arquivos ficam. Vazio = pasta Documentos deste computador / RPA XML LotiVisse
-        # (a mesma onde o robô roda). Dentro dela: Arquivos baixados/<ID>-<Nome>/<MMAAAA>/...
+        # ATF e NFS-e usam Arquivos por empresa v2/<contexto>/<origem>/<documento>/...
         "destino": "",
-        # Pacotes de diagnóstico. Vazio = <destino>/_diagnostico
+        # Gravador/fluxos ainda não integrados. No ATF, diagnóstico é sempre por contexto e execução.
         "diagnostico": "",
-        # Robô que atende vários escritórios (VPS): uma pasta por escritório dentro do destino,
-        # <destino>/<Escritório>/Arquivos baixados/... (cada escritório recebe só a pasta dele no Drive).
+        # Compatibilidade do Monitor Fiscal nesta etapa. ATF e NFS-e usam sempre UUID do escritório.
         "por_escritorio": False,
-        # Formato mensal do ATF. A NFS-e reencontra meses existentes e cria os novos em MMAAAA.
+        # Compatibilidade do Monitor. ATF/NFS-e reencontram meses existentes; novos usam MMAAAA.
         "formato_competencia": "MMAAAA",
-        # PDF de cada NF-e, NFC-e e CT-e baixado do ATF (DANFE/DANFC-e/DACTE gerado do XML), em <tipo>/PDF/
+        # PDF das notas baixadas do ATF, gerado do XML, em <tipo>/PDF/: NF-e (DANFE) reunida em PDFs de até 50 notas,
+        # CT-e (DACTE) um por nota; NFC-e do ATF não ganha PDF
         "pdf_das_notas": True,
     },
     "chaves": {
@@ -223,6 +223,33 @@ PADRAO = {
         "ambiente": "1",
         "pdf": True,
     },
+    "monitor_nfce": {
+        # Monitor Fiscal · NFC-e: ambiente (1 = produção, 2 = homologação) e o ritmo das consultas à SVRS
+        "ambiente": "1",
+        "intervalo": 2.0,             # segundos entre uma consulta e outra
+        "limite_consultas": 150,      # por empresa e por rodada; a próxima rodada continua de onde parou
+        "historico": 300,             # na primeira vez, quantos números olhar para trás da nota de referência
+        "tolerancia": 5,              # números seguidos sem nota antes de parar de procurar para a frente
+        "documentos_por_rodada": 30,  # DANFE da consulta pública (captcha) por empresa e por rodada
+        # chave da API do 2Captcha, para o captcha numérico da consulta pública (sem ela, só chaves e situação)
+        "doiscaptcha_chave": "",
+    },
+    "monitor_nfe_emitidas": {
+        # Monitor Fiscal · NF-e (55) emitidas: numeração das séries na SVRS NF-e e XML pela chave na API do Meu Danfe
+        # (sem a API Key, tenta a consulta completa do Portal DF-e da SVRS com o A1). Veja NFE_EMITIDAS.md.
+        "ambiente": "1",
+        "intervalo": 2.0,             # segundos entre uma consulta e outra
+        "limite_consultas": 150,      # por empresa e por rodada; a próxima rodada continua de onde parou
+        "historico": 100,             # na primeira vez, quantos números olhar para trás da nota de referência
+        "tolerancia": 5,              # números seguidos sem nota antes de parar de procurar para a frente
+        "xml_por_rodada": 30,         # XML baixados por empresa e por rodada
+        "baixar_xml": True,           # False = só chaves, situação e protocolo
+        "pdf": True,                  # DANFE gerado do XML
+        # API Key do Meu Danfe (Área do Cliente > API / Integração). R$ 0,03 na primeira busca de cada chave.
+        # Também pode vir da variável de ambiente MEUDANFE_API_KEY, que vale mais que esta.
+        "meudanfe_chave": "",
+        "intervalo_meudanfe": 2.0,    # segundos entre os pedidos da mesma chave (o Meu Danfe exige no mínimo 1)
+    },
     "mei": {
         # Dossiê MEI: na competência, o robô busca também os meses do ano que ainda não estão no
         # acompanhamento (de janeiro em diante). True = busca todos de novo (o mesmo que --mei-ano).
@@ -244,6 +271,12 @@ PADRAO = {
         # Quantas empresas ao mesmo tempo nas filas de API (NFS-e e Monitor Fiscal), em paralelo com o ATF
         "paralelo_nfse": 4,
         "paralelo_monitor": 4,
+        # Monitor Fiscal · NFC-e: notas emitidas pela numeração das séries (SVRS) e DANFE da consulta pública
+        "monitor_nfce": True,
+        "paralelo_nfce": 2,
+        # Monitor Fiscal · NF-e (55) emitidas (saída). Ligue depois de rodar a migração 20261206120000 no Supabase.
+        "monitor_nfe_emitidas": False,
+        "paralelo_nfe_emitidas": 2,
         # Endereço do portal: o robô avisa quando grava o Dossiê MEI, e a equipe recebe o alerta de limite na hora
         "site": "https://xml.lotivisse.com.br",
     },

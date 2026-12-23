@@ -80,13 +80,13 @@ export default function ListaEmpresas({ empresas }: { empresas: EmpresaAgrupada[
     </div>
     <div className="empresas-tabela">
       <table aria-label="Cadastros de empresas">
-        <thead><tr><th scope="col">Empresa</th><th scope="col">Origem e serviços</th><th scope="col">Acesso do robô</th><th scope="col">Monitoramento MEI</th><th scope="col">Ações</th></tr></thead>
+        <thead><tr><th scope="col" className="col-empresa">Empresa</th><th scope="col" className="col-origem">Origem e serviços</th><th scope="col" className="col-acesso">Acesso do robô</th><th scope="col" className="col-mei">Monitoramento MEI</th><th scope="col" className="col-acoes">Ações</th></tr></thead>
         <tbody>{selecionadas.slice(inicio, inicio + 25).map((x) => <tr key={x.chave}>
           <td className="empresa-identidade"><strong>{x.nome}</strong><span>{formatarDocumento(x.cnpj) || "Documento não informado"}</span>
-            <small>{[x.escritorio, x.codigo && `Cód. ${x.codigo}`, x.ie && `IE ${formatarIe(x.ie)}`].filter(Boolean).join(" · ")}</small></td>
-          <td data-label="Origem e serviços"><span className="empresa-origem">{[...new Set(x.cadastros.map((c) => c.origem === "sefaz" ? "SEFAZ" : "NFS-e"))].join(" & ")}</span></td>
-          <td data-label="Acesso do robô">{x.cadastros.map((c) => <div key={`${c.origem}-${c.id}`}><span className={`status ${c.acessoClasse}`}>{c.acesso}</span><span className="empresa-apoio">{x.cadastros.length > 1 && `${c.origem === "sefaz" ? "SEFAZ" : "NFS-e"} · `}{c.acessoDetalhe}</span></div>)}</td>
-          <td data-label="Monitoramento MEI">{x.mei === "ativo" ? <><span className="status st-ok">Acompanhando</span><span className="empresa-apoio">Cadastro MEI ativo</span></>
+            <small>{[x.escritorio, x.codigo && `Cód.\u00a0${x.codigo}`, x.ie && `IE\u00a0${formatarIe(x.ie)}`].filter(Boolean).join(" · ")}</small></td>
+          <td data-label="Origem e serviços" className="col-origem"><span className="empresa-origem">{[...new Set(x.cadastros.map((c) => c.origem === "sefaz" ? "SEFAZ" : "NFS-e"))].map((nome, i) => <span key={nome} className="sem-quebra">{i > 0 && "& "}{nome}</span>)}</span></td>
+          <td data-label="Acesso do robô" className="col-acesso">{x.cadastros.map((c) => <div className="empresa-acesso" key={`${c.origem}-${c.id}`}><span className={`status ${c.acessoClasse}`}>{c.acesso}</span><span className="empresa-apoio">{x.cadastros.length > 1 && `${c.origem === "sefaz" ? "SEFAZ" : "NFS-e"} · `}{c.acessoDetalhe}</span></div>)}</td>
+          <td data-label="Monitoramento MEI" className="col-mei">{x.mei === "ativo" ? <><span className="status st-ok">Acompanhando</span><span className="empresa-apoio">Cadastro MEI ativo</span></>
             : x.mei === "ignorado" ? <span className="status st-neutro">Ignorado</span>
             : x.mei === "pausado" ? <span className="status st-neutro">Pausado</span>
             : <span className="empresa-apoio">{x.mei === "indisponivel" ? "Cadastro indisponível" : "Sem cadastro manual"}</span>}</td>

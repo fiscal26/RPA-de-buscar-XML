@@ -18,8 +18,8 @@ async function portaLivre() {
   const s = net.createServer(); await new Promise((r) => s.listen(0, '127.0.0.1', r));
   const porta = s.address().port; await new Promise((r) => s.close(r)); return porta;
 }
-async function acessivel(page) {
-  const r = await new AxeBuilder({ page }).include('main').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+async function acessivel(page, seletor = 'main') {
+  const r = await new AxeBuilder({ page }).include(seletor).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
   assert.deepEqual(r.violations.map((v) => ({ id: v.id, alvos: v.nodes.map((n) => n.target) })), []);
 }
 (async () => {
@@ -50,6 +50,103 @@ async function acessivel(page) {
   const contexto = await navegador.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'pt-BR', reducedMotion: 'reduce' });
   const page = await contexto.newPage();
   const erros = []; page.on('pageerror', (e) => erros.push(e.message));
+  await teste('Visão geral mostra a operação e mantém tabela e navegação acessíveis em cinco larguras', async () => {
+    await page.goto(`${url}/painel`);
+    await page.getByRole('heading', { name: 'Visão geral', exact: true }).waitFor();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), 'Pular para o conteúdo');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'conteudo-painel');
+    await page.getByRole('heading', { name: 'Robô de consultas Online', exact: true }).waitFor();
+    assert.ok(await page.getByText('Última comunicação', { exact: false }).isVisible());
+    const pendencias = page.getByRole('region', { name: 'Pendências', exact: true });
+    assert.ok(await pendencias.getByText('Mercado Sol', { exact: true }).isVisible());
+    assert.equal(await pendencias.getByRole('link', { name: 'Agendar de novo para Mercado Sol' }).getAttribute('href'), '/painel/agendar');
+    const atalhos = page.getByRole('navigation', { name: 'Atalhos', exact: true });
+    assert.deepEqual(await atalhos.getByRole('link').allTextContents(), ['Cadastrar empresa', 'Enviar certificado', 'Agendamentos', 'Monitor Fiscal', 'Monitoramento MEI']);
+    const certificados = page.getByRole('region', { name: 'Certificados digitais', exact: true });
+    assert.ok(await certificados.getByText('Vencidos', { exact: true }).isVisible());
+    assert.ok(await certificados.getByRole('list', { name: 'Certificados que vencem primeiro' }).getByText('Papelaria Boa Vista').isVisible());
+    assert.ok(await page.getByRole('region', { name: 'MEI perto do limite', exact: true }).isVisible());
+    assert.ok(await page.getByRole('region', { name: 'Atividade recente', exact: true }).getByRole('link').first().isVisible());
+    const taxa = page.getByRole('region', { name: 'Indicadores de processamento' }).locator('div', { has: page.getByText('Taxa de sucesso', { exact: true }) });
+    assert.match(await taxa.innerText(), /159 de 160 finalizadas sem erro/);
+    assert.match(await taxa.innerText(), /99%/);
+    const tabela = page.getByRole('region', { name: 'Agendamentos recentes' });
+    for (const [width, height] of [[1366,768], [1440,900], [1920,1080], [2560,1440], [390,844]]) {
+      await page.setViewportSize({ width, height });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px`);
+      const { y } = await tabela.boundingBox();
+      if (width > 390) assert.ok(y < height, `A tabela começa abaixo da primeira dobra em ${width}px`);
+    }
+    assert.equal(await tabela.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    // Revisão do PR 64 (P3): em tela estreita, Origem e Agendado em seguem a própria célula, não a posição da coluna.
+    const celulas = await tabela.evaluate((el) => {
+      const linha = el.querySelector('tbody tr');
+      const origem = [...linha.cells].find((c) => c.dataset.label === 'Origem');
+      const agendado = [...linha.cells].find((c) => c.dataset.label === 'Agendado em');
+      return { origemRotulo: getComputedStyle(origem, '::before').content, agendadoColuna: getComputedStyle(agendado).gridColumnStart,
+        agendadoLargura: Math.round(agendado.getBoundingClientRect().width), linhaLargura: Math.round(linha.getBoundingClientRect().width) };
+    });
+    assert.equal(celulas.origemRotulo, 'none');
+    assert.equal(celulas.agendadoColuna, '1');
+    assert.ok(celulas.agendadoLargura > celulas.linhaLargura * 0.7, JSON.stringify(celulas));
+    await tabela.getByRole('link', { name: /Ver execução de 10\/2026 · SEFAZ/ }).waitFor();
+    await tabela.getByRole('link', { name: /Ver execução de 10\/2026 · NFS-e/ }).waitFor();
+    // no celular o menu fica numa gaveta fechada (teste próprio adiante); a ordem dos grupos se confere no computador
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
+    assert.ok(await menu.evaluate(el => el.scrollWidth <= el.clientWidth));
+    for (const [grupo, links] of [
+      ['Operação', ['Início', 'Agendar', 'Agendamentos', 'Monitor Fiscal', 'Monitoramento MEI']],
+      ['Empresas', ['Empresas', 'Certificados']],
+      ['Administração', ['Equipe']],
+    ]) {
+      // itens do grupo, na ordem: links e o botão de um item com módulos (Monitor Fiscal: NF-e e NFC-e)
+      const nomes = await menu.getByRole('group', { name: grupo, exact: true }).locator('.lateral-itens > a, .lateral-itens > .lateral-modulos > .lateral-pai').allTextContents();
+      assert.deepEqual(nomes, links);
+    }
+    assert.equal(await menu.getByRole('link', { name: 'Início', exact: true }).getAttribute('aria-current'), 'page');
+    await menu.getByRole('link', { name: 'Monitoramento MEI', exact: true }).press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Empresas');
+    await acessivel(page, '.lateral');
+    await tabela.focus();
+    await page.keyboard.press('End');
+    assert.ok(await tabela.evaluate(el => el === document.activeElement));
+    const passos = page.locator('details', { has: page.getByText('Primeiros passos', { exact: true }) });
+    assert.equal(await passos.getAttribute('open'), null);
+    await passos.locator('summary').press('Enter');
+    assert.equal(await passos.getAttribute('open'), '');
+    assert.ok(await passos.getByRole('link', { name: 'Cadastrar a equipe' }).isVisible());
+    await acessivel(page);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Conectividade distingue offline de ausência de sinal e segue as permissões do perfil', async () => {
+    for (const [headers, estado] of [
+      [{ 'x-interface-sinal': 'offline' }, 'Offline'],
+      [{ 'x-interface-sinal': 'ausente' }, 'Sem comunicação'],
+      [{ 'x-interface-papel': 'usuario' }, null],
+    ]) {
+      const sessao = await navegador.newContext({ extraHTTPHeaders: headers });
+      try {
+        const p = await sessao.newPage();
+        await p.goto(`${url}/painel`);
+        await p.getByRole('heading', { name: 'Visão geral', exact: true }).waitFor();
+        if (estado) await p.getByRole('heading', { name: `Robô de consultas ${estado}`, exact: true }).waitFor();
+        else {
+          assert.equal(await p.getByRole('heading', { name: /Robô de consultas/ }).count(), 0);
+          const menu = p.getByRole('navigation', { name: 'Painel', exact: true });
+          assert.equal(await menu.getByRole('group').count(), 2);
+          assert.equal(await menu.getByText('Administração', { exact: true }).count(), 0);
+          assert.equal(await menu.getByRole('link', { name: 'Equipe', exact: true }).count(), 0);
+        }
+        if (estado === 'Offline') {
+          await p.locator('details', { has: p.getByText('Primeiros passos', { exact: true }) }).locator('summary').click();
+          assert.equal(await p.getByRole('link', { name: 'Ligar o robô', exact: true }).locator('../..').locator('span').first().innerText(), 'Concluído');
+        }
+      } finally { await sessao.close(); }
+    }
+  });
   await teste('Gestão MEI verifica lote, permite desmarcar e confirma só a seleção, sem dados reais', async () => {
     await page.goto(`${url}/painel/mei/gerenciar`);
     await page.getByRole('button', {name:'Trazer MEIs cadastrados', exact:true}).click();
@@ -247,6 +344,10 @@ async function acessivel(page) {
     await filtro.fill('');
     await page.getByText('1001 de 1001', { exact: true }).waitFor();
     assert.equal(await total('Notas encontradas').innerText(), '99');
+    await filtro.fill('Mercado Sol');
+    await page.getByRole('link', { name: 'Notas de Mercado Sol', exact: true }).click();
+    await page.getByRole('heading', { name: /Mercado Sol/ }).waitFor();
+    await page.getByRole('region', { name: 'Notas fiscais encontradas', exact: true }).waitFor();
   });
   await teste('Reprocessamento MEI mostra as fontes cadastradas e as fontes que entraram na fila', async () => {
     await page.setViewportSize({ width: 1440, height: 1000 });
@@ -262,15 +363,367 @@ async function acessivel(page) {
       assert.equal(await fontesDaFila.locator('strong').innerText(), fontes);
     }
   });
-  await teste('Tema escuro mantém a leitura e o menu fecha com Escape', async () => {
+  await teste('Tema escuro é o padrão, tema claro persiste e o menu fecha com Escape', async () => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.locator('.perfil-botao').click();
     assert.equal(await page.getByText('Usar como aplicativo', { exact: true }).count(), 0);
-    await page.getByRole('button', { name: /Tema escuro/ }).click();
+    const tema = page.getByRole('button', { name: /Tema escuro/ });
+    assert.equal(await tema.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('html').getAttribute('data-tema'), 'escuro');
+    await tema.click();
+    assert.equal(await page.locator('html').getAttribute('data-tema'), 'claro');
+    await page.reload();
+    assert.equal(await page.locator('html').getAttribute('data-tema'), 'claro');
+    await page.locator('.perfil-botao').click();
+    await tema.click();
     assert.equal(await page.locator('html').getAttribute('data-tema'), 'escuro');
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('.perfil-botao').getAttribute('aria-expanded'), 'false');
     await acessivel(page);
+  });
+  await teste('Menu lateral recolhe, abre ao passar o mouse ou com Tab e lembra a escolha', async () => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto(`${url}/painel`);
+    const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
+    const largura = () => menu.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    const conteudo = () => page.locator('main').evaluate((el) => Math.round(el.getBoundingClientRect().left));
+    const aberto = await largura();
+    await menu.getByRole('button', { name: 'Recolher menu', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('data-menu'), 'recolhido');
+    await page.mouse.move(900, 500);
+    await page.waitForTimeout(400);
+    assert.ok(await largura() < 70, `recolhido: ${await largura()}px`);
+    assert.ok(await conteudo() < aberto, 'o conteúdo ganha o espaço do menu');
+    // os itens continuam com nome para leitores de tela
+    await menu.getByRole('link', { name: 'Agendamentos', exact: true }).waitFor();
+    const antes = await conteudo();
+    await menu.hover();
+    await page.waitForTimeout(500);
+    assert.ok(await largura() > 180, `aberto no hover: ${await largura()}px`);
+    assert.equal(await conteudo(), antes, 'abrir no hover não empurra a página');
+    assert.ok(await menu.getByText('Monitor Fiscal', { exact: true }).isVisible());
+    await page.mouse.move(900, 500);
+    await page.waitForTimeout(400);
+    assert.ok(await largura() < 70);
+    await page.reload();
+    assert.equal(await page.locator('html').getAttribute('data-menu'), 'recolhido');
+    assert.ok(await largura() < 70, 'a escolha persiste ao recarregar');
+    await menu.getByRole('link', { name: 'Início', exact: true }).focus();
+    await page.keyboard.press('Tab');
+    await page.waitForTimeout(500);
+    assert.ok(await largura() > 180, 'abre ao navegar com o teclado');
+    await acessivel(page, '.lateral');
+    await menu.getByRole('button', { name: 'Manter menu aberto', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('data-menu'), 'aberto');
+    await page.mouse.move(900, 500);
+    await page.waitForTimeout(300);
+    assert.equal(await largura(), aberto);
+    // sem escolha da pessoa, em tela de notebook o menu já vem recolhido; ao alargar a janela, volta a abrir
+    await page.evaluate(() => localStorage.removeItem('menu'));
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.reload();
+    await page.mouse.move(900, 500);
+    await page.waitForTimeout(400);
+    assert.ok(await largura() < 70, `notebook: ${await largura()}px`);
+    await menu.getByRole('button', { name: 'Manter menu aberto', exact: true }).waitFor({ state: 'attached' });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.waitForTimeout(400);
+    assert.equal(await largura(), aberto);
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await menu.getByRole('button', { name: /menu/ }).isVisible(), false, 'no celular o menu não recolhe');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Celular: menu em gaveta abre pelo botão, fecha com Esc e ao trocar de página', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${url}/painel`);
+    const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
+    const botao = page.getByRole('button', { name: 'Abrir menu', exact: true });
+    assert.equal(await menu.isVisible(), false, 'a gaveta começa fechada');
+    assert.equal(await botao.getAttribute('aria-expanded'), 'false');
+    // o logotipo não encosta no sino nem no avatar
+    const caixas = await page.evaluate(() => ['.barra .marca', '.sino-botao', '.perfil-botao'].map((s) => document.querySelector(s).getBoundingClientRect().toJSON()));
+    assert.ok(caixas[0].right + 8 <= caixas[1].left, JSON.stringify(caixas));
+    await botao.click();
+    await page.getByRole('button', { name: 'Fechar menu', exact: true }).waitFor();
+    assert.ok(await menu.isVisible());
+    assert.ok(await menu.evaluate((el) => el.contains(document.activeElement)), 'o foco entra na gaveta');
+    assert.equal(await menu.getByRole('link', { name: 'Início', exact: true }).getAttribute('aria-current'), 'page');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    assert.equal(await menu.isVisible(), false);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'botao-menu-painel', 'o foco volta ao botão');
+    await botao.click();
+    await menu.getByRole('link', { name: 'Empresas', exact: true }).click();
+    await page.waitForURL('**/painel/empresas');
+    await page.waitForTimeout(300);
+    assert.equal(await menu.isVisible(), false, 'fecha ao abrir outra página');
+    await botao.click();
+    await acessivel(page, '.lateral');
+    await page.locator('.lateral-fundo').click({ position: { x: 370, y: 400 } });
+    await page.waitForTimeout(300);
+    assert.equal(await menu.isVisible(), false, 'fecha ao tocar fora');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Celular: telas sem rolagem lateral em 360, 390 e 430 px, nos temas claro e escuro', async () => {
+    const rotas = ['/painel', '/painel/agendar', '/painel/agendamentos', '/painel/agendamentos/execucao-outubro', '/painel/empresas',
+      '/painel/empresas/nova', '/painel/certificados', '/painel/monitor', '/painel/monitor/emitidas', '/painel/monitor/emitidas/emit-1', '/painel/monitor/nfce', '/painel/mei', '/painel/mei/161234567',
+      '/painel/mei/gerenciar', '/painel/equipe', '/painel/perfil'];
+    for (const tema of ['escuro', 'claro']) {
+      const sessao = await navegador.newContext({ viewport: { width: 360, height: 800 }, locale: 'pt-BR', reducedMotion: 'reduce' });
+      await sessao.addInitScript((t) => localStorage.setItem('tema', t), tema);
+      const p = await sessao.newPage();
+      for (const width of [360, 390, 430]) {
+        await p.setViewportSize({ width, height: 800 });
+        for (const rota of rotas) {
+          await p.goto(`${url}${rota}`);
+          await p.locator('main h1').first().waitFor();
+          const [rolagem, largura] = await p.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
+          assert.ok(rolagem <= largura, `${rota} em ${width}px (${tema}): ${rolagem}px`);
+        }
+      }
+      await sessao.close();
+    }
+  });
+  await teste('Seleção do ATF baixa chaves e hashes após confirmação da entrega', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${url}/painel/agendamentos/execucao-outubro`);
+    const aguardando = page.getByRole('row', { name: /Padaria Central/ });
+    await aguardando.getByLabel(/NF-e Saída:.*Ver detalhe/).click();
+    assert.equal(await aguardando.getByRole('button', { name: 'Baixar seleção de XMLs' }).count(), 0);
+    const concluida = page.getByRole('row', { name: /Ateliê Ponto Fino/ });
+    await concluida.getByLabel(/NF-e Saída:.*Ver detalhe/).click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'), concluida.getByRole('button', { name: 'Baixar seleção de XMLs' }).click(),
+    ]);
+    assert.equal(download.suggestedFilename(), 'selecao-xml-2026-10-nfe_saida.json');
+    assert.deepEqual(JSON.parse(fs.readFileSync(await download.path(), 'utf8')), {
+      empresa: '160012345', tipo: 'nfe_saida', competencia: '2026-10', selecionados: {
+        ['1'.repeat(44)]: { arquivo: 'NF-e Saida 2026-10.zip', sha256: 'a'.repeat(64) },
+        ['2'.repeat(44)]: { arquivo: 'NF-e Saida 2026-10.xml', sha256: 'b'.repeat(64) },
+      },
+    });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Celular: cartões das tabelas usam a largura toda e nada sai pela borda', async () => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto(`${url}/painel/empresas`);
+    // antes, as células herdavam a largura percentual das colunas (13%) e "Origem e serviços" quebrava letra por letra
+    const empresa = await page.locator('.empresas-tabela tbody tr').first().evaluate((tr) => {
+      const linha = tr.getBoundingClientRect().width;
+      return [...tr.querySelectorAll('td.col-origem, td.col-acesso, td.col-mei')].map((td) => td.getBoundingClientRect().width / linha);
+    });
+    assert.ok(empresa.every((f) => f > 0.8), JSON.stringify(empresa));
+    await page.goto(`${url}/painel/agendamentos/execucao-outubro`);
+    const grade = page.getByRole('region', { name: 'Tarefas por empresa e serviço' });
+    const sobra = await grade.evaluate((el) => {
+      const borda = el.getBoundingClientRect().right;
+      return Math.max(...[...el.querySelectorAll('.tarefa-detalhe summary, .celula-tarefa')].map((x) => x.getBoundingClientRect().right - borda));
+    });
+    assert.ok(sobra <= 0, `"Ver detalhe" passa ${sobra}px da borda`);
+    // rótulo e valor na mesma linha (ficha), não em duas colunas de rótulos
+    const ficha = await grade.locator('tbody td[data-label]:not([data-vazio])').first().evaluate((td) => {
+      const r = td.getBoundingClientRect(), s = td.querySelector('summary, .celula-tarefa').getBoundingClientRect();
+      return { largura: r.width / td.closest('tr').getBoundingClientRect().width, mesmaLinha: s.top - r.top < 20 };
+    });
+    assert.ok(ficha.largura > 0.9 && ficha.mesmaLinha, JSON.stringify(ficha));
+    await page.goto(`${url}/painel/agendamentos`);
+    const titulo = page.getByRole('region', { name: 'Lista de agendamentos' }).locator('tbody tr').first().locator('td.cel-titulo');
+    assert.equal(await titulo.evaluate((td) => getComputedStyle(td, '::before').content), 'none');
+    assert.equal(await titulo.evaluate((td) => td.getBoundingClientRect().top - td.closest('tr').getBoundingClientRect().top < 20), true, 'a competência abre o cartão');
+    const detalhe = page.getByRole('region', { name: 'Lista de agendamentos' }).locator('tbody tr').first().locator('td.cel-acoes a');
+    assert.equal(await detalhe.evaluate((a) => a.classList.contains('secundario') && a.querySelectorAll('svg path').length === 1), true,
+      'detalhes do agendamento usam a seta, como na seleção de empresas do Monitor NFC-e');
+    await acessivel(page);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Computador: quadros lado a lado terminam juntos e a tabela da equipe vai até a borda', async () => {
+    for (const width of [1024, 1280, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`${url}/painel`);
+      const [cert, mei] = await page.evaluate(() => ['titulo-certificados', 'titulo-mei'].map((id) =>
+        Math.round(document.getElementById(id).closest('section').lastElementChild.getBoundingClientRect().bottom)));
+      assert.ok(Math.abs(cert - mei) <= 1, `Visão geral em ${width}px: certificados ${cert}, MEI ${mei}`);
+      await page.goto(`${url}/painel/perfil`);
+      const colunas = await page.locator('.colunas-quadros > div').evaluateAll((cols) => cols.map((c) => Math.round(c.lastElementChild.getBoundingClientRect().bottom)));
+      assert.ok(Math.abs(colunas[0] - colunas[1]) <= 1, `Meu perfil em ${width}px: ${colunas}`);
+      const equipe = await navegador.newContext({ viewport: { width, height: 900 }, extraHTTPHeaders: { 'x-interface-equipe': 'completa' } });
+      const pe = await equipe.newPage();
+      await pe.goto(`${url}/painel/equipe`);
+      const linhas = await pe.getByRole('region', { name: 'Integrantes da equipe' }).first().evaluate((el) =>
+        [...el.querySelectorAll('tbody tr')].map((tr) => [Math.round(tr.lastElementChild.getBoundingClientRect().right), Math.round(tr.getBoundingClientRect().right)]));
+      assert.ok(linhas.length >= 2 && linhas.every(([celula, linha]) => celula === linha && linha === linhas[0][1]), `Equipe em ${width}px: ${JSON.stringify(linhas)}`);
+      await equipe.close();
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Fila: pausar e retomar, cancelar em coleta, parada pendente e antecipar a repetição', async () => {
+    const contexto = await navegador.newContext({ viewport: { width: 1440, height: 1000 }, extraHTTPHeaders: { 'x-interface-fila': '1' }, reducedMotion: 'reduce' });
+    const p = await contexto.newPage();
+    const falhas = []; p.on('pageerror', (e) => falhas.push(e.message));
+    const capturar = async (nome) => { if (process.env.CAPTURAS) await p.screenshot({ path: path.join(process.env.CAPTURAS, `${nome}.png`), fullPage: true }); };
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f1`);
+    await p.getByText('Aguardando a entrega anterior: 2', { exact: true }).waitFor();
+    await capturar('andamento');
+    await p.getByRole('button', { name: 'Cancelar agendamento', exact: true }).click();
+    const dialogo = p.getByRole('dialog', { name: 'Cancelar este agendamento?' });
+    assert.match(await dialogo.innerText(), /2 empresas não serão coletadas, 1 empresa em coleta será interrompida e 1 empresa deixa de esperar o Drive\./);
+    await acessivel(p, 'dialog[open]'); await capturar('cancelar');
+    await dialogo.getByRole('button', { name: 'Cancelar agendamento', exact: true }).click();
+    const falhou = p.getByRole('alert').filter({ hasText: 'Não foi possível cancelar. O agendamento continua como estava.' });
+    await falhou.waitFor();
+    assert.doesNotMatch(await falhou.innerText(), /técnica/);
+    await p.getByRole('button', { name: 'Pausar agendamento', exact: true }).click();
+    await p.getByText(/Pausando: 1 empresa que já começou está terminando\. 2 empresas esperam você retomar\./).waitFor();
+    await acessivel(p); await capturar('pausado');
+    await p.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await capturar('pausado-celular');
+    await p.getByRole('button', { name: 'Retomar agendamento', exact: true }).click();
+    await p.getByRole('button', { name: 'Pausar agendamento', exact: true }).waitFor();
+    await p.setViewportSize({ width: 1440, height: 1000 });
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f2`);
+    await p.getByText('Cancelando: 2', { exact: true }).waitFor();
+    assert.equal(await p.getByRole('button', { name: /Pausar|Cancelar/ }).count(), 0);
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f3`);
+    await p.getByRole('button', { name: 'Reprocessar agora (1)', exact: true }).waitFor();
+    await acessivel(p); await capturar('repeticao');
+    assert.equal(await p.getByText(/fora do reprocessamento/).count(), 0, 'antecipar ainda alcança todas');
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f5`);
+    await p.getByText(/2 empresas têm erros que ficaram fora do reprocessamento/).waitFor();
+    assert.equal(await p.getByRole('button', { name: /Reprocessar/ }).count(), 0);
+    await acessivel(p); await capturar('fora-da-repeticao');
+    assert.deepEqual(falhas, []);
+    await contexto.close();
+  });
+  await teste('Agendar com outro pedido em andamento pergunta o que fazer; repetir pedido concluído pede confirmação', async () => {
+    const contexto = await navegador.newContext({ viewport: { width: 390, height: 844 }, extraHTTPHeaders: { 'x-interface-fila': '1' }, reducedMotion: 'reduce' });
+    const p = await contexto.newPage();
+    const envios = []; p.on('request', (r) => { if (r.headers()['next-action']) envios.push(r.postData() ?? ''); });
+    const conferir = async (n) => {
+      await p.goto(`${url}/painel/agendar?origem=sefaz&fonte=cadastro&org=org-1`);
+      for (let i = 0; i < n; i++) await p.locator('input[name=empresas]').nth(i).check();
+      await p.getByRole('button', { name: 'Conferir empresas', exact: true }).click();
+      await p.getByRole('group', { name: 'Já existe um pedido em andamento' }).waitFor();
+    };
+    await conferir(2);
+    assert.ok(await p.getByRole('radio', { name: 'Esperar terminar' }).isChecked(), 'esperar é o padrão: não mexe no que está rodando');
+    await p.getByRole('radio', { name: 'Cancelar o atual' }).focus();
+    await p.getByRole('radio', { name: 'Cancelar o atual' }).check();
+    await acessivel(p); assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.CAPTURAS) await p.locator('.conferencia-planilha').screenshot({ path: path.join(process.env.CAPTURAS, 'escolha-celular.png') });
+    await p.getByRole('button', { name: 'Confirmar agendamento', exact: true }).click();
+    const aviso = p.getByRole('group', { name: /Este pedido já foi concluído em 15\/11\/2026/ });
+    await aviso.waitFor(); assert.ok(await aviso.evaluate((e) => e === document.activeElement), 'o foco vai ao aviso');
+    assert.equal(await p.getByRole('button', { name: 'Confirmar agendamento' }).count(), 0); await acessivel(p);
+    if (process.env.CAPTURAS) await p.locator('.conferencia-planilha').screenshot({ path: path.join(process.env.CAPTURAS, 'nova-consulta-celular.png') });
+    assert.match(envios.at(-1), /"escolha":"cancelar"/); assert.match(envios.at(-1), /"novaCaptura":false/);
+    await aviso.getByRole('button', { name: 'Consultar de novo' }).click();
+    await p.getByRole('link', { name: /Acompanhar/ }).first().waitFor();
+    assert.match(envios.at(-1), /"novaCaptura":true/);
+    await conferir(3);
+    await p.getByRole('button', { name: 'Confirmar agendamento', exact: true }).click();
+    const recusa = p.locator('.faixa.erro').filter({ hasText: 'já está em andamento' });
+    await recusa.waitFor();
+    assert.doesNotMatch(await recusa.innerText(), /técnico/);
+    await contexto.close();
+  });
+  await teste('Suspender escritório pede confirmação; desistir não envia nada e confirmar envia o pedido', async () => {
+    // página própria: a base fictícia recusa a escrita do pedido confirmado, e esse é o único erro aceito aqui
+    const contexto = await navegador.newContext({ viewport: { width: 1440, height: 1000 } });
+    const pagina = await contexto.newPage();
+    const falhas = [], envios = [], outros = [];
+    pagina.on('pageerror', (e) => falhas.push(e.message));
+    pagina.on('request', (r) => {
+      if (r.method() !== 'POST') return;
+      if (r.headers()['next-action']) envios.push(r.postData() ?? ''); else outros.push(new URL(r.url()).pathname);
+    });
+    await pagina.goto(`${url}/painel/equipe`);
+    const botao = pagina.getByRole('button', { name: 'Suspender escritório' }).first();
+    const dialogo = pagina.getByRole('dialog', { name: /Deseja realmente suspender o escritório/ });
+    await botao.click();
+    await dialogo.waitFor();
+    assert.match(await dialogo.innerText(), /todos os trabalhos continuam/);
+    assert.match(await dialogo.evaluate((d) => document.getElementById(d.getAttribute('aria-describedby'))?.textContent ?? ''), /coletas pendentes e em andamento.*canceladas.*arquivos já coletados.*novo pedido/i);
+    assert.match(await botao.getAttribute('aria-label'), /^Suspender escritório .+/, 'o botão diz de qual escritório');
+    await acessivel(pagina, 'dialog[open]');
+    await dialogo.getByRole('button', { name: 'Manter ativo' }).click();
+    await dialogo.waitFor({ state: 'hidden' });
+    await botao.click();
+    await pagina.keyboard.press('Escape');
+    await dialogo.waitFor({ state: 'hidden' });
+    await aguardar(300);
+    assert.deepEqual([envios, outros], [[], []], 'desistir (Manter ativo ou Escape) não pode enviar o pedido');
+    assert.deepEqual(falhas, []);
+    await botao.click();
+    const resposta = pagina.waitForResponse((r) => Boolean(r.request().headers()['next-action']));
+    await pagina.route('**/painel/equipe', async (rota) => { await aguardar(600); await rota.continue(); });
+    await dialogo.getByRole('button', { name: 'Suspender escritório', exact: true }).click();
+    const andamento = pagina.getByText('Suspendendo...', { exact: true });
+    await andamento.waitFor();
+    assert.ok(await andamento.isDisabled(), 'o pedido em andamento não pode ser repetido');
+    await resposta;
+    await aguardar(300);
+    assert.equal(envios.length, 1, 'confirmar envia o pedido uma vez');
+    assert.match(envios[0], /suspender/);
+    assert.match(envios[0], /org-1/);
+    const cartao = pagina.locator('section').filter({ has: pagina.getByRole('heading', { name: 'Contabilidade Horizonte' }) });
+    const aviso = cartao.getByRole('alert');
+    await aviso.waitFor({ timeout: 7000 });
+    assert.match(await aviso.innerText(), /Não foi possível confirmar a alteração/);
+    assert.doesNotMatch(await aviso.innerText(), /Comparação: escrita desativada/);
+    assert.equal(new URL(pagina.url()).search, '');
+    assert.deepEqual(falhas, []);
+    assert.deepEqual(outros, []);
+    await pagina.reload();
+    await botao.waitFor();
+    assert.equal(await aviso.count(), 0);
+    await contexto.close();
+  });
+  await teste('Gráfico do MEI tem altura limitada, texto no tamanho real e legenda fora das barras', async () => {
+    for (const [width, height] of [[1024, 768], [1280, 800], [1920, 1080], [2560, 1440]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(`${url}/painel/mei/161234567`);
+      const svg = page.getByRole('img', { name: 'Faturamento e compras por mês' });
+      await svg.waitFor();
+      const g = await svg.evaluate((el) => ({ altura: el.getBoundingClientRect().height, largura: el.getBoundingClientRect().width,
+        vb: el.viewBox.baseVal.width, fonte: el.querySelector('.eixo').getBoundingClientRect().height, textos: el.querySelectorAll('.referencia text').length }));
+      assert.ok(g.altura <= 340 && g.altura < height * 0.5, `${width}px: gráfico com ${g.altura}px de altura`);
+      assert.ok(Math.abs(g.largura - g.vb) <= 1, `${width}px: o desenho não é ampliado (${g.largura} x ${g.vb})`);
+      assert.ok(g.fonte < 18, `${width}px: rótulo do eixo com ${g.fonte}px`);
+      assert.equal(g.textos, 0, 'os rótulos das linhas de referência saíram de cima das barras');
+    }
+    const legenda = page.getByRole('list', { name: 'Linhas de referência' });
+    assert.deepEqual((await legenda.getByRole('listitem').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Média do limite de faturamento: R$ 6.750/mês', 'Média do limite de compras: R$ 5.400/mês']);
+    // dica de um mês sem consulta (dezembro): o nome do mês numa linha, a observação na linha de baixo
+    const area = page.locator('.grafico-area');
+    const caixa = await area.boundingBox();
+    await page.mouse.move(caixa.x + caixa.width - 30, caixa.y + caixa.height / 2);
+    const dica = page.locator('.dica');
+    await dica.waitFor();
+    const [mes, obs] = await dica.evaluate((el) => [el.querySelector(':scope > b'), el.querySelector(':scope > .suave')].map((x) => x.getBoundingClientRect().toJSON()));
+    assert.match(await dica.innerText(), /^Dezembro\nainda não consultado$/);
+    assert.ok(obs.top >= mes.bottom - 1, JSON.stringify({ mes, obs }));
+    await page.getByRole('tab', { name: 'Acumulado no ano' }).click();
+    assert.equal(await legenda.getByRole('listitem').count(), 3);
+    await acessivel(page);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Erro técnico do robô aparece em português simples, com o original recolhido para o suporte', async () => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${url}/painel/monitor/empresa-3`);
+    const main = page.locator('main');
+    await main.getByText('Não foi possível contato com o Ambiente Nacional da NF-e.', { exact: true }).waitFor();
+    const visivel = await main.evaluate((el) => el.innerText);
+    assert.doesNotMatch(visivel, /HTTPSConnectionPool|SSLError|CERTIFICATE_VERIFY_FAILED|asmx/, 'nada técnico à vista');
+    const detalhe = main.locator('details.detalhe-tecnico');
+    assert.equal(await detalhe.getAttribute('open'), null);
+    await detalhe.locator('summary').click();
+    assert.match(await detalhe.locator('code').innerText(), /CERTIFICATE_VERIFY_FAILED/);
+    await acessivel(page);
+    await page.goto(`${url}/painel/monitor`);
+    await page.getByRole('searchbox').first().fill('Padaria Central').catch(() => {});
+    assert.doesNotMatch(await page.locator('main').evaluate((el) => el.innerText), /HTTPSConnectionPool/);
+    await page.setViewportSize({ width: 1440, height: 1000 });
   });
   await teste('Falha de notificações mostra erro e permite tentar novamente', async () => {
     await page.route('**/api/notificacoes', (route) => route.fulfill({ status: 503, body: '{}' }));
@@ -282,6 +735,58 @@ async function acessivel(page) {
     await page.getByText('Tudo em dia. Nenhum aviso agora.', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Fechar notificações', exact: true }).click();
     await page.unroute('**/api/notificacoes');
+  });
+  await teste('Sino mantém XML divergente de competência antiga e abre a conferência da execução', async () => {
+    const ctx = await navegador.newContext({ extraHTTPHeaders: { 'x-interface-conferencia-xml': '1' } });
+    try {
+      const p = await ctx.newPage();
+      await p.goto(`${url}/painel`);
+      await p.getByRole('button', { name: /^Notificações/ }).click();
+      const aviso = p.getByRole('link', { name: /XMLs divergentes em Ateliê Ponto Fino/ });
+      await aviso.waitFor();
+      assert.equal(await aviso.count(), 1);
+      assert.match(await aviso.innerText(), /09\/2026.*Aviso do Sistema\.txt/s);
+      assert.match(await aviso.innerText(), /PDF das notas sem divergência ainda está incompleto.*PDFs danificados/s);
+      const pdf = p.getByRole('link', { name: /PDF das notas de Ateliê Ponto Fino precisa de atenção/ });
+      assert.equal(await pdf.count(), 1);
+      assert.match(await pdf.innerText(), /Entrada.*Os XML estão completos/s);
+      assert.equal(await aviso.getAttribute('href'), '/painel/agendamentos/xml-conferencia');
+      await aviso.click();
+      await p.waitForURL(`${url}/painel/agendamentos/xml-conferencia`);
+      await p.getByRole('rowheader', { name: /Ateliê Ponto Fino/ }).waitFor();
+      await p.locator('summary[aria-label*="Erro. Ver detalhe de Ateliê Ponto Fino"]').click();
+      assert.match(await p.locator('.tarefa-texto').innerText(), /XMLs divergentes.*Subtotal parcial de R\$ 89,21/s);
+
+      const respostaParcial = await ctx.request.get(`${url}/api/notificacoes`, {
+        headers: { 'x-interface-conferencia-xml': 'falha' },
+      });
+      assert.ok(respostaParcial.ok());
+      const { avisos } = await respostaParcial.json();
+      assert.ok(avisos.some((a) => a.titulo === 'Conferência de XMLs com consulta parcial'));
+      assert.equal(avisos.filter((a) => a.titulo === 'XMLs divergentes em Ateliê Ponto Fino').length, 1);
+    } finally {
+      await ctx.close();
+    }
+  });
+  await teste('Sino avisa PDF pendente e PDF refeito, e esquece a competência já resolvida', async () => {
+    const ctx = await navegador.newContext({ extraHTTPHeaders: { 'x-interface-pdf-aviso': '1' } });
+    try {
+      const resposta = await ctx.request.get(`${url}/api/notificacoes`);
+      assert.ok(resposta.ok());
+      const { avisos } = await resposta.json();
+      const pdf = avisos.filter((a) => /^PDF das notas de /.test(a.titulo));
+      assert.equal(pdf.length, 2);  // nov/2026: NF-e (pendente) e CT-e (refeito); out/2026 já saiu limpo
+      const pendente = pdf.find((a) => /NF-e/.test(a.texto));
+      assert.match(pendente.texto, /11\/2026.*PDF de uma nota ainda não foi gerado.*XML estão completos/s);
+      assert.equal(pendente.gravidade, 'erro');
+      const refeito = pdf.find((a) => /CT-e/.test(a.texto));
+      assert.match(refeito.texto, /Um PDF estava danificado e foi refeito/);
+      assert.equal(refeito.gravidade, 'alerta');
+      assert.ok(pdf.every((a) => a.link === '/painel/agendamentos/xml-pdf-depois'));
+      assert.ok(!avisos.some((a) => /10\/2026/.test(a.texto)));
+    } finally {
+      await ctx.close();
+    }
   });
   await teste('Fallback sem Popover nem Anchor Positioning mantém seleção e fechamento', async () => {
     const antigo = await navegador.newContext({ viewport: { width: 390, height: 844 } });
@@ -296,6 +801,139 @@ async function acessivel(page) {
     assert.equal(await p.locator('input[name=org_id]').inputValue(), 'org-1');
     await org.click(); await org.press('Escape'); assert.equal(await org.getAttribute('aria-expanded'), 'false');
     await antigo.close();
+  });
+  await teste('Monitor Fiscal abre NF-e e NFC-e pelo teclado e entrega o ZIP da competência', async () => {
+    await page.goto(`${url}/painel`);
+    const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
+    const botao = menu.getByRole('button', { name: 'Monitor Fiscal', exact: true });
+    const nfce = menu.getByRole('link', { name: /^NFC-e \(65\)/ });
+    const nfe = menu.getByRole('link', { name: /^NF-e \(55\)/ });
+    for (const width of [1440, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      const larguraInicial = await page.evaluate(() => document.documentElement.scrollWidth);
+      if (width < 861) await page.getByRole('button', { name: 'Abrir menu', exact: true }).click(); // no celular, o menu é uma gaveta
+      await botao.press('Enter');
+      assert.equal(await botao.getAttribute('aria-expanded'), 'true');
+      await nfce.waitFor();
+      assert.ok(await nfe.isVisible());
+      const id = await botao.getAttribute('aria-controls');
+      assert.ok(await page.locator(`#${id}`).evaluate(el => el.scrollWidth <= el.clientWidth && el.offsetWidth <= innerWidth));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth) <= larguraInicial);
+      await botao.press('Enter');
+      assert.equal(await botao.getAttribute('aria-expanded'), 'false');
+      assert.equal(await nfce.count(), 0);
+      if (width < 861) await page.keyboard.press('Escape');
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await botao.press('Enter');
+    await nfce.press('Enter');
+    await page.getByRole('heading', { name: /NFC-e \(65\).*Cupons de venda/ }).waitFor();
+    assert.equal(await nfce.getAttribute('aria-current'), 'page');
+    assert.equal(await nfe.getAttribute('aria-current'), null);
+    await page.getByRole('link', { name: 'Mercado Sol', exact: true }).click();
+    await page.locator('.nfce-topo .menu-acoes > summary').click();
+    const pacote = page.getByRole('link', { name: 'Baixar pacote da competência' });
+    const resposta = await contexto.request.get(`${url}${await pacote.getAttribute('href')}`);
+    assert.equal(resposta.status(), 200);
+    const zip = await resposta.body();
+    const valores = new Map();
+    for (let i = 0; zip.readUInt32LE(i) === 0x04034b50;) {
+      const tamanho = zip.readUInt32LE(i + 18);
+      const nome = zip.readUInt16LE(i + 26);
+      const inicio = i + 30 + nome + zip.readUInt16LE(i + 28);
+      const xml = zip.subarray(inicio, inicio + tamanho).toString();
+      valores.set(zip.subarray(i + 30, i + 30 + nome).toString(),
+        Math.round(Number(xml.match(/<vNF>([0-9.]+)<\/vNF>/)[1]) * 100));
+      i = inicio + tamanho;
+    }
+    assert.equal(valores.size, 13);
+    assert.equal([...valores.values()].reduce((a, b) => a + b, 0), 1024440);
+    await nfe.press('Enter');
+    await page.waitForURL('**/painel/monitor');
+    assert.equal(await nfe.getAttribute('aria-current'), 'page');
+    assert.equal(await nfce.getAttribute('aria-current'), null);
+  });
+  await teste('Administrador vê os saldos das APIs pagas e o alerta quando um saldo acaba', async () => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`${url}/painel`);
+    const secao = page.getByRole('region', { name: 'Saldos das APIs pagas' });
+    await secao.waitFor();
+    const cartoes = secao.locator('li');
+    assert.equal(await cartoes.count(), 3);
+    assert.match(await secao.innerText(), /2 serviços pagos precisam de atenção/);
+    assert.ok(await page.getByRole('link', { name: '2 serviços pagos precisam de atenção' }).isVisible(), 'aviso no topo leva aos saldos');
+    assert.match(await cartoes.nth(0).innerText(), /Meu Danfe[\s\S]*Créditos esgotados[\s\S]*R\$\s?1,20 no mês/);
+    assert.match(await cartoes.nth(1).innerText(), /2Captcha[\s\S]*Saldo baixo[\s\S]*US\$\s?1,80/);
+    assert.match(await cartoes.nth(2).innerText(), /Brevo[\s\S]*BREVO_API_KEY/);
+    const link = cartoes.nth(0).getByRole('link', { name: /Comprar créditos no Meu Danfe/ });
+    assert.equal(await link.getAttribute('target'), '_blank');
+    assert.ok((await link.boundingBox()).height >= 44, 'link de recarga com área de toque de 44 px');
+    await acessivel(page);
+    await secao.screenshot({ path: '/tmp/saldos-1280.png' });
+    const menu = page.locator('nav#menu-painel');
+    assert.equal(await menu.locator('svg.icone-marca').count() >= 8, true, 'menu lateral com os ícones no estilo do símbolo LV');
+    await menu.screenshot({ path: '/tmp/menu-1280.png' });
+    const nitido = await navegador.newContext({ viewport: { width: 1280, height: 900 }, locale: 'pt-BR', reducedMotion: 'reduce', deviceScaleFactor: 2 });
+    const foto = await nitido.newPage();
+    fs.mkdirSync('/tmp/capturas-visual', { recursive: true });
+    for (const tema of ['escuro', 'claro']) {
+      await foto.goto(`${url}/painel`);
+      await foto.evaluate((t) => { document.documentElement.dataset.tema = t; }, tema);
+      await foto.getByRole('region', { name: 'Saldos das APIs pagas' }).screenshot({ path: `/tmp/capturas-visual/saldos-${tema}.png` });
+      await foto.locator('nav#menu-painel').screenshot({ path: `/tmp/capturas-visual/menu-${tema}.png` });
+      await foto.goto(`${url}/painel/agendamentos`);
+      await foto.evaluate((t) => { document.documentElement.dataset.tema = t; }, tema);
+      await foto.getByRole('region', { name: 'Lista de agendamentos' }).screenshot({ path: `/tmp/capturas-visual/agendamentos-${tema}.png` });
+    }
+    await nitido.close();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await secao.scrollIntoViewIfNeeded();
+    const largura = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    assert.ok(largura, 'sem rolagem lateral no celular');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('NF-e (55) separa recebidas e emitidas; emitidas mostram séries, nota sem XML e o ZIP da competência', async () => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`${url}/painel/monitor`);
+    const abas = page.getByRole('navigation', { name: 'NF-e recebidas ou emitidas' });
+    assert.equal(await abas.getByRole('link', { name: /NF-e Recebidas/ }).getAttribute('aria-current'), 'page');
+    await abas.getByRole('link', { name: /NF-e Emitidas/ }).click();
+    await page.getByRole('heading', { name: /NF-e \(55\).*Emitidas/ }).waitFor();
+    const menu = page.getByRole('navigation', { name: 'Painel', exact: true });
+    assert.equal(await menu.getByRole('link', { name: /^NF-e \(55\)/ }).getAttribute('aria-current'), 'page');
+    assert.equal(await abas.getByRole('link', { name: /NF-e Emitidas/ }).getAttribute('aria-current'), 'page');
+    const tabela = page.getByRole('table', { name: 'Empresas com captura de NF-e emitidas' });
+    assert.ok(await tabela.getByText('Falta nota de referência', { exact: true }).isVisible());
+    assert.ok(await tabela.getByText('1 sem XML', { exact: true }).isVisible());
+    await acessivel(page);
+    await tabela.getByRole('link', { name: 'Mercado Sol', exact: true }).click();
+    await page.getByRole('heading', { name: 'Captura por série' }).waitFor();
+    const serie = page.getByRole('switch', { name: 'Captura da série 1' });
+    assert.equal(await serie.getAttribute('aria-checked'), 'true');
+    assert.ok(await page.getByText('1 série ativa', { exact: true }).isVisible());
+    assert.ok(await page.getByPlaceholder('Adicionar série ou trocar a referência: chave de uma NF-e emitida').isVisible());
+    const notas = page.getByRole('table', { name: 'NF-e emitidas pela empresa' });
+    assert.ok(await notas.getByText('VENDA DE MERCADORIA').first().isVisible());
+    assert.ok(await notas.getByText('Sem XML', { exact: true }).isVisible());
+    await acessivel(page);
+    const pacote = page.getByRole('link', { name: /NF-e emitidas \d{4}-\d{2}\.zip/ });
+    const resposta = await contexto.request.get(`${url}${await pacote.getAttribute('href')}`);
+    assert.equal(resposta.status(), 200);
+    const zip = await resposta.body();
+    let arquivos = 0;
+    for (let i = 0; zip.readUInt32LE(i) === 0x04034b50; arquivos++) {
+      i += 30 + zip.readUInt16LE(i + 26) + zip.readUInt16LE(i + 28) + zip.readUInt32LE(i + 18);
+    }
+    assert.equal(arquivos, 5); // 7 do mês: uma cancelada e uma sem XML ficam de fora
+    // chave errada aparece no próprio campo, sem sair da página
+    await page.getByPlaceholder('Adicionar série ou trocar a referência: chave de uma NF-e emitida').fill('123');
+    await page.getByRole('button', { name: 'Salvar', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: 'precisa de 44' }).waitFor();
+    for (const width of [1024, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px`);
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
   });
   assert.deepEqual(erros, [], 'Erros de execução no navegador');
   console.log(`${resultados.length} verificações de interface aprovadas.`);

@@ -18,3 +18,9 @@ robo/gravacoes/
 robo/nfse_cache/
 
 .venv/
+
+# Respostas da SEFAZ do teste de chave NFC-e (dados de clientes)
+servidor/respostas_*/
+servidor/indice_nfce/
+servidor/danfce_*/
+servidor/captcha_*/

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FRACAO_COMPRAS, LIMITE_MES, MESES, MESES_LONGOS, type Mes, mil, reais } from "@/lib/mei";
 
 type Props = {
@@ -8,13 +8,28 @@ type Props = {
   limiteFat: number; limiteCompras: number; projecaoFat: number; projecaoCompras: number;
 };
 
-const W = 720, H = 300, E = 52, D = 14, T = 16, B = 26;
+// Margens do gráfico, em pixels de tela. A largura vem do espaço disponível (medido) e a altura acompanha,
+// com teto: o gráfico é desenhado no tamanho real, então textos e barras não crescem junto com o monitor.
+const E = 52, D = 14, T = 16, B = 26, LARGURA_MINIMA = 560;
+const alturaPara = (w: number) => Math.round(Math.min(340, Math.max(240, w * 0.3)));
 
 /** Gráfico do ano: mês a mês (barras) ou acumulado (linhas contra os limites). Passe o mouse para ver o mês. */
 export default function GraficoMei(p: Props) {
   const [vista, setVista] = useState<"mes" | "acum">("mes");
   const [mostrar, setMostrar] = useState({ fat: true, comp: true });
   const [foco, setFoco] = useState<number | null>(null);
+  const area = useRef<HTMLDivElement>(null);
+  const [medida, setMedida] = useState(720);
+  useEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    const medir = () => setMedida(el.clientWidth || 720);
+    medir();
+    const obs = new ResizeObserver(medir);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+  const W = Math.max(Math.round(medida), LARGURA_MINIMA), H = alturaPara(W);
 
   const largura = (W - E - D) / 12;
   const cx = (i: number) => E + largura * i + largura / 2;
@@ -33,7 +48,7 @@ export default function GraficoMei(p: Props) {
     return novo.fat || novo.comp ? novo : s;
   });
   const m = foco === null ? null : p.meses[foco];
-  const bw = Math.min(16, largura / 3);
+  const bw = Math.min(22, largura / 3.2);
 
   return (
     <div className="grafico-mei">
@@ -48,8 +63,8 @@ export default function GraficoMei(p: Props) {
         </div>
       </div>
 
-      <div className="grafico-area" onMouseLeave={() => setFoco(null)}>
-        <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={vista === "mes" ? "Faturamento e compras por mês" : "Faturamento e compras acumulados no ano"}>
+      <div className="grafico-area" ref={area} onMouseLeave={() => setFoco(null)}>
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={vista === "mes" ? "Faturamento e compras por mês" : "Faturamento e compras acumulados no ano"}>
           {grade.map((v) => (
             <g key={v}>
               <line x1={E} x2={W - D} y1={y(v)} y2={y(v)} className="grade" />
@@ -61,8 +76,8 @@ export default function GraficoMei(p: Props) {
 
           {vista === "mes" ? (
             <>
-              {mostrar.fat && <Referencia y={y(LIMITE_MES)} texto={`${reais(LIMITE_MES, 0)} de faturamento/mês`} classe="ref-fat" />}
-              {mostrar.comp && <Referencia y={y(LIMITE_MES * FRACAO_COMPRAS)} texto={`${reais(LIMITE_MES * FRACAO_COMPRAS, 0)} de compras/mês`} classe="ref-comp" abaixo />}
+              {mostrar.fat && <Referencia y={y(LIMITE_MES)} classe="ref-fat" w={W} />}
+              {mostrar.comp && <Referencia y={y(LIMITE_MES * FRACAO_COMPRAS)} classe="ref-comp" w={W} />}
               {valores.map((mm) => {
                 const lado = mostrar.fat && mostrar.comp;
                 return (
@@ -76,9 +91,9 @@ export default function GraficoMei(p: Props) {
             </>
           ) : (
             <>
-              {mostrar.fat && <Referencia y={y(p.limiteFat)} texto={`Limite de faturamento ${reais(p.limiteFat, 0)}`} classe="ref-fat" />}
-              {mostrar.fat && <Referencia y={y(p.limiteFat * 1.2)} texto="+20%" classe="ref-fat fraca" />}
-              {mostrar.comp && <Referencia y={y(p.limiteCompras)} texto={`Limite de compras ${reais(p.limiteCompras, 0)}`} classe="ref-comp" abaixo />}
+              {mostrar.fat && <Referencia y={y(p.limiteFat)} classe="ref-fat" w={W} />}
+              {mostrar.fat && <Referencia y={y(p.limiteFat * 1.2)} classe="ref-fat fraca" w={W} />}
+              {mostrar.comp && <Referencia y={y(p.limiteCompras)} classe="ref-comp" w={W} />}
               {p.ultimo >= 0 && p.ultimo < 11 && mostrar.fat && (
                 <line x1={cx(p.ultimo)} y1={y(p.meses[p.ultimo].faturamentoAcum)} x2={cx(11)} y2={y(p.projecaoFat)} className="projecao s-fat" />
               )}
@@ -127,9 +142,20 @@ export default function GraficoMei(p: Props) {
           </div>
         )}
       </div>
+      {/* As linhas de referência são explicadas aqui, fora do desenho: um rótulo sobre a linha cobria as barras. */}
+      <ul className="grafico-referencias" aria-label="Linhas de referência">
+        {vista === "mes" ? <>
+          {mostrar.fat && <li><i className="ref-fat" />Média do limite de faturamento: <b>{reais(LIMITE_MES, 0)}/mês</b></li>}
+          {mostrar.comp && <li><i className="ref-comp" />Média do limite de compras: <b>{reais(LIMITE_MES * FRACAO_COMPRAS, 0)}/mês</b></li>}
+        </> : <>
+          {mostrar.fat && <li><i className="ref-fat" />Limite de faturamento: <b>{reais(p.limiteFat, 0)}</b></li>}
+          {mostrar.fat && <li><i className="ref-fat fraca" />Limite + 20%: <b>{reais(p.limiteFat * 1.2, 0)}</b></li>}
+          {mostrar.comp && <li><i className="ref-comp" />Limite de compras: <b>{reais(p.limiteCompras, 0)}</b></li>}
+        </>}
+      </ul>
       <p className="suave grafico-nota">
         {vista === "mes"
-          ? "Barra em destaque: mês acima da média do limite (R$ 6.750 de faturamento ou R$ 5.400 de compras)."
+          ? "Barra em destaque: mês acima da média do limite."
           : "Linha tracejada: projeção até dezembro, mantida a média mensal."}
       </p>
     </div>
@@ -144,11 +170,6 @@ function Barra({ x, largura, topo, base, classe }: { x: number; largura: number;
   return <path className={`barra ${classe}`} d={`M${x},${base} V${topo + r} Q${x},${topo} ${x + r},${topo} H${x + largura - r} Q${x + largura},${topo} ${x + largura},${topo + r} V${base} Z`} />;
 }
 
-function Referencia({ y, texto, classe, abaixo }: { y: number; texto: string; classe: string; abaixo?: boolean }) {
-  return (
-    <g className={`referencia ${classe}`}>
-      <line x1={E} x2={W - D} y1={y} y2={y} />
-      <text x={W - D} y={abaixo ? y + 14 : y - 6} textAnchor="end">{texto}</text>
-    </g>
-  );
+function Referencia({ y, classe, w }: { y: number; classe: string; w: number }) {
+  return <g className={`referencia ${classe}`}><line x1={E} x2={w - D} y1={y} y2={y} /></g>;
 }

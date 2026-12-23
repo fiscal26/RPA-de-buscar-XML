@@ -1,0 +1,4 @@
+Montserrat (usada só no logotipo "Lotivisse")
+Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)
+Licenciada sob a SIL Open Font License, Version 1.1 (https://openfontlicense.org).
+Obtida do Google Fonts (subconjunto latino, fonte variável).
