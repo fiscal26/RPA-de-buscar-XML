@@ -616,7 +616,9 @@ def _cenario_drive(tmp_path, monkeypatch):
     raiz, nuvem = tmp_path / "local", tmp_path / "nuvem"
     drive = DriveFalso(nuvem)
     monkeypatch.setattr(m, "_rclone", drive)
-    rel = Path("Escritorio") / "Arquivos baixados" / "015-Padaria" / "112026"
+    org = "00000000-0000-4000-8000-000000000001"
+    monkeypatch.setattr(m.suspensos_banco, "ativo_agora", lambda id_, config: id_ == org)
+    rel = Path(m.PASTA_CONTEXTOS) / "portal" / f"org_{org}" / "sefaz_pb" / "015-Padaria" / "112026"
     antiga = rel / "NF-e Saida - R$ 10,00" / "NF-e Saida 2026-11.zip"
     nova = rel / "NF-e Saida 2026-11.zip"
     dados = _zip({"a.xml": nfe(EMPRESA, OUTRA, 1, ie_emit=IE_EMPRESA, valor=10)})
@@ -624,6 +626,20 @@ def _cenario_drive(tmp_path, monkeypatch):
         (base / antiga).parent.mkdir(parents=True)
         (base / antiga).write_bytes(dados)
     return m, raiz, nuvem, drive, antiga, nova, dados
+
+
+def test_migracao_drive_respeita_suspensao_na_partida_e_na_retomada(tmp_path, monkeypatch):
+    m, raiz, nuvem, drive, antiga, nova, dados = _cenario_drive(tmp_path, monkeypatch)
+    args = [str(raiz), "--mover", "--drive", "gdrive:RPA"]
+    with monkeypatch.context() as mp:
+        mp.setattr(m.suspensos_banco, "ativo_agora", lambda *_: False)
+        assert m.main(args) == 1 and (raiz / antiga).exists()
+    drive.falhar = {"moveto", "copyto"}
+    assert m.main(args) == 1 and (raiz / nova).exists()
+    drive.falhar.clear()
+    monkeypatch.setattr(m.suspensos_banco, "ativo_agora", lambda *_: False)
+    assert m.main(args) == 1
+    assert (nuvem / antiga).read_bytes() == dados and not (nuvem / nova).exists()
 
 
 def test_migracao_drive_falha_fica_pendente_e_retoma(tmp_path, monkeypatch, capsys):
@@ -672,7 +688,14 @@ def test_migracao_drive_fora_da_janela_envia_o_local(tmp_path, monkeypatch):
 def test_migracao_drive_nao_apaga_duplicata_sem_conferir_o_destino(tmp_path, monkeypatch):
     m, raiz, nuvem, drive, antiga, nova, dados = _cenario_drive(tmp_path, monkeypatch)
     (raiz / nova).write_bytes(dados)  # no servidor já há igual na competência: a antiga é cópia repetida
-    (nuvem / nova).write_bytes(b"PK\x03\x04 outro conteudo")  # mas no Drive o destino é diferente
+    (nuvem / nova).write_bytes(dados[:-1] + bytes([dados[-1] ^ 1]))  # mesmo tamanho, conteúdo diferente
+    # Sem MD5 no destino o comando também não pode declarar sucesso e apagar a origem boa.
+    estado = m.estado_remoto
+    with monkeypatch.context() as mp:
+        mp.setattr(m, "estado_remoto", lambda caminho: {"md5": "", "tamanho": len(dados)}
+                   if caminho.endswith(nova.as_posix()) else estado(caminho))
+        assert m.main([str(raiz), "--mover", "--drive", "gdrive:RPA"]) == 1
+        assert (nuvem / antiga).read_bytes() == dados
     assert m.main([str(raiz), "--mover", "--drive", "gdrive:RPA"]) == 1
     assert (nuvem / antiga).read_bytes() == dados  # não apagou a única cópia boa do Drive
     assert not any(c[0] == "deletefile" for c in drive.chamadas)

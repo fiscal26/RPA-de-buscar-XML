@@ -71,7 +71,7 @@ def test_o16_falha_da_consulta_fica_registrada_para_o_aviso_do_portal(raiz, tmp_
     banco.modo = "erro"
     config = _casa(tmp_path, banco.porta) / "config.json"
     r = _consultar(raiz, config, banco.cert)
-    assert r.returncode == 0 and "HTTP 500" in r.stderr
+    assert r.returncode != 0 and "HTTP 500" in r.stderr
     desde = suspensos.situacao_do_envio(raiz)[2]
     _consultar(raiz, config, banco.cert)
     assert desde and suspensos.situacao_do_envio(raiz)[2] == desde, "o início da falha não pode andar a cada ciclo"

@@ -30,7 +30,7 @@ const { carregarNotificacoes } = require('../lib/notificacoes.ts');
 // cliente fictício: toda consulta devolve vazio; xml_robos devolve o robô dado
 const cliente = (robo) => ({
   from(tabela) {
-    const resultado = { data: tabela === 'xml_robos' ? (robo ? [robo] : []) : [], error: null };
+    const resultado = { data: tabela === 'xml_robos' ? (Array.isArray(robo) ? robo : robo ? [robo] : []) : [], error: null };
     const cadeia = new Proxy({}, {
       get(_, nome) {
         if (nome === 'then') return (ok, erro) => Promise.resolve(resultado).then(ok, erro);
@@ -55,4 +55,14 @@ test('lista em dia, robô antigo sem a informação ou quem não é administrado
   assert.deepEqual(avisoDrive(await carregarNotificacoes(cliente({ id: 'vps', ultimo_sinal: ha(0.2), info: { lista_drive_em: ha(1) } }), true)), []);
   assert.deepEqual(avisoDrive(await carregarNotificacoes(cliente({ id: 'vps', ultimo_sinal: ha(0.2), info: {} }), true)), []);
   assert.deepEqual(avisoDrive(await carregarNotificacoes(cliente({ id: 'vps', ultimo_sinal: ha(0.2), info: { lista_drive_em: ha(40) } }), false)), []);
+});
+
+test('um robô saudável mais recente não esconde o aviso do segundo robô em atividade', async () => {
+  const lista = await carregarNotificacoes(cliente([
+    { id: 'vps1', ultimo_sinal: ha(0.1), info: { lista_drive_em: ha(1) } },
+    { id: 'vps2', ultimo_sinal: ha(0.2), info: { lista_drive_em: ha(40) } },
+  ]), true);
+  const avisos = avisoDrive(lista);
+  assert.equal(avisos.length, 1);
+  assert.match(avisos[0].id, /:vps2:/);
 });

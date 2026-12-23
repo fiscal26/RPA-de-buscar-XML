@@ -14,7 +14,6 @@ import pytest
 
 import drive_pdfs
 import suspensos
-import suspensos_banco
 from test_rv78_integridade import _comando_drive
 from test_spec01_suspensos import (A, AGORA, B, _arquivo_do_escritorio, _copia, _regras_do_filtro, _regras_do_timer,
                                    suspenso_ha_70_dias)
@@ -154,9 +153,9 @@ def _executar_unidade(raiz: Path, destino: Path, exclusoes: Path) -> tuple[bool,
             continue
         if "mkdir -p" in comando:
             codigo = 0
-        elif "suspensos_banco.py" in comando:  # banco inacessível: vale a lista que o teste gravou (PO-78-30)
-            assert ignora, "a falha da consulta não pode encerrar a unidade: a validade da lista decide"
-            assert not suspensos_banco.atualizar(raiz, raiz / "sem-config.json")
+        elif "suspensos_banco.py" in comando:  # consulta bem-sucedida simulada pela lista da fixture
+            assert not ignora, "PO-78-30 exige consulta bem-sucedida"
+            assert suspensos.suspensos_para_copia(raiz) is not None
             codigo = 0
         elif "--exclusoes-copia" in comando:
             drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)

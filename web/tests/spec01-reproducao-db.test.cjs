@@ -1,7 +1,7 @@
 // SPEC 01 (LotiVisse V1.0.0) — reprodução ANTES da correção (papel B). PGlite em memória, dados fictícios.
 // Oráculo: estado persistido nas tabelas (status, robo, tentativa, reserva, NSU, notas gravadas), não só o retorno.
 //  - 01-B: escritório suspenso (organizacoes.ativo=false) DEPOIS da reserva: nenhuma escrita nova é aceita (inclusive
-//    a "renovação" {} que entrega_drive.py usa antes de cada envio ao Drive); outro escritório avança; reativar retoma.
+//    a "renovação" {} que entrega_drive.py usa antes de cada envio ao Drive); outro escritório avança. Liberar não reinicia a coleta.
 //  - 01-C: A vence (91 min), B reserva, A escreve tarde (sucesso e erro) em cada escritor tardio. B fica intacta.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
@@ -75,13 +75,13 @@ for (const origem of ["sefaz", "nfse"]) {
       if (await atualizar(db, ta.id, ta.tentativa_id, { status: "concluido", qtd_xml: 7, pasta: "x", mensagem: "fim" })) recusas.push("conclusão");
       const depois = await tarefa(db, ta.id);
       assert.deepEqual(recusas, [], `escritório suspenso ainda aceitou: ${recusas.join("; ")} (estado final ${depois.status}, qtd ${depois.qtd_xml})`);
-      assert.equal(depois.status, "processando");
+      assert.equal(depois.status, "cancelado");
       // o outro escritório avança
       assert.equal(await atualizar(db, tb.id, tb.tentativa_id, { status: "concluido", qtd_xml: 1 }), true);
     } finally { await db.close(); }
   });
 
-  test(`01-B ${origem}: suspenso não reserva; outro escritório avança; reativar permite retomada`, async () => {
+  test(`01-B ${origem}: suspenso não reserva; outro escritório avança e liberar não reinicia a coleta`, async () => {
     const db = await banco();
     try {
       for (const org of [A, B]) await (origem === "sefaz" ? agendarAtf(db, org) : agendarNfse(db, org));
@@ -91,7 +91,7 @@ for (const origem of ["sefaz", "nfse"]) {
       assert.deepEqual([...new Set(r.map((x) => x.org_id))], [B]);
       await suspender(db, A, true);
       const r2 = await reservar(db, "r3");
-      assert.deepEqual([...new Set(r2.map((x) => x.org_id))], [A], "reativado volta a ser reservado");
+      assert.deepEqual([...new Set(r2.map((x) => x.org_id))], [], "a coleta foi cancelada");
     } finally { await db.close(); }
   });
 }

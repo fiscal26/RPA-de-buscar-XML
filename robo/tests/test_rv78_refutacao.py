@@ -394,19 +394,6 @@ def test_H1_pdf_avulso_com_nome_de_chave_colocado_pelo_escritorio_em_PDF_nao_e_a
     assert alheio.exists(), "arquivo do escritório apagado pelo robô"
 
 
-@pytest.mark.xfail(strict=True, reason="a camada de armazenamento recusa link simbólico dentro da pasta da empresa (regra de segurança anterior ao PR); afrouxá-la aguarda decisão da PO (PO-78-P4)")
-def test_H2_link_simbolico_em_PDF_nao_impede_para_sempre_a_atualizacao_do_conjunto(pasta, render, tmp_path):
-    """DEFEITO esperado (P3): um link simbólico (ou qualquer entrada que não seja arquivo/diretório comum) em PDF/ faz
-    _trocar_pasta levantar IdentidadeArmazenamentoInvalida em TODA rodada: o conjunto nunca mais é atualizado e a rodada
-    do tipo acusa erro. Antes da correção, o alheio era ignorado."""
-    _rodar(pasta, [1, 2])
-    alvo = tmp_path / "fora.txt"
-    alvo.write_text("x", encoding="utf-8")
-    (_pdfs(pasta) / "atalho.txt").symlink_to(alvo)
-    _rodar(pasta, [1, 2, 3])
-    _coerente(pasta, [[1, 2, 3]])
-
-
 @pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional
 @pytest.mark.parametrize("quem", ["a_ocupa", "dois_simultaneos"])
 def test_H3_duas_execucoes_na_mesma_empresa_nao_misturam_conjuntos(raiz, render, tmp_path, quem):

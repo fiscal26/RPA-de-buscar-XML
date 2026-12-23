@@ -256,7 +256,7 @@ test("Spec 02 / R27: escritório inativo com o pedido mais antigo não reserva n
       await db.exec(`update organizacoes set ativo=false where id='${B}'`); // ...e é suspenso depois de pedir
       const r = await rows(db, reservar);
       assert.ok(r.length >= 1 && r.every((x) => x.org_id === A), `${origem}: só o escritório ativo é servido, sem ser travado pelo inativo`);
-      assert.equal((await rows(db, "select count(*)::int n from xml_tarefas where org_id=$1 and status<>'pendente'", [B]))[0].n, 0, `${origem}: tarefa do inativo continua pendente`);
+      assert.equal((await rows(db, "select count(*)::int n from xml_tarefas where org_id=$1 and status<>'cancelado'", [B]))[0].n, 0, `${origem}: suspender cancela a fila do escritório`);
     }
   } finally { await db.close(); }
 });
@@ -266,5 +266,30 @@ test("Spec 02 / R27: agendar para escritório inativo é recusado", async () => 
   try {
     await assert.rejects(agendar(db, B, m1), /Escritório inativo/);
     assert.equal((await rows(db, "select count(*)::int n from xml_agendamentos where org_id=$1", [B]))[0].n, 0);
+  } finally { await db.close(); }
+});
+
+
+test("Fila do escritório: suspender cancela coleta e fila e não reinicia ao liberar", async () => {
+  const db = await banco({ nfse: true });
+  try {
+    await agendar(db, A, m0);
+    const [t] = await rows(db, "select id,tentativa_id from xml_atf_reservar_lote('r', '', 1)");
+    await agendar(db, A, m1, ["nfse_emitidas"], "nfse");
+    await agendar(db, B, m1);
+    await db.query("update organizacoes set ativo=false where id=$1", [A]);
+    const fila = await rows(db, "select status,tentativa_id,reserva_ate from xml_tarefas where org_id=$1", [A]);
+    assert.equal(fila.length, 3);
+    assert.ok(fila.every(x => x.status === 'cancelado' && !x.tentativa_id && !x.reserva_ate), JSON.stringify(fila));
+    const [outro] = await rows(db, "select org_id from xml_atf_reservar_lote('r', '', 1)");
+    assert.equal(outro.org_id, B);
+    await db.query("update organizacoes set ativo=true where id=$1", [A]);
+    const [r] = await rows(db, "select xml_atualizar_tarefa_reservada($1,$2,'{}') ok", [t.id,t.tentativa_id]);
+    assert.equal(r.ok, false);
+    assert.equal((await rows(db, "select id from xml_atf_reservar_lote('r', '', 1)")).length, 0);
+    assert.equal((await rows(db, "select id from xml_nfse_reservar_lote('r', 10)")).length, 0);
+    await agendar(db, A, m0);
+    const [nova] = await rows(db, "select id from xml_atf_reservar_lote('r', '', 1)");
+    assert.notEqual(nova.id, t.id);
   } finally { await db.close(); }
 });

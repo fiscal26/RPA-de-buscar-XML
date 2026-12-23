@@ -1,8 +1,8 @@
 """PO-78-30: a rotina de envio ao Drive (servidor/drive.sh) pergunta ao banco quem está suspenso, sem depender do robô.
 
 Com o robô desligado, os outros escritórios continuam recebendo no Drive o que já foi baixado e o suspenso não recebe
-nada novo. Uma falha aqui não decide nada: a lista em disco continua como estava e a validade dela (suspensos.py) é que
-libera ou fecha a cópia. Só biblioteca padrão: a unidade roda com o Python do sistema.
+nada novo. Uma falha preserva a lista em disco e interrompe esta execução antes de copiar.
+A próxima execução fará outra consulta. Só biblioteca padrão: a unidade roda com o Python do sistema.
 
 Uso: suspensos_banco.py <raiz dos arquivos> <config.json do robô>"""
 from __future__ import annotations
@@ -63,6 +63,22 @@ def _esgotado(*_):
     raise TimeoutError
 
 
+def ativo_agora(org: str, config: Path) -> bool:
+    """Uso manual. A organização precisa existir na leitura completa e estar ativa."""
+    try:
+        url, chave = _configuracao(config)
+        signal.signal(signal.SIGALRM, _esgotado)
+        signal.alarm(PRAZO_TOTAL)
+        try:
+            _, ativos = consultar(url, chave)
+        finally:
+            signal.alarm(0)
+        return org in ativos
+    except Exception as erro:
+        log.warning("Consulta de autorização indisponível (%s)", type(erro).__name__)
+        return False
+
+
 def atualizar(raiz: Path, config: Path) -> bool:
     inicio = datetime.now(timezone.utc)
     try:
@@ -78,7 +94,7 @@ def atualizar(raiz: Path, config: Path) -> bool:
         detalhe = str(erro) if isinstance(erro, (ConsultaInvalida, suspensos.ListaIncompleta)) else type(erro).__name__
         if isinstance(erro, urllib.error.HTTPError):
             detalhe = f"HTTP {erro.code}"
-        log.warning("Lista de escritórios suspensos não atualizada (vale a lista em disco, se estiver na validade): %s", detalhe)
+        log.warning("Escritórios suspensos não conferidos no banco (envio adiado): %s", detalhe)
         suspensos.registrar_consulta(raiz, falhou=True, agora=inicio)
         return False
     suspensos.registrar_consulta(raiz, falhou=False, agora=inicio)
@@ -87,4 +103,4 @@ def atualizar(raiz: Path, config: Path) -> bool:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    atualizar(Path(sys.argv[1]).resolve(), Path(sys.argv[2]))
+    sys.exit(0 if atualizar(Path(sys.argv[1]).resolve(), Path(sys.argv[2])) else 1)

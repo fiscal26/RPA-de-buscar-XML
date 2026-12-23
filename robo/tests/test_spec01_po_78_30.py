@@ -375,7 +375,8 @@ def test_o12_reativacao_com_o_robo_parado_o_retido_segue_pelo_timer_uma_vez(amb)
     assert not (amb.destino / guardado).exists(), res  # a cópia única não se repete
 
 
-def test_o13_suspensao_durante_a_copia_de_outro_reativado_com_o_robo_parado_a_copia_dele_nao_comeca(amb):
+@pytest.mark.parametrize("banco_falha", [False, True], ids=["suspenso", "consulta_falhou"])
+def test_o13_suspensao_durante_a_copia_de_outro_reativado_com_o_robo_parado_a_copia_dele_nao_comeca(amb, banco_falha):
     _lista(amb.raiz, [X, Y, Z], timedelta(days=50))
     _lista(amb.raiz, [X, Y, Z], ROBO_PARADO)
     for org in (X, Y):
@@ -383,7 +384,7 @@ def test_o13_suspensao_durante_a_copia_de_outro_reativado_com_o_robo_parado_a_co
         for i in range(40):
             _nota(amb.raiz, org, f"n{i:02d}.xml", tamanho=100_000)
     amb.banco.org(Z, False)
-    amb.extra_env["RCLONE_BWLIMIT"] = "300k"  # ~13 s por escritório
+    amb.extra_env["RCLONE_BWLIMIT"] = "1M"  # tempo para alterar o segundo enquanto o primeiro ainda copia
     primeiro: list[str] = []
     fim = threading.Event()
 
@@ -393,6 +394,8 @@ def test_o13_suspensao_durante_a_copia_de_outro_reativado_com_o_robo_parado_a_co
                 if _do_escritorio(amb.destino, org):
                     primeiro.append(org)
                     amb.banco.org(outro, False)
+                    if banco_falha:
+                        amb.banco.modo = "erro"
                     return
             time.sleep(0.05)
 
@@ -405,8 +408,14 @@ def test_o13_suspensao_durante_a_copia_de_outro_reativado_com_o_robo_parado_a_co
         t.join(5)
     assert primeiro, f"nenhuma cópia de reativado começou: {res}"
     outro = Y if primeiro[0] == X else X
-    assert not _do_escritorio(amb.destino, outro), res
-    assert len(_do_escritorio(amb.destino, primeiro[0])) == 40, res
+    primeiro_total = len(_do_escritorio(amb.destino, primeiro[0]))
+    segundo_total = len(_do_escritorio(amb.destino, outro))
+    print(f"primeiro={primeiro_total}, suspenso={segundo_total}, banco_falha={banco_falha}")
+    assert segundo_total == 0, res
+    assert primeiro_total == 40, res
+    if banco_falha:
+        assert outro in suspensos.reativados_pendentes(amb.raiz)
+        amb.banco.modo = "ok"
     res = amb.unidade()
     assert not _do_escritorio(amb.destino, outro), res
 

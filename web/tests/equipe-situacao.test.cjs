@@ -27,7 +27,7 @@ const falsos = {
   '@/lib/supabase/admin': { clienteAdmin: () => ({ from: () => ({ update: (dados) => ({ eq: (_, id) => ({
     select: async () => { gravacoes.push([id, dados]); return resposta; } }) }) }) }) },
   './actions': { alternarAcesso: vazio, alternarEscritorio: vazio },
-  './Formularios': { ExcluirEscritorio: vazio, ExcluirPessoa: vazio, FormEscritorio: vazio, FormPessoa: vazio, FormSenha: vazio },
+  './Formularios': { ExcluirEscritorio: vazio, ExcluirPessoa: vazio, FormEscritorio: vazio, FormPessoa: vazio, FormSenha: vazio, FormSituacao: vazio },
 };
 const carregar = Module._load;
 Module._load = function (pedido, pai, ...resto) {
@@ -38,25 +38,26 @@ Module._load = function (pedido, pai, ...resto) {
 };
 const { alternarEscritorio } = require('../app/painel/equipe/actions.ts');
 const { default: Equipe } = require('../app/painel/equipe/page.tsx');
-const { consultaDriveFalhaDesde, copiaDriveParadaDesde } = require('../lib/suspensao.ts');
+const { FALHA_ALTERAR_ESCRITORIO, consultaDriveFalhaDesde, copiaDriveParadaDesde } = require('../lib/suspensao.ts');
 
 const pedir = async (acao) => {
   const form = new FormData();
   form.set('id', 'org-1');
   form.set('acao', acao);
-  try { await alternarEscritorio(form); } catch (e) { if (e.message !== 'REDIRECT') throw e; return e.para; }
+  return alternarEscritorio(undefined, form);
 };
 
-test('suspender: gravado volta para a equipe; erro ou escritório inexistente volta com a falha', async (t) => {
+test('suspender ou liberar retorna o erro no próprio formulário quando a gravação não é confirmada', async (t) => {
   t.mock.method(console, 'error', () => {});
   sessao = { admin: true };
   resposta = { data: [{ id: 'org-1' }], error: null };
-  assert.equal(await pedir('suspender'), '/painel/equipe');
+  assert.equal(await pedir('suspender'), undefined);
   assert.deepEqual(gravacoes.at(-1), ['org-1', { ativo: false }]);
   resposta = { data: null, error: { message: 'banco fora' } };
-  assert.equal(await pedir('suspender'), '/painel/equipe?falha=situacao');
+  assert.deepEqual(await pedir('suspender'), { erro: FALHA_ALTERAR_ESCRITORIO });
   resposta = { data: [], error: null };
-  assert.equal(await pedir('liberar'), '/painel/equipe?falha=situacao');
+  assert.deepEqual(await pedir('liberar'), { erro: FALHA_ALTERAR_ESCRITORIO });
+  assert.deepEqual(gravacoes.at(-1), ['org-1', { ativo: true }]);
 });
 
 test('quem não é administrador não altera o escritório', async () => {
@@ -66,21 +67,20 @@ test('quem não é administrador não altera o escritório', async () => {
   assert.equal(gravacoes.length, antes);
 });
 
-const pagina = async (organizacoes, falha) => {
+const pagina = async (organizacoes) => {
   const consulta = (r) => ({ select: () => ({ order: async () => r }) });
   sessao = { admin: true, perfil: { id: 'p', papel: 'admin', org_id: null }, org: null,
     supabase: { from: (t) => consulta(t === 'organizacoes' ? organizacoes : { data: [], error: null }) } };
-  return renderToStaticMarkup(React.createElement(React.Fragment, null, await Equipe({ searchParams: Promise.resolve({ falha }) })));
+  return renderToStaticMarkup(React.createElement(React.Fragment, null, await Equipe()));
 };
 
-test('a tela mostra a falha ao carregar os escritórios e a falha ao alterar; sem falha, nenhum aviso', async () => {
+test('a tela avisa se falhar o carregamento dos escritórios', async () => {
   const boa = { data: [{ id: 'org-1', nome: 'Escritório Um', documento: '', ativo: false }], error: null };
   const normal = await pagina(boa);
   assert.match(normal, /Escritório Um/);
   assert.match(normal, /Suspensão em processamento/);
   assert.doesNotMatch(normal, /role="alert"/);
   assert.match(await pagina({ data: null, error: { message: 'x' } }), /role="alert"[^>]*>Não consegui carregar/);
-  assert.match(await pagina(boa, 'situacao'), /role="alert"[^>]*>Não consegui alterar a situação/);
 });
 
 test('envio ao Drive parado: só depois de 30 min sem lista; robô antigo, que não informa, não gera aviso', () => {

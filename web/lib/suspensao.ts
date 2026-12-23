@@ -6,14 +6,14 @@ export function situacaoEscritorio(e: EstadoEscritorio): { rotulo: string; class
   if (!e.suspensao_efetiva_em) {
     return {
       rotulo: "Suspensão em processamento", classe: "st-alerta",
-      texto: "Ninguém deste escritório consegue entrar e nenhum trabalho novo começa. O robô confirma a suspensão quando "
+      texto: "As coletas foram canceladas e o acesso está bloqueado. O robô confirma a suspensão quando "
         + "terminar o envio ao Drive que já estava em andamento. Se ele estiver desligado, a confirmação espera ele voltar.",
     };
   }
   return {
     rotulo: "Suspenso", classe: "st-neutro",
     texto: "Ninguém deste escritório consegue entrar e nada novo vai ao Drive dele. Os arquivos ficam guardados e seguem "
-      + "para o Drive quando o escritório for liberado.",
+      + "para o Drive quando o escritório for liberado. As coletas canceladas exigem um novo pedido.",
   };
 }
 
@@ -25,12 +25,12 @@ export function ativoPedido(acao: unknown): boolean | null {
 }
 
 export const CONFIRMAR_SUSPENSAO =
-  "Ninguém do escritório consegue entrar e nada novo vai ao Drive dele. Só termina o envio que já estiver em andamento. "
-  + "Os arquivos ficam guardados e seguem para o Drive quando o escritório for liberado. Se você mantiver ativo, nada "
-  + "muda e todos os trabalhos continuam.";
+  "Ninguém do escritório poderá entrar. As coletas pendentes e em andamento deste escritório serão canceladas. "
+  + "Só termina o envio ao Drive que já começou. Ao liberar o escritório, o robô entrega os arquivos já coletados. "
+  + "Para coletar o restante, será preciso fazer um novo pedido. Se mantiver o escritório ativo, todos os trabalhos continuam.";
 
 export const FALHA_ALTERAR_ESCRITORIO =
-  "Não consegui alterar a situação do escritório. Confira abaixo como ele está e tente de novo.";
+  "Não foi possível confirmar a alteração. Confira a situação deste escritório antes de tentar de novo.";
 
 /** A cópia ao Drive só roda com a lista de suspensos em dia. O robô informa a hora dela e desde quando a rotina de
  *  envio não consulta o banco (PO-78-30). Robô antigo, ou sem Drive instalado, não informa: nenhum aviso. */

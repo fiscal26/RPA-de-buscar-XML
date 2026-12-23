@@ -1,20 +1,17 @@
 import Tabela from "@/components/ui/Tabela";
-import BotaoConfirmar from "@/components/ui/BotaoConfirmar";
-import BotaoEnviar from "@/components/ui/BotaoEnviar";
-import { CONFIRMAR_SUSPENSAO, FALHA_ALTERAR_ESCRITORIO, situacaoEscritorio } from "@/lib/suspensao";
+import { situacaoEscritorio } from "@/lib/suspensao";
 import { redirect } from "next/navigation";
 import { contexto } from "@/lib/sessao";
 import { dataHoraBR, formatarDocumento } from "@/lib/documentos";
-import { alternarAcesso, alternarEscritorio } from "./actions";
-import { ExcluirEscritorio, ExcluirPessoa, FormEscritorio, FormPessoa, FormSenha } from "./Formularios";
+import { alternarAcesso } from "./actions";
+import { ExcluirEscritorio, ExcluirPessoa, FormEscritorio, FormPessoa, FormSenha, FormSituacao } from "./Formularios";
 
 type Pessoa = { id: string; org_id: string | null; nome: string; email: string; papel: string; ativo: boolean; criado_em: string };
 type Org = { id: string; nome: string; documento: string; ativo: boolean; suspensao_efetiva_em?: string | null };
 
 const PAPEL: Record<string, string> = { admin: "Administrador", gestor: "Gestor", usuario: "Colaborador" };
 
-export default async function Equipe({ searchParams }: { searchParams: Promise<{ falha?: string }> }) {
-  const { falha } = await searchParams;
+export default async function Equipe() {
   const { supabase, perfil, org, admin } = await contexto();
   if (!admin && perfil.papel !== "gestor") redirect("/painel");
 
@@ -43,7 +40,6 @@ export default async function Equipe({ searchParams }: { searchParams: Promise<{
         </div>
       </div>
 
-      {falha === "situacao" && <p className="faixa erro" role="alert">{FALHA_ALTERAR_ESCRITORIO}</p>}
       {(erroPessoas || erroEscritorios) && (
         <p className="faixa erro" role="alert">Não consegui carregar a equipe completa. O que falta na tela não foi apagado. Recarregue a página.</p>
       )}
@@ -81,21 +77,7 @@ export default async function Equipe({ searchParams }: { searchParams: Promise<{
             </div>
             {admin && e && (
               <div className="acoes-linha acoes-escritorio">
-                <form action={alternarEscritorio}>
-                  <input type="hidden" name="id" value={e.id} />
-                  <input type="hidden" name="acao" value={e.ativo ? "suspender" : "liberar"} />
-                  {e.ativo ? (
-                    <BotaoConfirmar className="secundario pequeno" titulo={`Deseja realmente suspender o escritório ${e.nome}?`}
-                      rotulo={`Suspender escritório ${e.nome}`} texto={CONFIRMAR_SUSPENSAO}
-                      confirmar="Suspender escritório" desistir="Manter ativo" andamento="Suspendendo...">
-                      Suspender escritório
-                    </BotaoConfirmar>
-                  ) : (
-                    <BotaoEnviar className="secundario pequeno" rotulo={`Liberar escritório ${e.nome}`} andamento="Liberando...">
-                      Liberar escritório
-                    </BotaoEnviar>
-                  )}
-                </form>
+                <FormSituacao id={e.id} nome={e.nome} ativo={e.ativo} />
                 <ExcluirEscritorio id={e.id} nome={e.nome} />
               </div>
             )}

@@ -611,6 +611,7 @@ class ResultadoMonitor:
     manifestadas: int = 0
     espera_minutos: int = 0
     aviso: str = ""
+    parcial: bool = False
 
     def nota(self, chave: str) -> Nota:
         return self.notas.setdefault(chave, Nota(chave=chave))
@@ -683,8 +684,9 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArma
             break
         res.max_nsu = max(res.max_nsu, r.max_nsu)
         if r.ilegiveis:
-            log.warning("   %s documento(s) do Ambiente Nacional vieram ilegíveis e foram pulados", r.ilegiveis)
-            res.aviso += f"{'. ' if res.aviso else ''}{r.ilegiveis} documento(s) ilegível(is) do Ambiente Nacional pulado(s)"
+            log.warning("   %s documento(s) do Ambiente Nacional vieram ilegíveis, mantendo o cursor", r.ilegiveis)
+            res.parcial = True
+            res.aviso += f"{'. ' if res.aviso else ''}{r.ilegiveis} documento(s) ilegível(is) do Ambiente Nacional. A página será consultada novamente"
         # o NSU só avança até o último documento que foi gravado: a nota que não gravou volta na próxima rodada
         ultimo_ok = res.ult_nsu
         falhou = None
@@ -693,7 +695,13 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArma
                 falhou = doc
                 break
             ultimo_ok = max(ultimo_ok, doc.nsu)
+        # O lote não informa em que NSU ocorreu o erro de leitura. Guardamos os
+        # válidos por chave, mas só confirmamos a página quando toda ela for legível.
+        if r.ilegiveis:
+            res.espera_minutos = ESPERA_SEFAZ_MINUTOS
+            break
         if falhou is not None:
+            res.parcial = True
             res.ult_nsu = ultimo_ok
             res.aviso += (f"{'. ' if res.aviso else ''}o documento do NSU {falhou.nsu} não pôde ser gravado; "
                           "a próxima consulta recomeça nele")
@@ -713,7 +721,7 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArma
     buscar_xml = list(ja_manifestadas)
     recusadas: dict[str, str] = {}
     if not ciencia and a_manifestar:
-        res.aviso = (f"ciência automática desligada: {len(a_manifestar)} nota(s) ficam só no resumo "
+        res.aviso += (f"{'. ' if res.aviso else ''}ciência automática desligada: {len(a_manifestar)} nota(s) ficam só no resumo "
                      "(ligue a ciência no histórico da empresa para baixar o XML)")
     if ciencia and a_manifestar:
         for i in range(0, len(a_manifestar), 20):
@@ -722,7 +730,8 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArma
             try:
                 retorno = cliente.ciencia(lote)
             except ErroSefaz as e:
-                res.aviso = f"ciência da operação não registrada: {e}"
+                res.parcial = True
+                res.aviso += f"{'. ' if res.aviso else ''}ciência da operação não registrada: {e}"
                 break
             motivos = getattr(cliente, "motivos_ciencia", {}) or {}
             for chave, cstat in retorno.items():
@@ -734,7 +743,8 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArma
                     recusadas[chave] = f"{cstat} {motivos.get(chave, '')}".strip()
         if recusadas:
             exemplo = next(iter(recusadas.values()))
-            res.aviso = res.aviso or f"ciência recusada pela SEFAZ em {len(recusadas)} nota(s): {exemplo}"
+            res.parcial = True
+            res.aviso += f"{'. ' if res.aviso else ''}ciência recusada pela SEFAZ em {len(recusadas)} nota(s): {exemplo}"
         if res.manifestadas:
             cliente.dormir(3)  # o XML completo fica disponível logo depois da ciência
     por_chave = [c for c in dict.fromkeys(buscar_xml)
@@ -782,7 +792,7 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArma
 def _avisar_bloqueio(res: ResultadoMonitor, retorno: Retorno) -> None:
     res.espera_minutos = ESPERA_SEFAZ_MINUTOS
     detalhe = f"656 {retorno.motivo}".strip()
-    res.aviso = f"o Ambiente Nacional pediu para esperar 1 hora ({detalhe})"
+    res.aviso += f"{'. ' if res.aviso else ''}o Ambiente Nacional pediu para esperar 1 hora ({detalhe})"
 
 
 def _contar_resumos(res: ResultadoMonitor, pendentes: list[dict]) -> int:

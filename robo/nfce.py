@@ -216,6 +216,8 @@ class EstadoSerie:
     reaproveitadas: set[int] = field(default_factory=set)
     vagos_estado: dict = field(default_factory=dict)  # "número" -> {"visto", "ultima", "encerrado"} (datas AAAA-MM-DD, Fortaleza)
 
+    mes_anterior: bool | None = None
+
     def para_portal(self) -> dict:
         return {"serie": self.serie, "maior_numero": self.maior_numero, "menor_consultado": self.menor_consultado,
                 "vagos": sorted(set(self.vagos)), "vagos_estado": self.vagos_estado}
@@ -247,6 +249,9 @@ def vagos_a_reconsultar(s: EstadoSerie, hoje: date) -> list[int]:
         e = s.vagos_estado.get(str(n)) or {}
         visto = _data(e.get("visto")) or hoje
         ultima = _data(e.get("ultima"))
+        if e.get("inconclusiva"):
+            saida.append(n)
+            continue
         if e.get("encerrado") or hoje > prazo_do_vago(visto):
             continue
         if ultima is None or ultima < hoje:
@@ -309,7 +314,11 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             log.info("   NFC-e série %s nº %d: resposta %s %s", s.serie, numero, r.cstat, r.motivo[:80])
         vagos.add(numero)
         e = estado.setdefault(str(numero), {"visto": hoje.isoformat()})
-        if not inconclusiva:
+        if inconclusiva:
+            e["inconclusiva"] = True
+            e.pop("encerrado", None)
+        else:
+            e.pop("inconclusiva", None)
             e["ultima"] = hoje.isoformat()  # resposta de verdade: só volta amanhã. Inconclusiva: volta já na próxima rodada
         return False
 
@@ -319,11 +328,16 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             s.conhecidos.add(ref)
         # 1. histórico para trás (só o que ainda não foi olhado)
         menor = s.menor_consultado or ref
-        ate = max(1, ref - historico)
-        for numero in range(menor - 1, ate - 1, -1):
+        # O histórico limita o trabalho por rodada, não o tamanho da competência.
+        # A reserva traz a fronteira das chaves já persistidas. Terminar a janela
+        # em curso cobre também emissões fora da ordem perto da virada do mês.
+        limite = max(1, ref - historico)
+        for numero in range(menor - 1, limite - 1, -1):
             if numero not in s.conhecidos:
                 provar(numero)
             s.menor_consultado = numero
+            if numero in s.achadas and s.achadas[numero][2:6] < s.referencia[2:6]:
+                s.mes_anterior = True
         # 2. para a frente, do maior número conhecido (as notas novas vêm antes de qualquer reconsulta, para a cota
         #    de consultas da rodada não acabar em número vago)
         numero = max(s.conhecidos | {s.maior_numero or 0}) + 1
@@ -331,6 +345,16 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         while seguidos < tolerancia:
             seguidos = 0 if provar(numero) else seguidos + 1
             numero += 1
+        # Ampliar a busca só depois de procurar as novas. Sem o campo do
+        # banco antigo, prolongar se a borda ainda contém uma nota.
+        if menor <= limite and (s.mes_anterior is False or (s.mes_anterior is None and menor in s.conhecidos)):
+            for numero in range(menor - 1, max(1, menor - historico) - 1, -1):
+                if numero not in s.conhecidos:
+                    provar(numero)
+                s.menor_consultado = numero
+                if numero in s.achadas and s.achadas[numero][2:6] < s.referencia[2:6]:
+                    s.mes_anterior = True
+                    break
         # 3. números vagos pendentes de reconsulta (uma vez por dia, até o prazo)
         for numero in a_reconsultar:
             if numero not in consultados and numero not in s.conhecidos:
@@ -342,16 +366,17 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         # Vago é só o número sem nota no meio da faixa conhecida (depois do último é a numeração que ainda não chegou;
         # antes da nota mais antiga é numeração anterior à série). Enquanto o histórico não terminou, a nota de baixo
         # ainda pode aparecer: o número abaixo da menor nota achada até agora fica guardado, senão uma pausa o perderia.
-        historico_completo = s.menor_consultado is not None and s.menor_consultado <= max(1, ref - historico)
+        historico_completo = s.menor_consultado == 1 or (s.mes_anterior is not False and (s.menor_consultado or ref) <= limite)
         s.vagos = sorted(n for n in vagos
-                         if (not historico_completo or n > base) and n < (s.maior_numero or 0))
+                         if (not historico_completo or n > base or estado.get(str(n), {}).get("inconclusiva"))
+                         and n < (s.maior_numero or 0))
         for chave_n in list(estado):
             if int(chave_n) not in s.vagos:
                 del estado[chave_n]
         for n in s.vagos:
             e = estado.setdefault(str(n), {"visto": hoje.isoformat()})
             visto = _data(e.get("visto")) or hoje
-            if hoje > prazo_do_vago(visto):
+            if not e.get("inconclusiva") and hoje > prazo_do_vago(visto):
                 e["encerrado"] = True
 
 
@@ -404,11 +429,6 @@ def _data_iso(texto: str) -> str:
     return f"{a}-{mes}-{d}T{h}:{mi}:{s or '00'}-03:00"
 
 
-def emissao_pela_chave(chave: str, autorizacao: str) -> str:
-    """Sem o PDF, a emissão é a data da autorização (o mês está também na chave)."""
-    return autorizacao or f"20{chave[2:4]}-{chave[4:6]}-01T12:00:00-03:00"
-
-
 def marcar_fora_da_sequencia(notas: list[NotaNfce]) -> None:
     """Número menor autorizado depois de um maior, na mesma série, nesta rodada: emitido fora da sequência."""
     por_serie: dict[str, list[NotaNfce]] = {}
@@ -455,7 +475,7 @@ def baixar_documentos(nota: NotaNfce, captcha, destino, contexto: ContextoArmaze
         xml, avisos = xi.montar_xml(dados, modelo)
         if avisos:
             log.info("   XML de importação da nº %d: %s", nota.numero, "; ".join(avisos))
-    mes = (nota.emissao or datetime.now(_FUSO).isoformat())[:7]
+    mes = nota.emissao[:7] or f"20{nota.chave[2:4]}-{nota.chave[4:6]}"
     if confirmar_reserva is not None:
         confirmar_reserva()
     with abrir_empresa(destino, contexto) as empresa:
@@ -500,7 +520,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
     for s in empresa.get("series") or []:
         res.series.append(EstadoSerie(s["serie"], s["chave_referencia"], s.get("maior_numero"), s.get("menor_consultado"),
                                       list(s.get("vagos") or []), set(int(n) for n in conhecidos.get(s["serie"], [])),
-                                      vagos_estado=dict(s.get("vagos_estado") or {})))
+                                      mes_anterior=s.get("mes_anterior"), vagos_estado=dict(s.get("vagos_estado") or {})))
     partes: list[str] = []
     pedidas = {d["chave"]: d.get("pendente", False) for d in (empresa.get("situacao") or [])}
 
@@ -510,7 +530,6 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
             nota = res.notas.setdefault(chave, NotaNfce(chave))
             nota.situacao = "cancelada" if r.cstat in CANCELADA else "autorizada"
             nota.protocolo, nota.autorizacao = r.protocolo, r.recebimento
-            nota.emissao = emissao_pela_chave(chave, r.recebimento)
             nota.situacao_consultada = True
             cliente.inconclusivas = 0
         else:

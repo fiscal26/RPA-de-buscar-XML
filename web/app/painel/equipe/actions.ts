@@ -1,12 +1,11 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 import { contexto } from "@/lib/sessao";
 import { clienteAdmin } from "@/lib/supabase/admin";
 import { corrigirNome } from "@/lib/nomes";
 import { emailConfigurado, enderecoSite, enviarEmail, linkCriarSenha } from "@/lib/email";
-import { ativoPedido } from "@/lib/suspensao";
+import { ativoPedido, FALHA_ALTERAR_ESCRITORIO } from "@/lib/suspensao";
 
 export type EstadoEquipe = { ok?: string; erro?: string } | undefined;
 
@@ -132,7 +131,7 @@ export async function trocarSenha(_: EstadoEquipe, form: FormData): Promise<Esta
   return { ok: `Senha provisória de ${alvo.nome} definida.` };
 }
 
-export async function alternarEscritorio(form: FormData) {
+export async function alternarEscritorio(_: EstadoEquipe, form: FormData): Promise<EstadoEquipe> {
   const { admin } = await contexto();
   if (!admin) return;
   const id = String(form.get("id") ?? "");
@@ -140,13 +139,18 @@ export async function alternarEscritorio(form: FormData) {
   // pedido não desfaz o anterior. Suspender deixa o escritório em "Suspensão em processamento" até o robô confirmar.
   const ativo = ativoPedido(form.get("acao"));
   if (!id || ativo === null) return;
-  const { data, error } = await clienteAdmin().from("organizacoes").update({ ativo }).eq("id", id).select("id");
-  revalidatePath("/painel/equipe");
-  if (error || !data?.length) {
-    console.error("situação do escritório:", error?.message ?? "escritório não encontrado");
-    redirect("/painel/equipe?falha=situacao");
+  let confirmado = false;
+  try {
+    const { data, error } = await clienteAdmin().from("organizacoes").update({ ativo }).eq("id", id).select("id");
+    confirmado = !error && data?.length === 1 && data[0].id === id;
+  } catch {
+    // A conexão pode cair mesmo depois da gravação. Atualize a situação antes de sugerir uma nova ação.
   }
-  redirect("/painel/equipe");
+  revalidatePath("/painel/equipe");
+  if (!confirmado) {
+    console.error("Não foi possível confirmar a alteração do escritório.");
+    return { erro: FALHA_ALTERAR_ESCRITORIO };
+  }
 }
 
 /** Exclui o acesso de vez (o login some e a pessoa não entra mais). Admin: qualquer pessoa; gestor: só colaboradores. */
