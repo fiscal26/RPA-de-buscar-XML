@@ -292,6 +292,27 @@ def test_drive_fora_do_ar_para_depois_de_poucas_falhas(amb, monkeypatch):
     assert _rotina(amb, monkeypatch) == 1 and len(tentativas) == drive_regravados.FALHAS_SEGUIDAS
 
 
+def test_escritorio_com_falha_repetida_nao_trava_o_seguinte(amb, monkeypatch):
+    _pronto(amb, A, B)
+    primeiro, segundo = sorted((A, B))
+    for n in range(80):
+        _regravavel(amb, primeiro, "V1", f"{n}.xml")
+    rel = _regravavel(amb, segundo, "V1")
+    _codigos(amb)
+    for n in range(80):
+        _regravavel(amb, primeiro, "V2", f"{n}.xml")
+    _regravavel(amb, segundo, "V2")
+    real = drive_regravados._rclone
+
+    def primeiro_falha(*args, **k):
+        if primeiro in Path(args[args.index("--files-from-raw") + 1]).read_text(encoding="utf-8"):
+            raise subprocess.TimeoutExpired("rclone", 1)
+        return real(*args, **k)
+    monkeypatch.setattr(drive_regravados, "_rclone", primeiro_falha)
+    assert _rotina(amb, monkeypatch) == 1
+    assert (amb.destino / rel).read_text() == "V2"
+
+
 def test_troca_de_pasta_do_drive_e_volta_nao_deixa_a_versao_velha(amb, monkeypatch, tmp_path):
     _pronto(amb, B)
     rel = _regravavel(amb, B, "V1")

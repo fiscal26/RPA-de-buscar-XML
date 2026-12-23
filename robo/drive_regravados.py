@@ -28,7 +28,7 @@ CONFIRMADOS = "regravados-no-drive.json"
 IDADE_MINIMA = 120  # como o --min-age da cópia periódica: arquivo ainda sendo gravado espera o próximo ciclo
 POR_VEZ = 25  # o Drive responde um arquivo por vez: parte pequena cabe no prazo e o que já andou não se perde
 PRAZO_DA_CONSULTA = 120
-FALHAS_SEGUIDAS = 3  # Drive fora do ar: para e deixa o resto para o próximo ciclo
+FALHAS_SEGUIDAS = 3  # desiste do escritório neste ciclo; dois seguidos assim é Drive fora do ar
 
 
 def _escritorio(relativo: str) -> str:
@@ -111,7 +111,7 @@ def atualizar(raiz: Path, remoto: str, exclusoes: Path, config: Path) -> int:
     iniciais = _registros(diag, fora)
     todos = {relativo for arquivos in iniciais.values() for relativo in arquivos}
     confirmados = {c: v for c, v in _ler_confirmados(registro_drive, remoto).items() if c in todos}
-    falhou = seguidas = 0
+    falhou = parados = 0
     for org in sorted(iniciais):
         atuais = {c: md5 for c in iniciais[org] if (md5 := _versao_local(raiz, c)) and confirmados.get(c) != md5}
         if not atuais:
@@ -131,6 +131,7 @@ def atualizar(raiz: Path, remoto: str, exclusoes: Path, config: Path) -> int:
         versoes = {**iniciais[org], **_registros(diag, fora).get(org, {})}
         caminhos = sorted(atuais)
         lista = arquivo_validado(diag, f"drive-regravados-{org}.lista")
+        seguidas = 0
         for i in range(0, len(caminhos), POR_VEZ):
             parte = {c: atuais[c] for c in caminhos[i:i + POR_VEZ]}
             try:
@@ -144,8 +145,11 @@ def atualizar(raiz: Path, remoto: str, exclusoes: Path, config: Path) -> int:
             finally:
                 lista.unlink(missing_ok=True)
             if seguidas >= FALHAS_SEGUIDAS:
-                log.warning("O Drive não respondeu %d vezes seguidas; o restante fica para o próximo ciclo.", seguidas)
-                return 1
+                break  # o problema pode ser só deste escritório: o próximo ainda é tentado
+        parados = parados + 1 if seguidas >= FALHAS_SEGUIDAS else 0
+        if parados >= 2:
+            log.warning("O Drive não respondeu para dois escritórios seguidos; o restante fica para o próximo ciclo.")
+            return 1
     return falhou
 
 
