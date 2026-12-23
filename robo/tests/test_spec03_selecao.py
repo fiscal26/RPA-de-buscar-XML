@@ -43,19 +43,27 @@ class Pasta:
     """O acervo guarda tudo; a pasta é refeita da decisão, com bytes, como o publicador fará."""
 
     def __init__(self):
-        self.acervo, self.publicados, self.vale = {}, (), {}
+        self.acervo, self.publicados, self.conferencias = {}, (), {}
 
     def chega(self, dados, servico="nfe_saida"):
         lido = s.ler(dados, "a.zip", servico, COMP, lambda info: E in (info.cnpj_emit, info.cnpj_dest, info.cnpj_rem))
         self.acervo[lido.sha256] = (dados, lido)
-        self.decisao = s.receber(self.publicados, lido, self.vale)
+        self.decisao = s.receber(self.publicados, lido, self.conferencias)
+        self.conferencias |= {i: s.Conferencia(versoes) for i, versoes in self.decisao.em_conferencia.items()}  # como o banco
         self.publicados = self.decisao.publicados
         return self
 
     def escolher(self, numero, qual):
         """LotiVisse: vale a versão `qual` das que estão em conferência."""
         versoes = self.decisao.em_conferencia[i := f"nota:{chave(E, numero=numero)}"]
-        self.vale = {**self.vale, i: s.Escolha(versoes[qual], versoes)}
+        self.conferencias[i] = s.Conferencia(versoes, versoes[qual])
+        return self
+
+    def escolher_entre(self, situacoes_vistas):
+        """A escolha feita sobre a conferência antiga: a segunda versão vale, e a cancelada não estava na lista."""
+        (i, c), = self.conferencias.items()
+        vistas = tuple(v for v in c.vistas if v.situacao == "100")
+        self.conferencias[i] = s.Conferencia(vistas, vistas[situacoes_vistas[0]])
         return self
 
     def bytes_na_pasta(self):
@@ -119,6 +127,47 @@ def test_versao_que_ninguem_viu_volta_para_conferencia_com_todas():
     p.chega(z(n(1, 555)))
     assert p.notas() == [(1, 100.0, "100")]
     assert len(p.decisao.em_conferencia[f"nota:{chave(E, numero=1)}"]) == 3
+
+
+def test_a_versao_escolhida_que_chega_com_protocolo_e_aceita():
+    p = Pasta().chega(z(n(1))).chega(z(sem_protocolo(n(1, 999)))).escolher(1, 1).chega(z(n(1, 999)))
+    assert p.notas() == [(1, 999.0, "100")] and not p.decisao.em_conferencia
+
+
+def test_a_mesma_divergencia_repetida_continua_em_conferencia_ate_a_escolha():
+    p = Pasta().chega(z(n(1))).chega(z(n(1, 999))).chega(z(n(1, 999)))
+    assert p.notas() == [(1, 100.0, "100")] and len(p.decisao.em_conferencia) == 1
+
+
+def test_terceira_versao_antes_da_escolha_nao_tira_a_segunda_da_conferencia():
+    p = Pasta().chega(z(n(1))).chega(z(n(1, 999))).chega(z(n(1, 555)))
+    assert len(p.decisao.em_conferencia[f"nota:{chave(E, numero=1)}"]) == 3
+
+
+@pytest.mark.parametrize("cancelada_na_pasta", [False, True])
+def test_cancelamento_que_ninguem_viu_nao_some_por_causa_da_escolha(cancelada_na_pasta):
+    a, b, a_cancelada = z(n(1)), z(n(1, 999)), z(situacao(n(1), "101"))
+    p = Pasta().chega(a).chega(b)
+    if cancelada_na_pasta:  # a cancelada entrou no lugar da autorizada; depois a LotiVisse escolhe sem tê-la visto
+        p.chega(a_cancelada).escolher_entre((1, 0)).chega(b)
+        esperado = (1, 100.0, "101")
+    else:
+        p.escolher(1, 1).chega(b).chega(a_cancelada)
+        esperado = (1, 999.0, "100")
+    assert p.notas() == [esperado] and len(p.decisao.em_conferencia) == 1
+
+
+def test_a_escolha_vence_a_data_do_protocolo_e_a_conferencia_resolvida_nao_volta():
+    cedo, tarde = z(situacao(n(1), "110", "2026-09-16T10:00:00")), z(situacao(n(1, 999), "100"))
+    depois = z(situacao(n(1), "301", "2026-09-17T10:00:00"))
+    p = Pasta().chega(cedo).chega(tarde).chega(depois)
+    versoes = p.decisao.em_conferencia.get(f"nota:{chave(E, numero=1)}") or p.conferencias[f"nota:{chave(E, numero=1)}"].vistas
+    primeira = next(v for v in versoes if v.situacao == "110")
+    p.conferencias[primeira.id] = s.Conferencia((*versoes, *(i for i in p.publicados[0].itens if i not in versoes)), primeira)
+    p.chega(cedo)
+    assert p.notas() == [(1, 100.0, "110")]
+    for outra in (tarde, depois):
+        assert p.chega(outra).notas() == [(1, 100.0, "110")] and not p.decisao.em_conferencia
 
 
 def test_versao_nova_so_na_situacao_ou_dentro_de_um_zip_tambem_volta_para_conferencia():

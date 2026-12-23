@@ -6894,6 +6894,7 @@ create table if not exists public.xml_publicacoes (
 );
 create unique index if not exists xml_publicacoes_nome_idx on public.xml_publicacoes (pasta_id, competencia, lower(subpasta), lower(nome))
   where estado in ('criar', 'publicada');
+create unique index if not exists xml_publicacoes_drive_vivo_idx on public.xml_publicacoes (drive_id) where estado in ('criar', 'publicada');
 create index if not exists xml_publicacoes_drive_idx on public.xml_publicacoes (drive_id);
 create index if not exists xml_publicacoes_mes_idx on public.xml_publicacoes (pasta_id, competencia);
 create index if not exists xml_publicacoes_substitui_idx on public.xml_publicacoes (substitui);
@@ -6995,6 +6996,7 @@ begin
   if v_pasta.id is null then return '{"bloqueio": "sem_pasta"}'::jsonb; end if;
   return jsonb_build_object('pasta_id', v_pasta.id, 'nome', v_pasta.nome,
     'versao', coalesce((select m.versao from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), 0),
+    'ausentes', coalesce((select m.ausentes from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
     'arquivos', coalesce((select jsonb_agg(to_jsonb(a) order by a.ordem) from public.xml_publicacoes a
                            where a.pasta_id = v_pasta.id and a.competencia = p_competencia and a.estado <> 'retirada'), '[]'::jsonb),
     'conferencias', coalesce((select jsonb_object_agg(c.item, jsonb_build_object('vale', c.vale, 'versoes', c.versoes))
@@ -7058,8 +7060,8 @@ begin
     raise exception 'A decisão cita um arquivo que não está na pasta.' using errcode = '22023';
   end if;
   if exists (select 1 from jsonb_array_elements(p_arquivos) x join public.xml_publicacoes a on a.id = (x->>'substitui')::uuid
-              cross join jsonb_array_elements(a.itens) i
-              where i->>'id' ~ c_nota and not x->'itens' @> jsonb_build_array(jsonb_build_object('id', i->>'id'))) then
+              where exists (select i->>'id' from jsonb_array_elements(a.itens) i where i->>'id' ~ c_nota
+                            except select i->>'id' from jsonb_array_elements(x->'itens') i)) then
     raise exception 'A versão nova de um arquivo não traz todas as notas da anterior.' using errcode = '23514';
   end if;
   if exists (select 1 from jsonb_array_elements(p_arquivos) x join public.xml_publicacoes a on a.drive_id = x->>'drive_id'
@@ -7089,8 +7091,9 @@ begin
     raise exception 'A decisão tiraria da pasta uma nota já entregue.' using errcode = '23514';
   end if;
 
+  -- só o recálculo aplica as escolhas, todas de uma vez: o pedido em curso pode nem tratar daquelas notas
   update public.xml_pasta_conferencias c set aplicada = true
-   where c.pasta_id = p_pasta and c.competencia = p_competencia and c.vale is not null and not c.aplicada;
+   where p_tarefa is null and c.pasta_id = p_pasta and c.competencia = p_competencia and c.vale is not null and not c.aplicada;
   insert into public.xml_pasta_conferencias as c (pasta_id, competencia, item, versoes)
   select p_pasta, p_competencia, k.key, k.value from jsonb_each(p_conferencias) k
   on conflict (pasta_id, competencia, item) do update set versoes = excluded.versoes, vale = null, aplicada = false, criado_em = now()
@@ -7167,12 +7170,14 @@ begin
   if not public.sou_admin() then raise exception 'Só a LotiVisse escolhe a versão que vale.' using errcode = '42501'; end if;
   select p.org_id into v_org from public.xml_pastas_entrega p where p.id = p_pasta;
   perform pg_advisory_xact_lock(hashtextextended('entrega:' || v_org::text, 0));
-  update public.xml_pasta_conferencias c set vale = p_versao, aplicada = false
-   where c.pasta_id = p_pasta and c.competencia = p_competencia and c.item = p_item
-     and c.versoes @> jsonb_build_array(jsonb_build_object('versao', p_versao));
+  -- A versão da pasta muda antes: a decisão que estiver sendo calculada agora ainda não conhece a escolha. Nesta ordem,
+  -- igual à da exclusão do escritório, não há espera cruzada com ela.
+  update public.xml_pasta_meses m set versao = m.versao + 1 where m.pasta_id = p_pasta and m.competencia = p_competencia
+     and exists (select 1 from public.xml_pasta_conferencias c where c.pasta_id = p_pasta and c.competencia = p_competencia
+                    and c.item = p_item and c.versoes @> jsonb_build_array(jsonb_build_object('versao', p_versao)));
   if not found then return false; end if;
-  -- a decisão que estiver sendo calculada agora ainda não conhece a escolha
-  update public.xml_pasta_meses m set versao = m.versao + 1 where m.pasta_id = p_pasta and m.competencia = p_competencia;
+  update public.xml_pasta_conferencias c set vale = p_versao, aplicada = false
+   where c.pasta_id = p_pasta and c.competencia = p_competencia and c.item = p_item;
   return true;
 end $$;
 

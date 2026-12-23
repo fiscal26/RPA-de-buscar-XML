@@ -49,10 +49,10 @@ class Item:
 
 
 @dataclass(frozen=True)
-class Escolha:
-    """A LotiVisse conferiu `vistas` e disse qual vale. Versão que não está entre elas volta para conferência."""
-    vale: Item
+class Conferencia:
+    """Versões da mesma nota que a LotiVisse vê e, depois da escolha, a que vale. A escolha só alcança as que ela viu."""
     vistas: tuple[Item, ...]
+    vale: Item | None = None
 
 
 @dataclass(frozen=True)
@@ -182,12 +182,14 @@ def ler(dados: bytes, nome: str, servico: str, competencia: str, pertence: Calla
 
 
 # ------------------------------------------------------------------------------------------------------------ decisão
-def comparar(atual: Item, novo: Item, escolha: Escolha | None = None) -> str:
+def comparar(atual: Item, novo: Item, conferencia: Conferencia | None = None) -> str:
     """O item novo diante do atual: igual, melhor, pior ou divergente."""
-    if escolha and atual.conteudo != novo.conteudo:
-        if novo.conteudo == escolha.vale.conteudo:
+    if conferencia and (vale := conferencia.vale) and atual.versao != novo.versao:
+        def e_a_escolhida(item: Item) -> bool:  # ou o mesmo conteúdo dela, com outro protocolo
+            return item.versao == vale.versao or (atual.conteudo != novo.conteudo and item.conteudo == vale.conteudo)
+        if e_a_escolhida(novo) and atual in conferencia.vistas:
             return "melhor"
-        if atual.conteudo == escolha.vale.conteudo and novo.conteudo in {v.conteudo for v in escolha.vistas}:
+        if e_a_escolhida(atual) and novo in conferencia.vistas:
             return "pior"
     if MONTADO in (atual.qualidade, novo.qualidade) and atual.qualidade != novo.qualidade:
         return "melhor" if novo.qualidade > atual.qualidade else "pior"  # XML montado só cede o lugar ao original
@@ -203,23 +205,23 @@ def comparar(atual: Item, novo: Item, escolha: Escolha | None = None) -> str:
         return "pior"
     if atual.recebido_em and novo.recebido_em and atual.recebido_em != novo.recebido_em:
         return "melhor" if novo.recebido_em > atual.recebido_em else "pior"
-    if escolha and novo.versao == escolha.vale.versao:
-        return "melhor"
-    return "pior" if escolha and atual.versao == escolha.vale.versao and novo in escolha.vistas else "divergente"
+    return "divergente"
 
 
-def receber(publicados: Sequence[Publicado], novo: Lido, vale: Mapping[str, Escolha] | None = None) -> Decisao:
-    """Como fica a pasta com o arquivo novo. `vale`: as conferências já resolvidas pela LotiVisse, por item."""
-    vale = vale or {}
+def receber(publicados: Sequence[Publicado], novo: Lido, conferencias: Mapping[str, Conferencia] | None = None) -> Decisao:
+    """Como fica a pasta com o arquivo novo. `conferencias`: as já abertas nesta pasta, por item, resolvidas ou não."""
+    abertas = conferencias or {}
     # Versões da mesma nota dentro do próprio arquivo, todas já conferidas: entra a escolhida
-    conferidos = {i: next((v for v in versoes if v.versao == vale[i].vale.versao), None) for i, versoes in novo.divergentes.items()
-                  if i in vale and set(versoes) <= set(vale[i].vistas)}
+    def resolvida(i: str, versoes: Sequence[Item]) -> bool:
+        return i in abertas and abertas[i].vale is not None and set(versoes) <= set(abertas[i].vistas)
+    conferidos = {i: next((v for v in versoes if v == abertas[i].vale), None) for i, versoes in novo.divergentes.items()
+                  if resolvida(i, versoes)}
     itens = {**novo.itens, **{i: v for i, v in conferidos.items() if v}}
     na_pasta = {item.id: (publicado, item) for publicado in publicados for item in publicado.itens}
-    relacao = {i: comparar(na_pasta[i][1], item, vale.get(i)) if i in na_pasta else "novo" for i, item in itens.items()}
-    conferencia = ({i: versoes for i, versoes in novo.divergentes.items() if i not in conferidos}
-                   | {i: (na_pasta[i][1], itens[i]) for i, r in relacao.items() if r == "divergente"})
-    conferencia = {i: tuple(dict.fromkeys((*(vale[i].vistas if i in vale else ()), *versoes))) for i, versoes in conferencia.items()}
+    relacao = {i: comparar(na_pasta[i][1], item, abertas.get(i)) if i in na_pasta else "novo" for i, item in itens.items()}
+    conferencia = (dict(novo.divergentes) | {i: (na_pasta[i][1], itens[i]) for i, r in relacao.items() if r == "divergente"})
+    conferencia = {i: tuple(dict.fromkeys((*(abertas[i].vistas if i in abertas else ()), *versoes)))
+                   for i, versoes in conferencia.items() if not resolvida(i, versoes)}
     so_eventos = not any(i.startswith("nota:") for i in (*novo.itens, *novo.divergentes))
     ausentes = () if so_eventos else tuple(sorted(
         i for i, (publicado, _) in na_pasta.items()
@@ -236,7 +238,7 @@ def receber(publicados: Sequence[Publicado], novo: Lido, vale: Mapping[str, Esco
     else:
         final = _completar_com_soltos(publicados, novo, itens, relacao)
     decisao = Decisao(tuple(final), tuple(p for p in publicados if p not in final), conferencia, ausentes)
-    _conferir(publicados, decisao, vale)
+    _conferir(publicados, decisao, abertas)
     return decisao
 
 
@@ -254,7 +256,7 @@ def _completar_com_soltos(publicados: Sequence[Publicado], novo: Lido, itens: Ma
     return final + [Publicado(novo.sha256, novo.servico, True, (itens[i],)) for i, r in relacao.items() if r == "novo"]
 
 
-def _conferir(antes: Sequence[Publicado], decisao: Decisao, vale: Mapping[str, Escolha]) -> None:
+def _conferir(antes: Sequence[Publicado], decisao: Decisao, abertas: Mapping[str, Conferencia]) -> None:
     vezes = Counter(item.id for p in decisao.publicados for item in p.itens)
     if repetidos := [i for i, n in vezes.items() if n > 1]:
         raise SelecaoInconsistente(f"{len(repetidos)} nota(s) ficariam repetidas na pasta.")
@@ -262,5 +264,5 @@ def _conferir(antes: Sequence[Publicado], decisao: Decisao, vale: Mapping[str, E
     for item in (item for p in antes for item in p.itens):
         if item.id not in depois:
             raise SelecaoInconsistente("Uma nota já entregue ficaria fora da pasta.")
-        if depois[item.id] != item and comparar(item, depois[item.id], vale.get(item.id)) not in ("igual", "melhor"):
+        if depois[item.id] != item and comparar(item, depois[item.id], abertas.get(item.id)) not in ("igual", "melhor"):
             raise SelecaoInconsistente("Uma nota já entregue seria trocada por uma versão pior.")

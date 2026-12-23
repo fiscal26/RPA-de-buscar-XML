@@ -206,7 +206,17 @@ test("troca que perderia nota no meio do caminho é recusada", async () => {
   const v1 = (await ler()).arquivos[0];
   await assert.rejects(decidir([arquivo("n.zip", [1], { substitui: v1.id }), arquivo("2.xml", [2])]), /não traz todas/);
   await assert.rejects(decidir([arquivo("m.zip", [1, 2], { drive_id: v1.drive_id })]), /outro arquivo/);
+  await assert.rejects(decidir([{ id: v1.id }, arquivo("3.xml", [3], { drive_id: "x" }), arquivo("4.xml", [4], { drive_id: "x" })]), /drive_vivo_idx/);
   assert.deepEqual((await ler()).arquivos, [v1]);
+});
+
+test("loja com 12 mil notas no mês: trocar o ZIP não estoura o tempo do banco", async () => {
+  const notas = Array.from({ length: 12000 }, (_, i) => i);
+  await decidir([arquivo("n.zip", notas)]);
+  await publicar();
+  const v1 = (await ler()).arquivos[0], inicio = Date.now();
+  assert.equal(await decidir([arquivo("n.zip", [...notas, 12000], { substitui: v1.id })]), true);
+  assert.ok(Date.now() - inicio < 5000, `${Date.now() - inicio} ms`);
 });
 
 test("pastas do Drive: o primeiro identificador vale; só troca quem sabe qual era", async () => {
@@ -249,6 +259,9 @@ test("divergência espera a LotiVisse; versão ainda não vista reabre a confer�
   assert.equal((await ler()).conferencias["nota:1"].vale, "y");
   assert.deepEqual((await db.query("select ie from xml_pastas_pendentes()")).rows, [{ ie: "160100003" }], "a escolha pede o recálculo");
   assert.equal(await decidir([{ id }], { versao }), false, "calculada antes da escolha");
+  assert.equal(await decidir([{ id }], { ausentes: { nfce: 3 } }), true);
+  assert.equal(await um("select count(*)::int from xml_pastas_pendentes()"), 1, "um pedido que não tratou da nota não dá a escolha por aplicada");
+  assert.deepEqual((await ler()).ausentes, { nfce: 3 }, "o recálculo precisa devolver a contagem");
   assert.equal(await decidir([{ id }], { tarefa: null }), true, "o recálculo não depende de pedido");
   assert.equal(await um("select count(*)::int from xml_pastas_pendentes()"), 0);
   assert.equal(await decidir([{ id }], { tarefa: null }), false, "já aplicada");
