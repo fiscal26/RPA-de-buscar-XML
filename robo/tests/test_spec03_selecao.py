@@ -52,8 +52,14 @@ class Pasta:
         self.publicados = self.decisao.publicados
         return self
 
+    def escolher(self, numero, qual):
+        """LotiVisse: vale a versão `qual` das que estão em conferência."""
+        versoes = self.decisao.em_conferencia[i := f"nota:{chave(E, numero=numero)}"]
+        self.vale = {**self.vale, i: s.Escolha(versoes[qual], versoes)}
+        return self
+
     def bytes_na_pasta(self):
-        return [lido.xmls[p.itens[0].id] if p.solto else dados
+        return [lido.xml(p.itens[0]) if p.solto else dados
                 for p in self.publicados for dados, lido in (self.acervo[p.origem],)]
 
     def notas(self):
@@ -103,9 +109,45 @@ def test_03b_divergencia_vai_para_conferencia_e_a_escolha_libera():
     nota = f"nota:{chave(E, numero=1)}"
     assert p.notas() == [(1, 100.0, "100"), (2, 100.0, "100"), (3, 100.0, "100")]
     assert [i.id for i in p.decisao.em_conferencia[nota]] == [nota, nota]
-    p.vale = {nota: p.decisao.em_conferencia[nota][1].conteudo}  # LotiVisse: vale a segunda versão
-    assert p.chega(outro).bytes_na_pasta() == [outro] and not p.decisao.em_conferencia
+    assert p.escolher(1, 1).chega(outro).bytes_na_pasta() == [outro] and not p.decisao.em_conferencia
     assert p.chega(z(n(1), n(2), n(4))).notas()[0] == (1, 999.0, "100"), "a versão recusada não volta"
+
+
+def test_versao_que_ninguem_viu_volta_para_conferencia_com_todas():
+    p = Pasta().chega(z(n(1))).chega(z(n(1, 999))).escolher(1, 0).chega(z(n(1, 999)))
+    assert not p.decisao.em_conferencia
+    p.chega(z(n(1, 555)))
+    assert p.notas() == [(1, 100.0, "100")]
+    assert len(p.decisao.em_conferencia[f"nota:{chave(E, numero=1)}"]) == 3
+
+
+def test_versao_nova_so_na_situacao_ou_dentro_de_um_zip_tambem_volta_para_conferencia():
+    nota = f"nota:{chave(E, numero=1)}"
+    p = Pasta().chega(z(situacao(n(1), "110"))).chega(z(situacao(n(1), "301"))).escolher(1, 0)
+    assert len(p.chega(z(situacao(n(1), "302"))).decisao.em_conferencia[nota]) == 3
+    p = Pasta().chega(z(n(1))).chega(z(n(1, 999))).escolher(1, 1)
+    assert len(p.chega(z(n(1, 999), n(1, 555))).decisao.em_conferencia[nota]) == 3
+    assert p.notas() == [(1, 100.0, "100")], "ninguém conferiu a terceira: a pasta espera"
+
+
+@pytest.mark.parametrize("qual", [0, 1])
+def test_escolha_entre_versoes_que_so_diferem_na_situacao(qual):
+    versoes = [z(situacao(n(1), c)) for c in ("110", "301")]
+    p = Pasta().chega(versoes[0]).chega(versoes[1])
+    assert len(p.decisao.em_conferencia) == 1
+    p.escolher(1, qual).chega(versoes[1]).chega(versoes[0])
+    assert p.notas() == [(1, 100.0, ("110", "301")[qual])] and not p.decisao.em_conferencia
+
+
+@pytest.mark.parametrize("qual", [0, 1])
+def test_escolha_entre_duas_versoes_do_mesmo_zip_publica_a_escolhida_solta(qual):
+    lote = z(n(1), n(1, 999), n(2))
+    p = Pasta().chega(lote)
+    assert p.numeros() == [2]
+    p.escolher(1, qual).chega(lote)
+    assert p.notas() == [(1, (100.0, 999.0)[qual], "100"), (2, 100.0, "100")] and not p.decisao.em_conferencia
+    antes = p.publicados
+    assert p.chega(lote).publicados == antes
 
 
 def test_03b_arquivo_que_nao_abre():

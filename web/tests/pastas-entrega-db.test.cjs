@@ -18,7 +18,7 @@ const rota = (org, valor) => db.exec(`alter table organizacoes disable trigger x
 const arquivo = (nome, notas, extra = {}) => ({ nome, servico: "nfce", origem: hex(64, "a"), caminho: `acervo/${nome}`, solto: false,
   md5: hex(32, ++serie % 10), tamanho: 10, drive_id: `drv-${serie}`, itens: notas.map((n) => ({ id: `nota:${n}`, conteudo: `c${n}` })), ...extra });
 const ler = () => um("select xml_pasta_ler($1,$2,'160100003',$3)", [A, reserva, MES]);
-const decidir = async (arquivos, o = {}) => um("select xml_pasta_decidir($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [o.org ?? A, o.reserva ?? reserva, TAREFA,
+const decidir = async (arquivos, o = {}) => um("select xml_pasta_decidir($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [o.org ?? A, o.reserva ?? reserva, o.tarefa === undefined ? TAREFA : o.tarefa,
   o.tentativa ?? TENTATIVA, o.pasta ?? PASTA, MES, o.versao ?? (await ler())?.versao ?? 0, JSON.stringify(arquivos),
   JSON.stringify(o.conferencias ?? {}), JSON.stringify(o.ausentes ?? {})]);
 const chamar = (f, id, ...resto) => um(`select xml_publicacao_${f}($1,$2,$3${resto.map((_, i) => `,$${i + 4}`).join("")})`, [A, reserva, id, ...resto]);
@@ -92,7 +92,7 @@ test("um ZIP no lugar de vários: os antigos só saem depois que o novo está no
   assert.equal(await chamar("autorizar", p["1.xml"].id), true);
   assert.equal(await chamar("retirada", p["1.xml"].id, ""), true);
   assert.equal(await chamar("retirada", p["1.xml"].id, ""), true, "resposta perdida");
-  assert.equal(await chamar("retirada", p["2.xml"].id, "alterada_pelo_escritorio"), true);
+  assert.equal(await chamar("retirada", p["2.xml"].id, "movida"), true);
   assert.deepEqual((await ler()).arquivos.map((a) => a.nome), ["n.zip"]);
   assert.equal(await um("select count(*)::int from xml_pastas_pendentes()"), 0);
 });
@@ -165,45 +165,111 @@ test("arquivo que o escritório mudou não é sobrescrito: a versão nova entra 
   const v1 = (await ler()).arquivos[0];
   await decidir([arquivo("n.zip", [1, 2], { substitui: v1.id })]);
   const nova = (await ler()).arquivos.find((a) => a.estado === "criar");
-  assert.equal(await chamar("separar", nova.id, "drv-proprio"), true);
-  assert.equal(await chamar("separar", nova.id, "drv-outro"), false);
-  assert.equal(await um("select motivo from xml_publicacoes where id=$1", [v1.id]), "alterada_pelo_escritorio");
+  await assert.rejects(chamar("separar", nova.id, v1.drive_id, "alterada"), /outro arquivo/);
+  assert.equal(await chamar("separar", nova.id, "drv-proprio", "alterada"), true);
+  assert.equal(await chamar("separar", nova.id, "drv-proprio", "alterada"), true, "resposta perdida");
+  assert.equal(await um("select motivo from xml_publicacoes where id=$1", [v1.id]), "alterada");
   const [unica, ...resto] = (await ler()).arquivos;
   assert.deepEqual([unica.drive_id, unica.estado, resto.length], ["drv-proprio", "criar", 0]);
 });
 
-test("divergência espera a LotiVisse; versão ainda não vista reabre a conferência", async () => {
-  const [v1, v2, v3] = ["x", "y", "z"].map((conteudo) => ({ conteudo }));
-  await decidir([arquivo("1.zip", [1])], { conferencias: { "nota:1": [v1, v2] }, ausentes: { nfce: 2 } });
-  await publicar();
-  assert.deepEqual((await ler()).vale, {});
-  await db.exec("update xml_pasta_conferencias set vale='y'");
+test("arquivo recém-criado que o escritório alterou ou apagou antes da confirmação não prende a pasta", async () => {
+  await decidir([arquivo("n.zip", [1])]);
   const { id } = (await ler()).arquivos[0];
-  await decidir([{ id }], { conferencias: { "nota:1": [v1, v2] } });
-  assert.deepEqual((await ler()).vale, { "nota:1": "y" });
-  await decidir([{ id }], { conferencias: { "nota:1": [v1, v3] } });
-  assert.deepEqual((await ler()).vale, {});
+  assert.equal(await chamar("separar", id, "drv-de-novo", "apagada"), true);
+  await publicar();
+  const [a, ...resto] = (await ler()).arquivos;
+  assert.deepEqual([a.drive_id, a.estado, resto.length], ["drv-de-novo", "publicada", 0]);
+  assert.equal(await chamar("separar", id, "drv-tarde", "alterada"), false, "já confirmada");
 });
 
-test("cada escritório vê só as próprias pastas, ninguém escreve e as funções são só do robô", async () => {
+test("aviso resolvido sai da pasta; dois serviços têm o mesmo nome em subpastas; nota nunca sai", async () => {
+  const aviso = (servico) => arquivo("Aviso do Sistema.txt", [], { subpasta: `Avisos/${servico}`, itens: [{ id: `aviso:${servico}`, conteudo: "x" }] });
+  assert.equal(await decidir([arquivo("1.zip", [1]), aviso("NFC-e"), aviso("CT-e")]), true);
+  await publicar();
+  const [nota, nfce] = (await ler()).arquivos;
+  assert.equal(await decidir([{ id: nota.id }, { id: nfce.id }]), true);
+  for (const item of ["evento:1:110111:1", "xml:abc"]) {
+    await db.query("update xml_publicacoes set estado='retirada', itens='[]' where estado='retirar'");
+    assert.equal(await decidir([{ id: nota.id }, arquivo("e.xml", [], { itens: [{ id: item, conteudo: "x" }] })]), true);
+    await publicar();
+    await db.query("update xml_publicacoes set estado='retirada', itens='[]' where estado='retirar'");
+    await assert.rejects(decidir([{ id: nota.id }]), /já entregue/, item);
+    await db.query("update xml_publicacoes set estado='retirada', itens='[]' where nome='e.xml'");
+  }
+  for (const subpasta of ["/x", "x/", "a//b", "..", "a/../b", "a\\b", " a"]) await assert.rejects(decidir([{ id: nota.id }, arquivo("9.xml", [9], { subpasta })]), /subpasta/, subpasta);
+});
+
+test("troca que perderia nota no meio do caminho é recusada", async () => {
+  await decidir([arquivo("n.zip", [1, 2])]);
+  await publicar();
+  const v1 = (await ler()).arquivos[0];
+  await assert.rejects(decidir([arquivo("n.zip", [1], { substitui: v1.id }), arquivo("2.xml", [2])]), /não traz todas/);
+  await assert.rejects(decidir([arquivo("m.zip", [1, 2], { drive_id: v1.drive_id })]), /outro arquivo/);
+  assert.deepEqual((await ler()).arquivos, [v1]);
+});
+
+test("pastas do Drive: o primeiro identificador vale; só troca quem sabe qual era", async () => {
+  const gravar = (caminho, novo, antigo = null, res = reserva) => um("select xml_pasta_drive($1,$2,$3,$4,$5)", [A, res, caminho, novo, antigo]);
+  assert.equal(await gravar("Empresas", "d1"), "d1");
+  assert.equal(await gravar("Empresas", "d2"), "d1", "queda antes de saber da primeira: não cria outra");
+  assert.equal(await gravar("Empresas", "d3", "d1"), "d3", "a antiga foi apagada pelo escritório");
+  assert.equal(await gravar("Empresas/7-Padaria/112026", "d4"), "d4");
+  await gravar("Empresas/7-Padaria 2/112026", "d5");
+  assert.deepEqual((await ler()).pastas, { Empresas: "d3", "Empresas/7-Padaria/112026": "d4" });
+  assert.equal(await gravar("Empresas", "d6", "d3", PASTA), null, "sem a reserva");
+});
+
+test("retirada não guarda mais a lista de notas; apagar o escritório leva tudo", async () => {
+  await decidir([arquivo("n.zip", [1])]);
+  await publicar();
+  await decidir([arquivo("n.zip", [1, 2], { substitui: (await ler()).arquivos[0].id })]);
+  await publicar();
+  assert.deepEqual((await db.query("select estado, itens from xml_publicacoes order by ordem")).rows.map((x) => [x.estado, x.itens.length]), [["retirada", 0], ["publicada", 2]]);
+  await db.exec(`begin; delete from organizacoes where id='${A}'`);
+  assert.equal(await um("select count(*)::int from xml_publicacoes"), 0);
+  await db.exec("rollback");
+});
+
+test("divergência espera a LotiVisse; versão ainda não vista reabre a conferência", async () => {
+  const [v1, v2, v3] = ["x", "y", "z"].map((versao) => ({ versao }));
+  const escolher = async (conteudo, papel = "admin") => {
+    await db.exec(`update perfis set papel='${papel}' where id='${BIA}'; set t.uid='${BIA}'; set role authenticated`);
+    try { return await um("select xml_pasta_escolher_versao($1,$2,'nota:1',$3)", [PASTA, MES, conteudo]); }
+    finally { await db.exec(`reset role; reset t.uid; update perfis set papel='usuario' where id='${BIA}'`); }
+  };
+  await decidir([arquivo("1.zip", [1])], { conferencias: { "nota:1": [v1, v2] }, ausentes: { nfce: 2 } });
+  await publicar();
+  assert.deepEqual((await ler()).conferencias, { "nota:1": { vale: null, versoes: [v1, v2] } });
+  const { arquivos: [{ id }], versao } = await ler();
+  assert.equal(await decidir([{ id }], { tarefa: null }), false, "sem pedido e sem escolha, não há o que recalcular");
+  await assert.rejects(escolher("y", "gestor"), /LotiVisse/);
+  assert.equal(await escolher("w"), false, "versão que não está em conferência");
+  assert.equal(await escolher("y"), true);
+  assert.equal((await ler()).conferencias["nota:1"].vale, "y");
+  assert.deepEqual((await db.query("select ie from xml_pastas_pendentes()")).rows, [{ ie: "160100003" }], "a escolha pede o recálculo");
+  assert.equal(await decidir([{ id }], { versao }), false, "calculada antes da escolha");
+  assert.equal(await decidir([{ id }], { tarefa: null }), true, "o recálculo não depende de pedido");
+  assert.equal(await um("select count(*)::int from xml_pastas_pendentes()"), 0);
+  assert.equal(await decidir([{ id }], { tarefa: null }), false, "já aplicada");
+  await decidir([{ id }], { conferencias: { "nota:1": [v1, v2] } });
+  assert.equal((await ler()).conferencias["nota:1"].vale, "y");
+  await decidir([{ id }], { conferencias: { "nota:1": [v1, v2, v3] } });
+  assert.equal((await ler()).conferencias["nota:1"].vale, null);
+});
+
+test("só o robô lê e grava, pelas funções", async () => {
   await decidir([arquivo("1.zip", [1])], { conferencias: { "nota:1": [1, 2] } });
-  const tabelas = ["xml_pastas_entrega", "xml_pasta_meses", "xml_publicacoes", "xml_pasta_conferencias"];
-  for (const [uid, esperado] of [[ANA, [1, 1, 1, 1]], [BIA, [1, 0, 0, 0]], ["", [0, 0, 0, 0]]]) {
-    await db.exec(`set t.uid='${uid}'; set role authenticated`);
+  const tabelas = ["xml_pastas_entrega", "xml_pasta_meses", "xml_publicacoes", "xml_pasta_conferencias", "xml_pastas_drive", "xml_publicadores"];
+  for (const papel of ["authenticated", "anon", "service_role"]) {
+    await db.exec(`set t.uid='${ANA}'; set role ${papel}`);
     try {
-      const visto = [];
-      for (const t of tabelas) visto.push(await um(`select count(*)::int from ${t}`));
-      assert.deepEqual(visto, esperado, uid);
-      for (const t of [...tabelas, "xml_publicadores"]) await assert.rejects(db.query(`delete from ${t}`), /permission denied/);
-      await assert.rejects(db.query("select * from xml_publicadores"), /permission denied/);
+      for (const t of tabelas) for (const sql of [`select * from ${t}`, `delete from ${t}`]) await assert.rejects(db.query(sql), /permission denied/, `${papel}: ${sql}`);
+      await assert.rejects(db.query("select xml_publicador_travar($1,$2)", [A, reserva]), /permission denied/);
+      if (papel === "service_role") { assert.ok(await ler()); continue; }
       await assert.rejects(db.query("select xml_publicador_reservar($1)", [A]), /permission denied/);
       await assert.rejects(db.query("select * from xml_pastas_pendentes()"), /permission denied/);
+      await assert.rejects(ler(), /permission denied/);
     } finally { await db.exec("reset role; reset t.uid"); }
   }
-  await db.exec("set role service_role");
-  try {
-    assert.ok(await ler());
-    await assert.rejects(db.query("select xml_publicador_travar($1,$2)", [A, reserva]), /permission denied/);
-    await assert.rejects(db.query("update xml_publicacoes set estado='publicada'"), /permission denied/);
-  } finally { await db.exec("reset role"); }
 });

@@ -55,6 +55,8 @@ O que já pode ser feito é o ensaio da parada:
 
 Com o banco fora do ar, nada é copiado. Robô anterior a esta versão não conhece a rota: atualizar robô e `drive.sh` antes do passo 1 e não voltar de versão com a rota gravada. Não reaplicar sozinha uma migração anterior que recrie `xml_entrega_autorizar`: ela desfaz a pausa.
 
+**Se os bytes separados se perderem** (disco da VPS perdido no meio de uma troca), a pasta fica com a mudança começada. O publicador os separa de novo a partir do acervo. Sem o acervo, pedir a coleta da competência outra vez. Se a SEFAZ devolver um ZIP com outros bytes, não apagar linhas de `xml_publicacoes`: conferir no Drive o que já entrou e acertar o registro com a engenharia. Nada foi retirado do Drive nesse estado.
+
 No banco descartável, exporte o resultado abaixo em JSON para a entrada padrão. Substitua o UUID pelo do piloto. Restrinja a saída ao laboratório, pois os caminhos identificam empresas.
 
 ```sql

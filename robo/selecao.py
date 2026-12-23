@@ -42,6 +42,18 @@ class Item:
     situacao: str = ""
     recebido_em: str = ""
 
+    @property
+    def versao(self) -> str:
+        """Identifica a versão numa conferência: duas podem ter o mesmo conteúdo e situações diferentes."""
+        return hashlib.sha256("|".join((self.conteudo, str(self.qualidade), self.situacao, self.recebido_em)).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Escolha:
+    """A LotiVisse conferiu `vistas` e disse qual vale. Versão que não está entre elas volta para conferência."""
+    vale: Item
+    vistas: tuple[Item, ...]
+
 
 @dataclass(frozen=True)
 class Lido:
@@ -54,10 +66,14 @@ class Lido:
     de_fora: int                                            # XMLs de outra empresa ou competência
     repetidos: int
     nao_fiscais: tuple[str, ...]                            # anexos que não são XML legível: só geram aviso
+    xmls_divergentes: Mapping[tuple[str, str], bytes] = field(default_factory=dict, repr=False)  # (item, versão)
 
     @property
     def limpo(self) -> bool:
         return bool(self.itens) and not (self.divergentes or self.de_fora or self.repetidos)
+
+    def xml(self, item: Item) -> bytes:
+        return self.xmls[item.id] if self.itens.get(item.id) == item else self.xmls_divergentes[item.id, item.versao]
 
 
 @dataclass(frozen=True)
@@ -128,6 +144,7 @@ def ler(dados: bytes, nome: str, servico: str, competencia: str, pertence: Calla
     itens: dict[str, Item] = {}
     xmls: dict[str, bytes] = {}
     divergentes: dict[str, tuple[Item, ...]] = {}
+    xmls_divergentes: dict[tuple[str, str], bytes] = {}
     de_fora = repetidos = 0
     nao_fiscais = []
     try:
@@ -150,21 +167,28 @@ def ler(dados: bytes, nome: str, servico: str, competencia: str, pertence: Calla
             repetidos += 1
             relacao = "divergente" if anterior is None else comparar(anterior, item)
             if relacao == "divergente":
-                versoes = divergentes.get(item.id) or (itens.pop(item.id),)
-                xmls.pop(item.id, None)
+                if anterior is not None:
+                    divergentes[item.id] = (itens.pop(item.id),)
+                    xmls_divergentes[item.id, anterior.versao] = xmls.pop(item.id)
+                versoes = divergentes[item.id]
+                xmls_divergentes.setdefault((item.id, item.versao), conteudo)
                 divergentes[item.id] = versoes if item in versoes else (*versoes, item)
             elif relacao == "melhor":
                 itens[item.id], xmls[item.id] = item, conteudo
     except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, OSError, RuntimeError, NotImplementedError) as erro:
         raise Ilegivel(f"{nome}: {type(erro).__name__}") from erro
-    return Lido(hashlib.sha256(dados).hexdigest(), servico, itens, xmls, divergentes, de_fora, repetidos, tuple(nao_fiscais))
+    return Lido(hashlib.sha256(dados).hexdigest(), servico, itens, xmls, divergentes, de_fora, repetidos, tuple(nao_fiscais),
+                xmls_divergentes)
 
 
 # ------------------------------------------------------------------------------------------------------------ decisão
-def comparar(atual: Item, novo: Item, vale: str | None = None) -> str:
-    """O item novo diante do atual: igual, melhor, pior ou divergente. `vale`: conteúdo escolhido numa conferência."""
-    if atual.conteudo != novo.conteudo and vale in (atual.conteudo, novo.conteudo):
-        return "melhor" if novo.conteudo == vale else "pior"
+def comparar(atual: Item, novo: Item, escolha: Escolha | None = None) -> str:
+    """O item novo diante do atual: igual, melhor, pior ou divergente."""
+    if escolha and atual.conteudo != novo.conteudo:
+        if novo.conteudo == escolha.vale.conteudo:
+            return "melhor"
+        if atual.conteudo == escolha.vale.conteudo and novo.conteudo in {v.conteudo for v in escolha.vistas}:
+            return "pior"
     if MONTADO in (atual.qualidade, novo.qualidade) and atual.qualidade != novo.qualidade:
         return "melhor" if novo.qualidade > atual.qualidade else "pior"  # XML montado só cede o lugar ao original
     if atual.conteudo != novo.conteudo:
@@ -179,15 +203,23 @@ def comparar(atual: Item, novo: Item, vale: str | None = None) -> str:
         return "pior"
     if atual.recebido_em and novo.recebido_em and atual.recebido_em != novo.recebido_em:
         return "melhor" if novo.recebido_em > atual.recebido_em else "pior"
-    return "divergente"
+    if escolha and novo.versao == escolha.vale.versao:
+        return "melhor"
+    return "pior" if escolha and atual.versao == escolha.vale.versao and novo in escolha.vistas else "divergente"
 
 
-def receber(publicados: Sequence[Publicado], novo: Lido, vale: Mapping[str, str] | None = None) -> Decisao:
-    """Como fica a pasta com o arquivo novo. `vale`: {item: conteúdo} das conferências já resolvidas pela LotiVisse."""
+def receber(publicados: Sequence[Publicado], novo: Lido, vale: Mapping[str, Escolha] | None = None) -> Decisao:
+    """Como fica a pasta com o arquivo novo. `vale`: as conferências já resolvidas pela LotiVisse, por item."""
     vale = vale or {}
+    # Versões da mesma nota dentro do próprio arquivo, todas já conferidas: entra a escolhida
+    conferidos = {i: next((v for v in versoes if v.versao == vale[i].vale.versao), None) for i, versoes in novo.divergentes.items()
+                  if i in vale and set(versoes) <= set(vale[i].vistas)}
+    itens = {**novo.itens, **{i: v for i, v in conferidos.items() if v}}
     na_pasta = {item.id: (publicado, item) for publicado in publicados for item in publicado.itens}
-    relacao = {i: comparar(na_pasta[i][1], item, vale.get(i)) if i in na_pasta else "novo" for i, item in novo.itens.items()}
-    conferencia = dict(novo.divergentes) | {i: (na_pasta[i][1], novo.itens[i]) for i, r in relacao.items() if r == "divergente"}
+    relacao = {i: comparar(na_pasta[i][1], item, vale.get(i)) if i in na_pasta else "novo" for i, item in itens.items()}
+    conferencia = ({i: versoes for i, versoes in novo.divergentes.items() if i not in conferidos}
+                   | {i: (na_pasta[i][1], itens[i]) for i, r in relacao.items() if r == "divergente"})
+    conferencia = {i: tuple(dict.fromkeys((*(vale[i].vistas if i in vale else ()), *versoes))) for i, versoes in conferencia.items()}
     so_eventos = not any(i.startswith("nota:") for i in (*novo.itens, *novo.divergentes))
     ausentes = () if so_eventos else tuple(sorted(
         i for i, (publicado, _) in na_pasta.items()
@@ -202,13 +234,14 @@ def receber(publicados: Sequence[Publicado], novo: Lido, vale: Mapping[str, str]
     elif novo.limpo and not colide:
         final = [*restantes, Publicado(novo.sha256, novo.servico, False, tuple(novo.itens.values()))]
     else:
-        final = _completar_com_soltos(publicados, novo, relacao)
+        final = _completar_com_soltos(publicados, novo, itens, relacao)
     decisao = Decisao(tuple(final), tuple(p for p in publicados if p not in final), conferencia, ausentes)
     _conferir(publicados, decisao, vale)
     return decisao
 
 
-def _completar_com_soltos(publicados: Sequence[Publicado], novo: Lido, relacao: Mapping[str, str]) -> list[Publicado]:
+def _completar_com_soltos(publicados: Sequence[Publicado], novo: Lido, itens: Mapping[str, Item],
+                          relacao: Mapping[str, str]) -> list[Publicado]:
     """O arquivo novo não pode sair inteiro: entram soltos só os itens que faltam. Nota que melhorou e está dentro de um
     ZIP publicado: o ZIP não pode ser recomposto, então ele sai e as notas dele ficam soltas (PO-78-22, D03)."""
     final = []
@@ -216,12 +249,12 @@ def _completar_com_soltos(publicados: Sequence[Publicado], novo: Lido, relacao: 
         if not any(relacao.get(item.id) == "melhor" for item in p.itens):
             final.append(p)
             continue
-        final += [Publicado(novo.sha256, novo.servico, True, (novo.itens[item.id],)) if relacao.get(item.id) == "melhor"
+        final += [Publicado(novo.sha256, novo.servico, True, (itens[item.id],)) if relacao.get(item.id) == "melhor"
                   else Publicado(p.origem, p.servico, True, (item,)) for item in p.itens]
-    return final + [Publicado(novo.sha256, novo.servico, True, (novo.itens[i],)) for i, r in relacao.items() if r == "novo"]
+    return final + [Publicado(novo.sha256, novo.servico, True, (itens[i],)) for i, r in relacao.items() if r == "novo"]
 
 
-def _conferir(antes: Sequence[Publicado], decisao: Decisao, vale: Mapping[str, str]) -> None:
+def _conferir(antes: Sequence[Publicado], decisao: Decisao, vale: Mapping[str, Escolha]) -> None:
     vezes = Counter(item.id for p in decisao.publicados for item in p.itens)
     if repetidos := [i for i, n in vezes.items() if n > 1]:
         raise SelecaoInconsistente(f"{len(repetidos)} nota(s) ficariam repetidas na pasta.")
