@@ -16,6 +16,7 @@ import sys
 import time
 from pathlib import Path
 
+import rotas_drive
 import suspensos
 import suspensos_banco
 from armazenamento import (PASTA_CONTEXTOS, PASTA_REGRAVADOS, IdentidadeArmazenamentoInvalida, arquivo_validado,
@@ -131,7 +132,9 @@ def atualizar(raiz: Path, remoto: str, exclusoes: Path, config: Path) -> int:
         except suspensos.ListaSuspensosInvalida as erro:
             log.warning("Atualização interrompida; o restante fica para o próximo ciclo: %s", erro)
             return 1
-        if suspenso:
+        com_rota = rotas_drive.ler(raiz)  # Spec 03 (02-F): nessa pasta só a entrega por tarefa escreve
+        atuais = {c: md5 for c, md5 in atuais.items() if not rotas_drive.contem(com_rota, c)}
+        if suspenso or not atuais:
             continue
         # O robô continua gravando: as versões são lidas depois do arquivo, senão a que acabou de sair seria estranha
         versoes = {**iniciais[org], **_registros(diag, fora).get(org, {})}

@@ -29,6 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import arquivos  # noqa: E402
+import rotas_drive  # noqa: E402
 import suspensos_banco  # noqa: E402
 from armazenamento import PASTA_CONTEXTOS, normalizar_id_contexto
 from entrega_drive import trava_publicacao, PublicacaoOcupada
@@ -160,6 +161,8 @@ def aplicar(remoto: str, raiz: Path, item: dict) -> str:
     org = _escritorio(raiz, item["origem"])
     if _escritorio(raiz, item["destino"]) != org:
         raise FalhaDrive("o destino pertence a outro escritório")
+    if org in rotas_drive.ler(raiz):  # 02-F: aqui só a entrega por tarefa escreve
+        raise FalhaDrive("a pasta do ATF deste escritório tem entrega própria no Drive")
     _autorizar(org)
     origem, destino = f"{remoto}/{item['origem']}", f"{remoto}/{item['destino']}"
     local = raiz / item["destino"]

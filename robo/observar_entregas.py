@@ -19,7 +19,7 @@ def observar(raiz: Path, org: str, entregas: list[dict]) -> dict:
     # Mesmos arquivos visíveis para a cópia, inclusive os que ainda não atingiram a idade mínima.
     arquivos = subprocess.run(
         ["rclone", "lsjson", str(atf.resolve()), "--recursive", "--files-only", "--hash", "--hash-type", "MD5",
-         "--exclude", ".v2-*", "--exclude", "_diagnostico/**"],
+         "--exclude", ".v2-*", "--exclude", "_diagnostico/**", "--exclude", "/*/empresa.json"],
         check=True, capture_output=True, text=True,
     )
     registros = {(r["caminho"], r["md5"]): r for r in entregas if r["org_id"] == org}

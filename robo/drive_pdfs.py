@@ -414,11 +414,13 @@ def reconciliar(raiz: Path, destino: str) -> int:
     if not AGRUPADO_NFE_ATF:
         # Nada é retirado, movido ou apagado no Drive; os planos persistidos ficam como evidência (01-D, C1/C2).
         return 0
+    import rotas_drive
+    com_rota = rotas_drive.ler(raiz)
     erros = 0
     tipos_por_arquivo = {nome: tipo for tipo, nome in ARQUIVOS.items()}
     for candidato in (raiz / PASTA_CONTEXTOS).glob(f"*/*/sefaz_pb/*/*/{PASTA_ESTADO}/drive-*.json"):
         tipo = tipos_por_arquivo.get(candidato.name)
-        if not tipo:
+        if not tipo or rotas_drive.contem(com_rota, candidato.relative_to(raiz).as_posix()):
             continue
         empresa = candidato.parents[2]
         try:
@@ -459,6 +461,9 @@ def escrever_exclusoes_copia(raiz: Path, destino: Path) -> None:
     # PO-78-27: nada novo de escritório suspenso vai ao Drive pela cópia periódica (os arquivos ficam na VPS)
     import suspensos
     exclusoes.extend(suspensos.exclusoes(suspensos.suspensos_para_copia(raiz)))
+    # Spec 03 (02-F): a pasta com rota própria só recebe a entrega por tarefa
+    import rotas_drive
+    exclusoes.extend(rotas_drive.exclusoes(raiz))
     caminho = arquivo_validado(destino.parent, destino.name)
     publicar_arquivo(caminho, lambda temporario: temporario.write_text("".join(exclusoes), encoding="utf-8"))
 
@@ -487,6 +492,7 @@ def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path, config: 
     suspensão (35 dias antes dela até agora, C10-P2-02), para que o guardado durante a suspensão chegue ao Drive sem
     devolver o que o escritório retirou antes. Mantém --immutable/--checksum e as demais exclusões; o
     escritório só sai da lista depois de a cópia terminar. Devolve 1 se alguma cópia falhou (tenta de novo depois)."""
+    import rotas_drive
     import suspensos
     pendentes = suspensos.reativados_pendentes(raiz)
     if not pendentes:
@@ -517,7 +523,8 @@ def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path, config: 
         if org in fora:  # suspenso de novo: espera a próxima reativação
             continue
         filtro = arquivo_validado(diag, f"drive-reativado-{org}.filtro")
-        conteudo = "".join(regras + [f"+ /{PASTA_CONTEXTOS}/portal/org_{org}*/**\n", "- **\n"])
+        # as rotas são lidas de novo a cada escritório, como a suspensão (02-F)
+        conteudo = "".join([f"- {linha}" for linha in rotas_drive.exclusoes(raiz)] + regras + [f"+ /{PASTA_CONTEXTOS}/portal/org_{org}*/**\n", "- **\n"])
         publicar_arquivo(filtro, lambda temporario: temporario.write_text(conteudo, encoding="utf-8"))
         janela = suspensos.janela_do_reativado(raiz, org)
         if janela is None:

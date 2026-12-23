@@ -40,6 +40,17 @@ Com dados fictícios, um escritório ativo, uma empresa e uma competência da SE
 3. Implementar a exclusão da pasta pelo timer normal, retomada, reconciliação e ferramenta de ZIPs do desenho 02. Só trocar a rota quando a exclusão estiver confirmada e os arquivos sem registro estiverem explicados. Repetir a prova com o timer real do laboratório. O cancelado deve ficar fora, o autorizado chegar uma vez e outra origem continuar sendo atendida.
 4. Frente 04 cobre reenvio sem recaptura, conflitos de substituição, recibo e retenção. A janela de 35 dias do timer continua existindo. Na 05, revisar as correções integradas de lacunas, certificados e rodízio das reservas. Não considerar as frentes encerradas por este commit.
 
+### Trocar a rota da pasta `sefaz_pb` (só no laboratório ou no escritório de teste)
+
+Os itens 1 a 3 acima estão implementados. A prova está em `robo/tests/test_spec03_rota_drive.py`, com PostgreSQL e rclone locais e as linhas de `servidor/drive.sh`. Não há tela: a rota muda por SQL, feito pela LotiVisse.
+
+1. `update organizacoes set drive_rotas = '{"sefaz_pb": "preparando"}' where id = '<escritório>';` A partir daqui ninguém escreve nessa pasta: a entrega por tarefa espera e a cópia periódica a deixa de lado no ciclo seguinte do timer. As outras origens continuam.
+2. Esperar um ciclo do timer que **começou** depois do passo 1 e conferir a pasta em `_diagnostico/drive-exclusoes.txt`.
+3. Rodar o diagnóstico abaixo. Todo arquivo `sem_registro` precisa ter quem o entregue, porque a cópia periódica não o levará mais.
+4. Trocar para `"nova"`. Só a entrega por tarefa escreve, com autorização do banco antes de cada arquivo.
+
+Para desistir antes do passo 4, gravar `null`. Depois do passo 4 não há volta para a cópia periódica, que levaria o que foi cancelado: para interromper, usar `"pausada"` e, para retomar, `"nova"`. O banco recusa qualquer outra mudança. Com o banco fora do ar, nada é copiado. Robô anterior a esta versão não conhece a rota: atualizar robô e `drive.sh` antes do passo 1.
+
 No banco descartável, exporte o resultado abaixo em JSON para a entrada padrão. Substitua o UUID pelo do piloto. Restrinja a saída ao laboratório, pois os caminhos identificam empresas.
 
 ```sql
@@ -58,7 +69,7 @@ python robo/observar_entregas.py "$RAIZ_DE_TESTE" 00000000-0000-4000-8000-000000
 - Na consulta indisponível entre dois escritórios reativados, a base copiou 40 arquivos do segundo escritório, já suspenso. Depois da correção foram zero. O primeiro recebeu os 40. A ferramenta manual de ZIPs agora exige escritório identificado e ativo, e preserva o original se faltar confirmação do conteúdo no Drive.
 - Seleção de 52 casos Python e 71 verificações Node, incluindo os três testes de `95fa773`, repetição das 22h, motor e suporte com envio simulado. TypeScript e build do portal passaram. Chromium com 390 e 1440 px cobriu desistência, confirmação única, erro no cartão e recarga.
 - Para reproduzir, priorize `test_spec02_entrega_e2e_pg.py`, `test_spec01_po_78_30.py` (O13), `test_timer_sem_consulta.py`, `regressao-mutacao-db.test.cjs` e `sefaz-reprocessar-db.test.cjs`. Verifique se o PostgreSQL local está disponível antes de contabilizar os testes. Teste pulado não é evidência.
-- Em homologação autorizada, conferir a base e aplicar as migrações do PR até `20261224100000`. Depois, nesta ordem, `20261224120000` (monitores), `20261224140000` (data das notas e documentos sem leitura; também desfaz a `20261224110000`, onde ela chegou a ser aplicada) e `20261224150000` (aviso e ciência do salto da numeração, PO-78-37). Atualizar robô e reaplicar `servidor/drive.sh`, depois portal. Configurar `EMAIL_REMETENTE`, `BREVO_API_KEY` e `CRON_SECRET` no ambiente apropriado. O banco vem antes do portal, que lê colunas novas. Evitar versões misturadas.
+- Em homologação autorizada, conferir a base e aplicar as migrações do PR até `20261224100000`. Depois, nesta ordem, `20261224120000` (monitores), `20261224140000` (data das notas e documentos sem leitura; também desfaz a `20261224110000`, onde ela chegou a ser aplicada), `20261224150000` (aviso e ciência do salto da numeração, PO-78-37) e `20261224160000` (rota do Drive; sem rota gravada, nada muda). Atualizar robô e reaplicar `servidor/drive.sh`, depois portal. Configurar `EMAIL_REMETENTE`, `BREVO_API_KEY` e `CRON_SECRET` no ambiente apropriado. O banco vem antes do portal, que lê colunas novas. Evitar versões misturadas.
 - Limite conhecido dos monitores por numeração (NFC-e e NF-e emitidas): se o emissor salta mais de 5 números para a frente, as notas depois do salto só são achadas quando o escritório informa uma nota delas como referência. A tela não tem como avisar, porque o robô ainda não sabe do salto. Pela PO-78-37, um trecho de mais de 100 números sem nota é consultado uma vez: se uma loja emitir mais de 100 notas seguidas em contingência e elas chegarem à SEFAZ depois dessa consulta, só são achadas quando o escritório informa a última. Uma nota isolada com mês anterior ao teto da PO-78-19 no meio da numeração encerra a busca do intervalo, sem aviso. O que a SVRS responde a chaves antigas e a números com 999 só a homologação mostra.
 - V08 pendente. Não houve acesso a ATF, Supabase, VPS, Drive, e-mail ou Domínio reais de clientes. O preview do portal sozinho não valida a entrega fiscal.
 

@@ -18,6 +18,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+import rotas_drive
 import suspensos
 
 log = logging.getLogger("suspensos_banco")
@@ -45,7 +46,7 @@ def _configuracao(caminho: Path) -> tuple[str, str]:
     return url, chave
 
 
-def consultar(url: str, chave: str) -> tuple[list[str], list[str]]:
+def _pedidor(url: str, chave: str):
     abrir = urllib.request.build_opener(_SemRedirecionamento()).open
     cabecalhos = {"apikey": chave, "Prefer": "count=exact"}
     if not chave.startswith("sb_"):  # chave antiga (JWT), como em Portal
@@ -56,7 +57,26 @@ def consultar(url: str, chave: str) -> tuple[list[str], list[str]]:
         with abrir(pedido, timeout=PRAZO_CONEXAO) as resposta:
             return json.loads(resposta.read()), resposta.headers.get("Content-Range", "")
 
-    return suspensos.ler_situacao(pedir)
+    return pedir
+
+
+def consultar(url: str, chave: str) -> tuple[list[str], list[str]]:
+    return suspensos.ler_situacao(_pedidor(url, chave))
+
+
+def consultar_rotas(url: str, chave: str):
+    """Quem tem rota própria no Drive (Spec 03, 02-F). None: o banco ainda não tem a coluna."""
+    pedir = _pedidor(url, chave)
+
+    def pedir_rotas(params: dict[str, str]):
+        try:
+            return pedir(params)
+        except urllib.error.HTTPError as erro:
+            if erro.code == 400 and json.loads(erro.read()).get("code") == "42703":  # coluna inexistente
+                return None
+            raise
+
+    return rotas_drive.ler_banco(pedir_rotas)
 
 
 def _esgotado(*_):
@@ -87,11 +107,13 @@ def atualizar(raiz: Path, config: Path) -> bool:
         signal.alarm(PRAZO_TOTAL)
         try:
             fora, ativos = consultar(url, chave)
+            rotas = consultar_rotas(url, chave)
         finally:
             signal.alarm(0)
         suspensos.gravar(raiz, fora, agora=inicio, ativos=ativos)
+        rotas_drive.gravar(raiz, rotas)
     except Exception as erro:  # só o tipo e o código: a mensagem de terceiros pode trazer endereço ou cabeçalho
-        detalhe = str(erro) if isinstance(erro, (ConsultaInvalida, suspensos.ListaIncompleta)) else type(erro).__name__
+        detalhe = str(erro) if isinstance(erro, (ConsultaInvalida, suspensos.ListaIncompleta, rotas_drive.RotasInvalidas)) else type(erro).__name__
         if isinstance(erro, urllib.error.HTTPError):
             detalhe = f"HTTP {erro.code}"
         log.warning("Escritórios suspensos não conferidos no banco (envio adiado): %s", detalhe)
