@@ -86,20 +86,27 @@ export async function avisosDaNumeracao(supabase: SupabaseClient, tabela: "xml_n
     return ((data ?? []) as { numero: number }[]).map((n) => n.numero);
   };
   const pares = await Promise.all(series.map(async (s): Promise<[string, AvisoSerie]> => {
-    const doMes = notas.filter((n) => Number(n.serie) === Number(s.serie) && !n.reaproveitada).map((n) => n.numero);
-    if (!doMes.length) return [s.serie, { semNotas: null, naoProcurado: null }];
-    const primeira = doMes.reduce((a, b) => Math.min(a, b));
+    const doMes = notas.filter((n) => Number(n.serie) === Number(s.serie));
+    // a fora da sequência foi procurada como as outras; só não diz onde a numeração do mês começa
+    const emOrdem = doMes.filter((n) => !n.reaproveitada).map((n) => n.numero);
+    if (!emOrdem.length) return [s.serie, { semNotas: null, naoProcurado: null }];
+    const primeira = emOrdem.reduce((a, b) => Math.min(a, b));
     const anterior = await ler(s.serie, daSerie(s.serie).lt("emissao", inicio).lt("numero", primeira).order("numero", { ascending: false }).limit(1));
-    let conhecidos = [...anterior, ...doMes];
-    let naoProcurado = intervaloNaoProcurado(conhecidos, s.vagos);
-    // nota de outro mês no meio da numeração também foi procurada: confere antes de avisar
-    for (let i = 0; naoProcurado && i < 20; i++) {
-      const outras = await ler(s.serie, daSerie(s.serie).gte("numero", naoProcurado[0]).lte("numero", naoProcurado[1]).order("numero").limit(1000));
-      if (!outras.length) break;
-      conhecidos = [...conhecidos, ...outras];
-      naoProcurado = intervaloNaoProcurado(conhecidos, s.vagos);
+    const inicioFaixa = anterior[0] ?? primeira;
+    const conhecidos = new Set([inicioFaixa, ...doMes.map((n) => n.numero).filter((n) => n >= inicioFaixa)]);
+    let naoProcurado = intervaloNaoProcurado([...conhecidos], s.vagos);
+    if (naoProcurado) {
+      // nota de outro mês no meio da numeração também foi procurada: lê a faixa inteira antes de avisar
+      const fim = [...conhecidos].reduce((a, b) => Math.max(a, b));
+      for (let de = inicioFaixa + 1; de < fim;) {
+        const pagina = await ler(s.serie, daSerie(s.serie).gte("numero", de).lte("numero", fim).order("numero").limit(1000));
+        if (!pagina.length) break;
+        pagina.forEach((n) => conhecidos.add(n));
+        de = pagina[pagina.length - 1] + 1;
+      }
+      naoProcurado = intervaloNaoProcurado([...conhecidos], s.vagos);
     }
-    return [s.serie, { semNotas: intervaloSemNotas(s.menor_consultado, doMes, anterior.length > 0), naoProcurado }];
+    return [s.serie, { semNotas: intervaloSemNotas(s.menor_consultado, emOrdem, anterior.length > 0), naoProcurado }];
   }));
   return Object.fromEntries(pares);
 }

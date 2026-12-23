@@ -260,14 +260,51 @@ def test_pausa_antes_de_procurar_o_intervalo_nao_o_esquece():
     assert s.conhecidos == set(range(1, 206))
 
 
+def _rodada_unica(svrs, conhecidos, ref, **serie):
+    return nfce.monitorar(_cliente(svrs, 500), {"org_id": ORG, "cnpj": "11222333000181", "danfe": False, "conhecidos": {"001": conhecidos},
+        "series": [{"serie": "001", "chave_referencia": chave(ref, "2611"), "maior_numero": ref, "menor_consultado": 1, "vagos": [], **serie}]},
+        "/tmp", {})
+
+
 def test_rodada_que_acaba_em_silencio_confirma_o_servico_antes_de_dar_por_concluida():
     svrs = SvrsSeries({("001", n): chave(n, "2611") for n in range(1, 21)})
-    portal, conhecidos, _ = _rodadas(svrs, {"001": chave(20, "2611")}, range(1))
-    svrs.forcado.update({("001", n): "108" for n in (20, 25)})  # 21 a 24 vazios; a última resposta e a referência falham
-    def rodada():
-        return nfce.monitorar(_cliente(svrs, 500), {"org_id": ORG, "cnpj": "11222333000181", "danfe": False,
-            "series": [dict(portal["001"])], "conhecidos": {"001": sorted(conhecidos["001"])}}, "/tmp", {})
-    r = rodada()
-    assert r.status == "erro" and r.espera_minutos == 61
-    svrs.forcado.pop(("001", 20))
-    assert rodada().status == "ok"
+    normal = svrs.post
+    def cai_na_quinta(url, data, headers, timeout):  # 21 a 24 vazios; da 5ª consulta em diante o serviço está fora
+        if len(svrs.pedidos) >= 4:
+            svrs.forcado.update({("001", n): "108" for n in range(1, 30)})
+        return normal(url, data, headers, timeout)
+    svrs.post = cai_na_quinta
+    r = _rodada_unica(svrs, list(range(1, 21)), 20)
+    assert r.status == "erro" and r.espera_minutos == 61 and len(svrs.pedidos) == 6
+    svrs.post = normal
+    svrs.forcado.clear()
+    assert _rodada_unica(svrs, list(range(1, 21)), 20).status == "ok"
+
+
+def test_referencia_e_outro_numero_que_nunca_respondem_nao_param_a_empresa():
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in range(1, 21)})
+    svrs.forcado.update({("001", 20): "999", ("001", 25): "999"})
+    assert _rodada_unica(svrs, list(range(1, 21)), 20).status == "ok"
+    svrs.forcado[("001", 24)] = "999"
+    assert _rodada_unica(svrs, list(range(1, 21)), 20).status == "ok"
+
+
+def test_intervalo_para_na_nota_mais_antiga_que_duas_competencias():
+    """PO-78-19: a atual e as duas anteriores. Empresa parada em agosto (nº 200) e religada em dezembro."""
+    mes = lambda n: "2608" if n <= 1000 else "2609" if n <= 2000 else "2610" if n <= 2400 else "2611" if n <= 2800 else "2612"  # noqa: E731
+    svrs = SvrsSeries({("001", n): chave(n, mes(n)) for n in range(1, 3001)})
+    s = nfce.EstadoSerie("001", chave(3000, "2612"), 200, 1, [], set(range(1, 201)), mes_anterior=True)
+    hoje = date(2026, 12, 10)
+    def rodar():
+        for _ in range(40):
+            try:
+                return nfce.descobrir(_cliente(svrs, 150), s, 300, 5, hoje=hoje)
+            except nfce.Pausa:
+                continue
+        raise AssertionError("a busca não terminou")
+    rodar()
+    assert s.conhecidos == {*range(1, 201), *range(2000, 3001)} and s.vagos == []
+    assert len(svrs.pedidos) <= 1001 + 7 * 5  # os números até o teto e as notas novas de cada uma das 7 rodadas
+    antes = len(svrs.pedidos)
+    rodar()
+    assert len(svrs.pedidos) - antes == 5, "voltou a procurar o que ficou de fora do teto"

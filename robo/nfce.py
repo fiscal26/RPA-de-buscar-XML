@@ -76,8 +76,9 @@ LIMITE_INCONCLUSIVAS = 3  # respostas inconclusivas SEGUIDAS (de números ou cha
 
 
 def servico_responde(cliente) -> bool:
-    """Consulta a nota de referência da série, que é conhecida: qualquer resposta que não seja falha do serviço serve."""
-    return cliente.situacao(cliente.referencia).cstat not in TRANSITORIAS
+    """Repete a última consulta que a SVRS respondeu nesta rodada; sem nenhuma, usa a nota de referência, que é conhecida.
+    Qualquer resposta que não seja falha do serviço serve."""
+    return cliente.situacao(cliente.ultima_respondida or cliente.referencia).cstat not in TRANSITORIAS
 
 
 def exigir_conclusiva(r, o_que: str, cliente) -> bool:
@@ -88,9 +89,9 @@ def exigir_conclusiva(r, o_que: str, cliente) -> bool:
     if r.chave or r.cstat not in TRANSITORIAS:
         cliente.inconclusivas = 0
         return False
-    cliente.inconclusivas = getattr(cliente, "inconclusivas", 0) + 1
-    if cliente.inconclusivas == LIMITE_INCONCLUSIVAS - 1 and getattr(cliente, "referencia", ""):
-        # a última consulta antes de parar é a da nota de referência: se vem resposta, o problema é só destes números, que
+    cliente.inconclusivas = cliente.inconclusivas + 1
+    if cliente.inconclusivas == LIMITE_INCONCLUSIVAS - 1 and cliente.referencia:
+        # a última consulta antes de parar é uma que a SVRS sabe responder: se vem resposta, o problema é só destes números, que
         # ficam registrados; se não, é o serviço. A cota até parar continua a mesma
         cliente.inconclusivas = 0 if servico_responde(cliente) else LIMITE_INCONCLUSIVAS
     if cliente.inconclusivas >= LIMITE_INCONCLUSIVAS:
@@ -105,7 +106,7 @@ def exigir_conclusiva(r, o_que: str, cliente) -> bool:
 def confirmar_fim(cliente) -> None:
     """A rodada acabou com a SVRS em silêncio: antes de dar por concluída, confere se o serviço está no ar. Se não está, a
     rodada termina como falha e volta em uma hora, em vez de esperar o dia seguinte."""
-    if getattr(cliente, "inconclusivas", 0) and getattr(cliente, "referencia", "") and not servico_responde(cliente):
+    if cliente.inconclusivas and cliente.referencia and not servico_responde(cliente):
         raise Inconclusiva("a SVRS parou de responder no fim da consulta; a consulta recomeça deste ponto")
 
 
@@ -169,6 +170,8 @@ class ClienteSvrs:
         self.dormir = dormir
         self.consultas = 0
         self.inconclusivas = 0  # respostas inconclusivas seguidas (ver exigir_conclusiva)
+        self.referencia = ""  # nota conhecida da empresa, para saber se o serviço está no ar (ver servico_responde)
+        self.ultima_respondida = ""
 
     def consultar(self, chave: str) -> Resposta:
         if self.consultas >= self.limite:
@@ -189,7 +192,10 @@ class ClienteSvrs:
             raise ErroNfce(f"sem contato com {self.SERVICO}: {e}") from e
         if r.status_code in (403, 429, 503):
             raise Pausa(f"{self.SERVICO} recusou a consulta (HTTP {r.status_code})")
-        return ler_resposta(r.content, chave)
+        resposta = ler_resposta(r.content, chave)
+        if resposta.chave or resposta.cstat not in TRANSITORIAS:
+            self.ultima_respondida = chave
+        return resposta
 
     def achar(self, base: str, serie: str, numero: int) -> Resposta:
         """Procura o número na série: a chave verdadeira vem na rejeição 613/562 (ou é a própria, por acaso)."""
@@ -299,11 +305,17 @@ def vagos_a_reconsultar(s: EstadoSerie, hoje: date) -> list[int]:
     return saida
 
 
+def competencia_mais_antiga(hoje: date) -> str:
+    """AAMM da competência mais antiga que a busca alcança: a atual e as duas anteriores (PO-78-19)."""
+    meses = hoje.year * 12 + hoje.month - 1 - 2
+    return f"{meses // 12 % 100:02d}{meses % 12 + 1:02d}"
+
+
 def intervalo_abaixo_da_referencia(s: EstadoSerie, minimo: int) -> list[int]:
     """Números entre a referência e a nota conhecida mais antiga que nunca foram olhados (não são nota nem vago): sobram
     quando a referência é trocada depois de um salto da numeração. Devolve o próximo intervalo, de cima para baixo, com no
-    máximo VAZIOS_ENTRE_REFERENCIAS números, e desiste depois de tantos números seguidos sem nota (o portal mostra o que
-    sobrou como não procurado). Lacuna de até `minimo` números é ignorada."""
+    máximo VAZIOS_ENTRE_REFERENCIAS números. Desiste depois de tantos números seguidos sem nota (o portal mostra o que
+    sobrou como não procurado) ou numa nota anterior ao teto de competências ("antiga"). Lacuna de até `minimo` números é ignorada."""
     if not s.conhecidos:
         return []
     piso, vagos = min(s.conhecidos), set(s.vagos)
@@ -317,6 +329,8 @@ def intervalo_abaixo_da_referencia(s: EstadoSerie, minimo: int) -> list[int]:
         if len(achado) > minimo:
             break
         achado = []
+        if s.vagos_estado.get(str(n), {}).get("antiga"):
+            return []
         if n in s.conhecidos:
             nota = n
         elif s.vagos_estado.get(str(n), {}).get("novo"):
@@ -373,6 +387,9 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             s.conhecidos.add(numero)
             vagos.discard(numero)
             nunca_consultado = (estado.pop(str(numero), None) or {}).get("novo")
+            if nunca_consultado and r.chave[2:6] < competencia_mais_antiga(hoje):
+                estado[str(numero)] = {"antiga": True}  # daqui para baixo a busca do intervalo não continua
+                vagos.difference_update([n for n in vagos if n < numero and estado.get(str(n), {}).get("novo")])
             if numero in antigos and not nunca_consultado:
                 s.reaproveitadas.add(numero)  # o emissor usou um número que estava vago
             return True
@@ -445,8 +462,9 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
                 mudos = [n for n in fila if estado.get(str(n), {}).get("inconclusiva")]
                 if mudos_da_rodada is None:
                     mudos_da_rodada = janela_rodizio(mudos, LIMITE_INCONCLUSIVAS - 1)
-                for numero in fila:
-                    if numero not in set(mudos):
+                novos = [n for n in reversed(fila) if estado.get(str(n), {}).get("novo")]  # de cima para baixo
+                for numero in [n for n in fila if n not in set(mudos) | set(novos)] + novos:
+                    if numero in vagos:
                         provar(numero)
             for numero in mudos_da_rodada:
                 provar(numero)
@@ -466,7 +484,7 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
                          if (not historico_completo or n > base or estado.get(str(n), {}).get("inconclusiva"))
                          and n < (s.maior_numero or 0))
         for chave_n in list(estado):
-            if int(chave_n) not in s.vagos:
+            if int(chave_n) not in s.vagos and not estado[chave_n].get("antiga"):
                 del estado[chave_n]
         for n in s.vagos:
             e = estado.setdefault(str(n), {"visto": hoje.isoformat()})
