@@ -20,7 +20,7 @@ log = logging.getLogger("robo_xml")
 VERSAO = 2
 PASTA_CONTEXTOS = "Arquivos por empresa v2"
 PASTA_REGRAVADOS = "regravados"  # em _diagnostico, um registro por empresa e origem
-VERSOES_REGRAVADAS = 20
+VERSOES_REGRAVADAS = 200  # o lote da NFS-e muda a cada coleta; a que está no Drive não pode sair do registro
 # Limite conservador para programas Windows sem suporte a caminhos longos.
 LIMITE_CAMINHO = 259
 RESERVA_ARQUIVOS = 80  # separadores, competência/serviço e nome do arquivo

@@ -161,12 +161,15 @@ def substituicao_pendente(pasta_mes: Path, tipo: str, relativo: str) -> bool:
     return bool(dados and (relativo in dados["em_reserva"] or relativo in dados["antigos"] and relativo in dados["ativos"]))
 
 
+# Spec 03 (B3-07): controles que o robô regrava a cada coleta; não são documentos do escritório (os mesmos em drive.sh)
+CONTROLES_INTERNOS = (f"/{PASTA_CONTEXTOS}/portal/*/*/*/empresa.json",
+                      f"/{PASTA_CONTEXTOS}/portal/*/*/*/Dossiê MEI/Faturamento MEI *.json")
 _SEM_LIMITE_DE_TEMPO = {"copy"}  # cópia de pasta inteira (reativados, C10-P1-01): o oneshot do timer não tem limite
 
 
-def _rclone(*args: str) -> str:
+def _rclone(*args: str, limite: int | None = 30) -> str:
     """Operações pontuais (lsjson, copyto, moveto, deletefile) com limite de 30 s; a cópia de pasta inteira sem limite."""
-    limite = None if args and args[0] in _SEM_LIMITE_DE_TEMPO else 30
+    limite = None if args and args[0] in _SEM_LIMITE_DE_TEMPO else limite
     return subprocess.run(["/usr/bin/rclone", *args], check=True, capture_output=True,
                           encoding="utf-8", timeout=limite).stdout
 
@@ -453,9 +456,6 @@ def escrever_exclusoes_copia(raiz: Path, destino: Path) -> None:
         mesmo_caminho = dados["ativos"].keys() & dados["antigos"].keys()
         for caminho in sorted(reservados | mesmo_caminho):
             exclusoes.append(f"/{mes}/{caminho}\n")
-    # Spec 03 (B3-07): controles internos do robô, regravados a cada coleta, não são documentos do escritório
-    exclusoes += [f"/{PASTA_CONTEXTOS}/portal/*/*/*/empresa.json\n",
-                  f"/{PASTA_CONTEXTOS}/portal/*/*/*/Dossiê MEI/Faturamento MEI *.json\n"]
     # PO-78-27: nada novo de escritório suspenso vai ao Drive pela cópia periódica (os arquivos ficam na VPS)
     import suspensos
     exclusoes.extend(suspensos.exclusoes(suspensos.suspensos_para_copia(raiz)))
@@ -498,6 +498,7 @@ def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path, config: 
     regras = [f"- {linha.strip()}\n" for linha in arquivo_exclusoes.read_text(encoding="utf-8").splitlines()
               if linha.strip() and not suspensos.e_exclusao_de_suspensao(linha.strip())]
     regras += ["- _diagnostico/**\n", "- .v2-*\n"]
+    regras += [f"- {padrao}\n" for padrao in CONTROLES_INTERNOS]
     diag = criar_subpasta_validada(raiz, "_diagnostico")
     falhou = 0
     for org in pendentes:

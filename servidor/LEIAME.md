@@ -143,8 +143,13 @@ RPA XML LotiVisse/
 Com a configuração do Drive instalada, as tarefas fiscais do ATF ficam em **Aguardando o Drive** até o robô conferir os
 arquivos no destino. Em caso de falha, o robô reaproveita a coleta e tenta novamente. Um caminho ocupado por outro
 conteúdo fica pendente para conferência. A cópia periódica também preserva arquivos preexistentes com conteúdo diferente.
-Ao atualizar a VPS, reaplique `drive.sh` para que a cópia periódica e a entrega do ATF usem a mesma trava e reinicie
-o serviço do robô de XML para que ele carregue a configuração da entrega. A tentativa da tarefa precisa continuar válida
+Arquivos que o robô refaz com o mesmo nome (lote e planilhas da NFS-e, nota que ganhou protocolo, PDFs dos monitores) são
+atualizados no Drive só quando o que está lá é uma versão gravada pelo próprio robô. O que o escritório alterou fica como
+está e aparece no log da unidade.
+
+Ao atualizar a VPS, siga esta ordem, sem pular a espera: (1) atualize o código; (2) reinicie o serviço do robô de XML; (3) espere
+um ciclo completo do envio antigo terminar, para o Drive ficar igual ao servidor; (4) rode `drive.sh`, que instala o envio novo
+com a mesma trava da entrega do ATF. Trocar a ordem deixa preso no Drive o que o robô antigo regravou depois do último envio. A tentativa da tarefa precisa continuar válida
 para que o robô retome a entrega. A importação na Domínio é validada separadamente em homologação.
 
 ### Dar a cada escritório só a pasta dele

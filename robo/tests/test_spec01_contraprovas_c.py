@@ -206,8 +206,11 @@ def test_cp_k4d_nota_que_ganha_protocolo_depois_de_copiada_fica_superada_no_driv
     for refeito in (arquivo, arquivo.with_suffix(".pdf")):
         antes = refeito.stat().st_mtime - 600  # a rotina espera 2 min, como a cópia periódica
         os.utime(refeito, (antes, antes))
+        no_drive = destino / refeito.relative_to(raiz)  # a primeira versão foi gravada antes
+        os.utime(no_drive, (antes - 600, antes - 600))
     # Spec 03: o passo da unidade que atualiza o regravado vem antes da cópia (servidor/drive.sh)
-    assert drive_regravados.atualizar(raiz, str(destino), exclusoes) == 0
+    monkeypatch.setattr(drive_regravados.suspensos_banco, "atualizar", lambda *_: True)
+    assert drive_regravados.atualizar(raiz, str(destino), exclusoes, raiz / "config.json") == 0
     segunda = _timer_periodico(raiz, destino, exclusoes)
     assert segunda.returncode == 0
     rel = arquivo.relative_to(raiz)

@@ -6,7 +6,7 @@ refeitos no mesmo nome: a versão antiga ficava no Drive para sempre. Aqui, um a
 que está no Drive é uma versão que o próprio robô gravou (registro de armazenamento.registrar_versao_anterior). O que
 o escritório alterou fica como está, e o que ele apagou não é recriado por esta rotina.
 
-Uso, sob a trava da publicação: drive_regravados.py <raiz dos arquivos> <pasta do Drive> <exclusões da cópia>"""
+Uso, sob a trava da publicação: drive_regravados.py <raiz dos arquivos> <pasta do Drive> <exclusões da cópia> <config.json>"""
 from __future__ import annotations
 
 import json
@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import suspensos
+import suspensos_banco
 from armazenamento import (PASTA_CONTEXTOS, PASTA_REGRAVADOS, IdentidadeArmazenamentoInvalida, arquivo_validado,
                            criar_subpasta_validada, gravar_json_atomico, ler_regravados, md5_do_arquivo, publicar_arquivo,
                            subpasta_existente_validada)
@@ -25,7 +26,9 @@ from drive_pdfs import _rclone
 log = logging.getLogger("drive_regravados")
 CONFIRMADOS = "regravados-no-drive.json"
 IDADE_MINIMA = 120  # como o --min-age da cópia periódica: arquivo ainda sendo gravado espera o próximo ciclo
-POR_VEZ = 200  # consulta ao Drive em partes, para caber no limite de tempo do comando
+POR_VEZ = 25  # o Drive responde um arquivo por vez: parte pequena cabe no prazo e o que já andou não se perde
+PRAZO_DA_CONSULTA = 120
+FALHAS_SEGUIDAS = 3  # Drive fora do ar: para e deixa o resto para o próximo ciclo
 
 
 def _escritorio(relativo: str) -> str:
@@ -46,32 +49,28 @@ def _versao_local(raiz: Path, relativo: str) -> str | None:
 
 def _no_drive(lista: Path, remoto: str, caminhos: list[str]) -> dict[str, str]:
     """{caminho: assinatura} dos que existem no Drive."""
-    achados = {}
-    for i in range(0, len(caminhos), POR_VEZ):
-        _escrever(lista, caminhos[i:i + POR_VEZ])
-        saida = _rclone("lsjson", "-R", "--files-only", "--hash", "--hash-type", "MD5", "--drive-skip-shortcuts",
-                        "--files-from-raw", str(lista), remoto)
-        for item in json.loads(saida):
-            achados[item["Path"]] = {k.lower(): v for k, v in item.get("Hashes", {}).items()}.get("md5", "")
-    return achados
+    _escrever(lista, caminhos)
+    saida = _rclone("lsjson", "-R", "--files-only", "--hash", "--hash-type", "MD5", "--drive-skip-shortcuts",
+                    "--files-from-raw", str(lista), remoto, limite=PRAZO_DA_CONSULTA)
+    return {item["Path"]: {k.lower(): v for k, v in item.get("Hashes", {}).items()}.get("md5", "")
+            for item in json.loads(saida)}
 
 
 def _escrever(lista: Path, caminhos: list[str]) -> None:
     publicar_arquivo(lista, lambda temporario: temporario.write_text("".join(f"{c}\n" for c in caminhos), encoding="utf-8"))
 
 
-def _ler_confirmados(arquivo: Path) -> dict[str, str]:
+def _ler_confirmados(arquivo: Path, remoto: str) -> dict[str, str]:
+    """O que já foi conferido neste destino. Só evita consultas repetidas: sem ele, confere tudo de novo."""
     try:
         dados = json.loads(arquivo.read_text(encoding="utf-8"))
-        return {c: v for c, v in dados.items() if isinstance(v, str)}
-    except (OSError, ValueError, AttributeError):  # só evita consultas repetidas: sem ele, confere tudo de novo
+        return {c: v for c, v in dados["arquivos"].items() if isinstance(v, str)} if dados["destino"] == remoto else {}
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
         return {}
 
 
-def atualizar(raiz: Path, remoto: str, exclusoes: Path) -> int:
-    """Devolve 1 se algum escritório ficou para o próximo ciclo. Um escritório não interrompe os outros."""
-    diag = criar_subpasta_validada(raiz, "_diagnostico")
-    fora = {linha.strip() for linha in exclusoes.read_text(encoding="utf-8").splitlines()}
+def _registros(diag: Path, fora: set[str]) -> dict[str, dict[str, list[str]]]:
+    """{escritório: {caminho: versões que o robô substituiu}}, sem o que está fora da cópia periódica."""
     por_escritorio: dict[str, dict[str, list[str]]] = {}
     for registro in sorted((diag / PASTA_REGRAVADOS).glob("*.json")):
         try:
@@ -80,42 +79,76 @@ def atualizar(raiz: Path, remoto: str, exclusoes: Path) -> int:
                     por_escritorio.setdefault(_escritorio(relativo), {})[relativo] = versoes
         except ValueError as erro:
             log.warning("Arquivos regravados não conferidos: %s", erro)
+    return por_escritorio
+
+
+def _atualizar_parte(raiz: Path, remoto: str, lista: Path, org: str, versoes: dict[str, list[str]],
+                     atuais: dict[str, str]) -> dict[str, str]:
+    """Confere, copia e confere de novo. Devolve os que ficaram com a versão atual no Drive."""
+    remotos = _no_drive(lista, remoto, sorted(atuais))
+    trocar = [c for c in sorted(atuais) if remotos.get(c) in versoes[c] and remotos[c] != atuais[c]]
+    alheios = [c for c in sorted(atuais) if c in remotos and remotos[c] != atuais[c] and c not in trocar]
+    if alheios:
+        log.warning("%d arquivo(s) do escritório %s têm no Drive um conteúdo que o robô não gravou (alterado pelo "
+                    "escritório?) e não foram atualizados: %s", len(alheios), org, "; ".join(alheios))
+    if trocar:
+        _escrever(lista, trocar)
+        # --update: o que o escritório editar entre a conferência e a cópia é mais novo e fica
+        _rclone("copy", str(raiz), remoto, "--files-from-raw", str(lista), "--update", "--checksum", "--no-traverse",
+                "--drive-skip-shortcuts")
+        remotos.update(_no_drive(lista, remoto, trocar))
+        feitos = sum(remotos.get(c) == atuais[c] for c in trocar)
+        log.log(logging.INFO if feitos == len(trocar) else logging.WARNING,
+                "Escritório %s: %d de %d arquivo(s) regravados atualizados no Drive.", org, feitos, len(trocar))
+    return {c: md5 for c, md5 in atuais.items() if remotos.get(c) == md5}
+
+
+def atualizar(raiz: Path, remoto: str, exclusoes: Path, config: Path) -> int:
+    """Devolve 1 se algo ficou para o próximo ciclo. Um escritório com problema não interrompe os outros."""
+    diag = criar_subpasta_validada(raiz, "_diagnostico")
+    fora = {linha.strip() for linha in exclusoes.read_text(encoding="utf-8").splitlines()}
     registro_drive = arquivo_validado(diag, CONFIRMADOS)
-    confirmados = _ler_confirmados(registro_drive)
-    todos = {relativo for arquivos in por_escritorio.values() for relativo in arquivos}
-    confirmados = {c: v for c, v in confirmados.items() if c in todos}
-    falhou = 0
-    for org, arquivos in sorted(por_escritorio.items()):
-        # A lista é relida antes de cada escritório: a cópia do anterior pode ter demorado (PO-78-28)
-        if org in set(suspensos.suspensos_para_copia(raiz) or []):
-            continue
-        atuais = {c: md5 for c in arquivos if (md5 := _versao_local(raiz, c)) and confirmados.get(c) != md5}
+    iniciais = _registros(diag, fora)
+    todos = {relativo for arquivos in iniciais.values() for relativo in arquivos}
+    confirmados = {c: v for c, v in _ler_confirmados(registro_drive, remoto).items() if c in todos}
+    falhou = seguidas = 0
+    for org in sorted(iniciais):
+        atuais = {c: md5 for c in iniciais[org] if (md5 := _versao_local(raiz, c)) and confirmados.get(c) != md5}
         if not atuais:
             continue
-        lista = arquivo_validado(diag, f"drive-regravados-{org}.lista")
+        # A cópia do escritório anterior pode ter demorado, e uma lista recente ainda pode ser anterior à suspensão:
+        # o banco é consultado antes de cada escritório, como na cópia dos reativados (PO-78-28 e 30).
         try:
-            remotos = _no_drive(lista, remoto, sorted(atuais))
-            trocar = [c for c in sorted(atuais) if remotos.get(c) in arquivos[c] and remotos[c] != atuais[c]]
-            alheios = [c for c in sorted(atuais) if c in remotos and remotos[c] != atuais[c] and c not in trocar]
-            if alheios:
-                log.warning("%d arquivo(s) do escritório %s têm no Drive um conteúdo que o robô não gravou (alterado pelo "
-                            "escritório?) e não foram atualizados: %s", len(alheios), org, "; ".join(alheios[:20]))
-            if trocar:
-                _escrever(lista, trocar)
-                _rclone("copy", str(raiz), remoto, "--files-from-raw", str(lista), "--checksum", "--no-traverse",
-                        "--drive-skip-shortcuts")
-                remotos.update(_no_drive(lista, remoto, trocar))
-                log.info("Escritório %s: %d arquivo(s) atualizados no Drive.", org, len(trocar))
-            confirmados.update({c: md5 for c, md5 in atuais.items() if remotos.get(c) == md5})
-        except (OSError, ValueError, subprocess.SubprocessError) as erro:
-            log.warning("Arquivos regravados do escritório %s ficaram para o próximo ciclo: %s", org, type(erro).__name__)
-            falhou = 1
-        finally:
-            lista.unlink(missing_ok=True)
-            gravar_json_atomico(registro_drive, confirmados)
+            if not suspensos_banco.atualizar(raiz, config):
+                raise suspensos.ListaSuspensosInvalida("sem resposta do banco")
+            suspenso = org in set(suspensos.suspensos_para_copia(raiz) or [])
+        except suspensos.ListaSuspensosInvalida as erro:
+            log.warning("Atualização interrompida; o restante fica para o próximo ciclo: %s", erro)
+            return 1
+        if suspenso:
+            continue
+        # O robô continua gravando: as versões são lidas depois do arquivo, senão a que acabou de sair seria estranha
+        versoes = {**iniciais[org], **_registros(diag, fora).get(org, {})}
+        caminhos = sorted(atuais)
+        lista = arquivo_validado(diag, f"drive-regravados-{org}.lista")
+        for i in range(0, len(caminhos), POR_VEZ):
+            parte = {c: atuais[c] for c in caminhos[i:i + POR_VEZ]}
+            try:
+                confirmados.update(_atualizar_parte(raiz, remoto, lista, org, versoes, parte))
+                gravar_json_atomico(registro_drive, {"destino": remoto, "arquivos": confirmados})
+                seguidas = 0
+            except (OSError, ValueError, subprocess.SubprocessError) as erro:
+                log.warning("%d arquivo(s) regravados do escritório %s ficaram para o próximo ciclo: %s", len(parte), org,
+                            type(erro).__name__)
+                falhou, seguidas = 1, seguidas + 1
+            finally:
+                lista.unlink(missing_ok=True)
+            if seguidas >= FALHAS_SEGUIDAS:
+                log.warning("O Drive não respondeu %d vezes seguidas; o restante fica para o próximo ciclo.", seguidas)
+                return 1
     return falhou
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    sys.exit(atualizar(Path(sys.argv[1]).resolve(), sys.argv[2], Path(sys.argv[3])))
+    sys.exit(atualizar(Path(sys.argv[1]).resolve(), sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4])))

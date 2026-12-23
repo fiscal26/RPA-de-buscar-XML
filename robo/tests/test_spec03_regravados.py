@@ -10,11 +10,15 @@ import subprocess
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
+
 import armazenamento
+import drive_pdfs
 import drive_regravados
 import nfe
 import nfse
 import suspensos
+import suspensos_banco
 from armazenamento import ContextoArmazenamento, PASTA_CONTEXTOS
 from test_nfse import CLIENTE, DONO, PortalFalso, cliente, evento_xml, nota_xml
 from test_spec01_po_78_30 import (A, B, _agora, _envelhecer, _lista, _nota, amb, certificado, pytestmark)  # noqa: F401
@@ -44,6 +48,13 @@ CANCELA_1 = ("EVENTO", C1, evento_xml(C1))
 def _codigos(amb):
     amb.saidas.clear()
     return {(d, ignora): c for d, ignora, c in amb.unidade() if c}
+
+
+def _rotina(amb, monkeypatch, destino=None, banco=lambda *_: True):
+    """Só a rotina, no próprio processo; a consulta ao banco é simulada (a unidade inteira usa o banco falso)."""
+    monkeypatch.setattr(suspensos_banco, "atualizar", banco)
+    exclusoes = amb.raiz / "_diagnostico" / suspensos.EXCLUSOES_COPIA
+    return drive_regravados.atualizar(amb.raiz, str(destino or amb.destino), exclusoes, amb.config)
 
 
 def _pronto(amb, *orgs):
@@ -153,13 +164,12 @@ def test_interrupcao_na_atualizacao_e_retomada_no_ciclo_seguinte(amb, monkeypatc
     _nfse(amb, B, N1, N2)
     antigo, real = (amb.destino / lote).read_bytes(), drive_regravados._rclone
 
-    def cai_ao_copiar(*args):
+    def cai_ao_copiar(*args, **k):
         if args[0] == "copy":
             raise subprocess.CalledProcessError(1, "rclone")
-        return real(*args)
+        return real(*args, **k)
     monkeypatch.setattr(drive_regravados, "_rclone", cai_ao_copiar)
-    exclusoes = amb.raiz / "_diagnostico" / suspensos.EXCLUSOES_COPIA
-    assert drive_regravados.atualizar(amb.raiz, str(amb.destino), exclusoes) == 1
+    assert _rotina(amb, monkeypatch) == 1
     assert (amb.destino / lote).read_bytes() == antigo
     assert not _codigos(amb), amb.saidas
     assert (amb.destino / lote).read_bytes() == (amb.raiz / lote).read_bytes()
@@ -174,18 +184,20 @@ def test_escritorio_reativado_depois_de_45_dias_recebe_a_versao_regravada(amb):
     for arq in (amb.raiz / PASTA_CONTEXTOS).rglob("*"):
         if arq.is_file():
             _envelhecer(arq, dias=45)
+    for arq in amb.destino.rglob("*"):  # o que já estava no Drive é anterior à regravação
+        if arq.is_file():
+            _envelhecer(arq, dias=50)
     _codigos(amb)
     assert (amb.destino / lote).read_bytes() == (amb.raiz / lote).read_bytes()
 
 
-def test_arquivo_apagado_pelo_escritorio_nao_e_recriado_por_esta_rotina(amb):
+def test_arquivo_apagado_pelo_escritorio_nao_e_recriado_por_esta_rotina(amb, monkeypatch):
     _pronto(amb, B)
     lote, _ = _nfse(amb, B, N1)
     _codigos(amb)
     (amb.destino / lote).unlink()
     _nfse(amb, B, N1, N2)
-    exclusoes = amb.raiz / "_diagnostico" / suspensos.EXCLUSOES_COPIA
-    assert drive_regravados.atualizar(amb.raiz, str(amb.destino), exclusoes) == 0
+    assert _rotina(amb, monkeypatch) == 0
     assert not (amb.destino / lote).exists()
 
 
@@ -229,3 +241,137 @@ def test_registro_ilegivel_preserva_o_drive_e_nao_impede_a_gravacao(amb):
     assert (amb.destino / lote).read_bytes() == antigo
     _nfse(amb, B, N1, N2, CANCELA_1)  # continua gravando
     assert C1.encode() not in (amb.raiz / lote).read_bytes()
+
+
+# ------------------------------------------------------------------------------- condições da revisão C de 98d3913
+def _regravavel(amb, org, texto, nome="lote.xml"):
+    pasta = amb.raiz / PASTA_CONTEXTOS / "portal" / f"org_{org}--Esc" / "nfse_nacional" / f"cnpj_{DONO}--7-Loja" / "092026"
+    pasta.mkdir(parents=True, exist_ok=True)
+    armazenamento.publicar_arquivo(pasta / nome, lambda t: t.write_text(texto, encoding="utf-8"))
+    _envelhecer(pasta / nome)
+    return (pasta / nome).relative_to(amb.raiz)
+
+
+def test_escritorio_grande_avanca_por_partes_mesmo_com_falha_no_meio(amb, monkeypatch):
+    _pronto(amb, B)
+    nomes = [f"n{i:03d}.xml" for i in range(60)]
+    rels = [_regravavel(amb, B, "V1", n) for n in nomes]
+    _codigos(amb)
+    for n in nomes:
+        _regravavel(amb, B, "V2", n)
+    real, consultados = drive_regravados._rclone, []
+
+    def segunda_parte_estoura(*args, **k):
+        if args[0] == "lsjson":
+            caminhos = Path(args[args.index("--files-from-raw") + 1]).read_text(encoding="utf-8").splitlines()
+            consultados.append(len(caminhos))
+            if any(c.endswith("n030.xml") for c in caminhos):
+                raise subprocess.TimeoutExpired("rclone", 1)
+        return real(*args, **k)
+    monkeypatch.setattr(drive_regravados, "_rclone", segunda_parte_estoura)
+    assert _rotina(amb, monkeypatch) == 1
+    feitos = [r for r in rels if (amb.destino / r).read_text() == "V2"]
+    assert len(feitos) == 35 and max(consultados) <= 25
+    monkeypatch.setattr(drive_regravados, "_rclone", real)
+    assert _rotina(amb, monkeypatch) == 0
+    assert all((amb.destino / r).read_text() == "V2" for r in rels)
+
+
+def test_drive_fora_do_ar_para_depois_de_poucas_falhas(amb, monkeypatch):
+    _pronto(amb, B)
+    for n in range(200):
+        _regravavel(amb, B, "V1", f"{n}.xml")
+        _regravavel(amb, B, "V2", f"{n}.xml")
+    tentativas = []
+
+    def fora(*args, **k):
+        tentativas.append(args)
+        raise subprocess.TimeoutExpired("rclone", 1)
+    monkeypatch.setattr(drive_regravados, "_rclone", fora)
+    (amb.raiz / "_diagnostico" / suspensos.EXCLUSOES_COPIA).write_text("", encoding="utf-8")
+    assert _rotina(amb, monkeypatch) == 1 and len(tentativas) == drive_regravados.FALHAS_SEGUIDAS
+
+
+def test_troca_de_pasta_do_drive_e_volta_nao_deixa_a_versao_velha(amb, monkeypatch, tmp_path):
+    _pronto(amb, B)
+    rel = _regravavel(amb, B, "V1")
+    _codigos(amb)
+    outra = tmp_path / "outra-pasta"
+    (outra / rel).parent.mkdir(parents=True)
+    (outra / rel).write_text("V1")
+    _envelhecer(outra / rel, dias=1)
+    _regravavel(amb, B, "V2")
+    assert _rotina(amb, monkeypatch, outra) == 0 and (outra / rel).read_text() == "V2"
+    assert _rotina(amb, monkeypatch) == 0 and (amb.destino / rel).read_text() == "V2"
+
+
+def test_muitas_regravacoes_sem_nenhum_ciclo_nao_viram_conflito(amb, monkeypatch):
+    _pronto(amb, B)
+    rel = _regravavel(amb, B, "V0")
+    _codigos(amb)
+    for i in range(1, 100):
+        _regravavel(amb, B, f"V{i}")
+    assert _rotina(amb, monkeypatch) == 0 and (amb.destino / rel).read_text() == "V99"
+
+
+def test_edicao_do_escritorio_entre_a_conferencia_e_a_copia_fica(amb, monkeypatch):
+    _pronto(amb, B)
+    rel = _regravavel(amb, B, "V1")
+    _codigos(amb)
+    _regravavel(amb, B, "V2")
+    real = drive_regravados._rclone
+
+    def edita_antes(*args, **k):
+        if args[0] == "copy":
+            (amb.destino / rel).write_text("EDITADO")
+        return real(*args, **k)
+    monkeypatch.setattr(drive_regravados, "_rclone", edita_antes)
+    _rotina(amb, monkeypatch)
+    assert (amb.destino / rel).read_text() == "EDITADO"
+
+
+def test_robo_regrava_durante_a_rotina_sem_acusar_o_escritorio(amb, monkeypatch, caplog):
+    _pronto(amb, A, B)
+    rels = {org: _regravavel(amb, org, "V1") for org in (A, B)}
+    _codigos(amb)
+    for org in (A, B):
+        _regravavel(amb, org, "V2")
+    ordem = []
+
+    def banco(*_):
+        ordem.append(1)
+        if len(ordem) == 2:  # o segundo escritório é regravado depois de lido
+            _regravavel(amb, max(A, B), "V3")
+        return True
+    assert _rotina(amb, monkeypatch, banco=banco) == 0
+    assert "alterado pelo" not in caplog.text
+    assert _rotina(amb, monkeypatch) == 0
+    assert (amb.destino / rels[max(A, B)]).read_text() == "V3" and (amb.destino / rels[min(A, B)]).read_text() == "V2"
+
+
+@pytest.mark.parametrize("caso", ["suspenso no meio", "banco cai no meio"])
+def test_segundo_escritorio_so_e_atualizado_com_o_banco_confirmando(amb, monkeypatch, caso):
+    """A lista em disco ainda está na validade e é anterior à suspensão (instrução do JaozinDoTI, 23/12)."""
+    _pronto(amb, A, B)
+    primeiro, segundo = sorted((A, B))
+    rels = {org: _regravavel(amb, org, "V1") for org in (A, B)}
+    _codigos(amb)
+    for org in (A, B):
+        _regravavel(amb, org, "V2")
+    consultas = []
+
+    def banco(raiz, _config):
+        consultas.append(1)
+        if len(consultas) == 1:
+            return True
+        if caso == "banco cai no meio":
+            return False
+        suspensos.gravar(raiz, [segundo], ativos=[primeiro])
+        return True
+    _rotina(amb, monkeypatch, banco=banco)
+    assert (amb.destino / rels[primeiro]).read_text() == "V2" and (amb.destino / rels[segundo]).read_text() == "V1"
+
+
+def test_controles_internos_sao_os_mesmos_nas_duas_copias():
+    unidade = (Path(__file__).resolve().parents[2] / "servidor" / "drive.sh").read_text(encoding="utf-8")
+    assert all(f'--exclude "{padrao}"' in unidade for padrao in drive_pdfs.CONTROLES_INTERNOS)
