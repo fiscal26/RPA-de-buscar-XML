@@ -27,7 +27,8 @@ from pathlib import Path
 
 import drive_pdfs
 from armazenamento import (ArmazenamentoOcupado, IdentidadeArmazenamentoInvalida, arquivo_validado, criar_subpasta_validada,
-                           pasta_da_competencia, publicar_arquivo, renomear_subpasta_validada,
+                           pasta_da_competencia, publicar_arquivo, registrar_versao_anterior,
+                           renomear_subpasta_validada,
                            subpasta_existente_validada)
 from xml.etree import ElementTree as ET
 
@@ -1480,6 +1481,7 @@ def _pdfs_individuais(ctes: list[tuple[InfoXml, bytes]], pasta: Path, relatorio:
         else:
             sem_pdf.append(info.chave)
             if danificado:
+                registrar_versao_anterior(arquivo)
                 arquivo.unlink()  # arquivo danificado não fica na entrega
                 novos_refeitos.append(_refeito(arquivo.name, "o arquivo estava danificado e foi retirado; não foi possível refazê-lo", agora))
     todos_refeitos = (refeitos + novos_refeitos)[-MAX_REFEITOS:]
@@ -1500,6 +1502,7 @@ def _pdfs_individuais(ctes: list[tuple[InfoXml, bytes]], pasta: Path, relatorio:
         texto = "\n".join(linhas) + "\n"
         publicar_arquivo(aviso, lambda t: t.write_text(texto, encoding="utf-8-sig"))
     elif _aviso_e_do_robo(aviso):
+        registrar_versao_anterior(aviso)
         aviso.unlink(missing_ok=True)
     relatorio["sem_pdf"] += sem_pdf
     relatorio["refeitos"] += [f"{r['arquivo']}: {r['motivo']}" for r in novos_refeitos]

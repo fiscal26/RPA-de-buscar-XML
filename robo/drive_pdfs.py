@@ -453,6 +453,9 @@ def escrever_exclusoes_copia(raiz: Path, destino: Path) -> None:
         mesmo_caminho = dados["ativos"].keys() & dados["antigos"].keys()
         for caminho in sorted(reservados | mesmo_caminho):
             exclusoes.append(f"/{mes}/{caminho}\n")
+    # Spec 03 (B3-07): controles internos do robô, regravados a cada coleta, não são documentos do escritório
+    exclusoes += [f"/{PASTA_CONTEXTOS}/portal/*/*/*/empresa.json\n",
+                  f"/{PASTA_CONTEXTOS}/portal/*/*/*/Dossiê MEI/Faturamento MEI *.json\n"]
     # PO-78-27: nada novo de escritório suspenso vai ao Drive pela cópia periódica (os arquivos ficam na VPS)
     import suspensos
     exclusoes.extend(suspensos.exclusoes(suspensos.suspensos_para_copia(raiz)))

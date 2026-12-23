@@ -90,6 +90,10 @@ ExecStartPre=/usr/bin/mkdir -p /home/lotivisse/xml/arquivos/_diagnostico
 # escritórios continuar com o robô desligado. Com "-": sem resposta do banco, a validade da lista em disco decide.
 ExecStartPre=-/usr/bin/python3 /home/lotivisse/xml/app/robo/suspensos_banco.py /home/lotivisse/xml/arquivos /home/lotivisse/xml/app/robo/config.json
 ExecStartPre=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --exclusoes-copia /home/lotivisse/xml/arquivos /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt
+# Spec 03 (B3-01): atualiza no Drive o que o robô regravou no mesmo nome (lote da NFS-e, planilhas, nota que ganhou
+# protocolo), só quando o Drive ainda tem uma versão gravada pelo robô. Antes das cópias, que recusam arquivo diferente
+# (--immutable), e com "-": uma falha aqui não impede o envio dos arquivos novos.
+ExecStartPre=-/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_regravados.py /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt
 # PO-78-27: escritório reativado recebe uma cópia única da pasta v2 sem a janela de 35 dias (o que ficou na VPS).
 # Roda antes da cópia periódica e com "-": uma falha da cópia periódica (ex.: conflito --immutable em qualquer
 # escritório, código 6) não o impede, e uma falha dele não impede a cópia; o escritório fica pendente e volta no

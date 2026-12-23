@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import drive_pdfs
+import drive_regravados
 import robo_xml
 import suspensos
 from test_rv78_integridade import _comando_drive
@@ -184,8 +185,6 @@ def _timer_periodico(raiz: Path, destino: Path, exclusoes: Path) -> subprocess.C
     return subprocess.run(comando, capture_output=True, text=True, timeout=60)
 
 
-@pytest.mark.xfail(strict=True, reason="C11-P2-01: XML e DANFE refeitos na VPS (sem -> com protocolo) não substituem os já "
-                                       "copiados no Drive: --immutable mantém os superados e a cópia periódica sai com 6")
 @pytest.mark.skipif(not RCLONE.is_file(), reason="rclone indisponível")
 def test_cp_k4d_nota_que_ganha_protocolo_depois_de_copiada_fica_superada_no_drive(tmp_path, monkeypatch):
     import re
@@ -204,7 +203,13 @@ def test_cp_k4d_nota_que_ganha_protocolo_depois_de_copiada_fica_superada_no_driv
     destino.mkdir()
     assert _timer_periodico(raiz, destino, exclusoes).returncode == 0
     nfe.salvar_nota(raiz, ctx, nfe.ler_nota(completo), completo)  # a mesma nota chega com protocolo
+    for refeito in (arquivo, arquivo.with_suffix(".pdf")):
+        antes = refeito.stat().st_mtime - 600  # a rotina espera 2 min, como a cópia periódica
+        os.utime(refeito, (antes, antes))
+    # Spec 03: o passo da unidade que atualiza o regravado vem antes da cópia (servidor/drive.sh)
+    assert drive_regravados.atualizar(raiz, str(destino), exclusoes) == 0
     segunda = _timer_periodico(raiz, destino, exclusoes)
+    assert segunda.returncode == 0
     rel = arquivo.relative_to(raiz)
     print("código da cópia periódica:", segunda.returncode)
     print("Drive: XML com protocolo?", (destino / rel).read_bytes() == completo,

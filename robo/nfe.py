@@ -26,7 +26,7 @@ from pathlib import Path
 
 from armazenamento import (ArmazenamentoOcupado, ContextoArmazenamento, IdentidadeArmazenamentoInvalida, abrir_empresa,
                            area_do_contexto, arquivo_validado, criar_subpasta_validada, pasta_da_competencia,
-                           publicar_arquivo)
+                           publicar_arquivo, registrar_versao_anterior)
 
 log = logging.getLogger("robo_xml")
 
@@ -559,6 +559,7 @@ def salvar_nota(destino, contexto: ContextoArmazenamento, nota: Nota, xml: bytes
         if mudou:
             # K-04 (kit da PO, 21/12): o PDF superado sai ANTES do XML novo. Se a troca do PDF falhar no meio, a rodada
             # seguinte acha o XML já vigente e o PDF ausente, e refaz; nunca fica o DANFE antigo ao lado do XML novo.
+            registrar_versao_anterior(arq_pdf)
             arq_pdf.unlink(missing_ok=True)
             publicar_arquivo(arquivo, lambda tmp: tmp.write_bytes(xml))
         if pdf:

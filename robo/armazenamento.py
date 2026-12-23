@@ -2,21 +2,25 @@
 import errno
 import json
 import hashlib
+import logging
 import os
 import re
 import stat
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from uuid import UUID
 
 from documentos import cnpj_valido, ie_pb_valida
 
 
+log = logging.getLogger("robo_xml")
 VERSAO = 2
 PASTA_CONTEXTOS = "Arquivos por empresa v2"
+PASTA_REGRAVADOS = "regravados"  # em _diagnostico, um registro por empresa e origem
+VERSOES_REGRAVADAS = 20
 # Limite conservador para programas Windows sem suporte a caminhos longos.
 LIMITE_CAMINHO = 259
 RESERVA_ARQUIVOS = 80  # separadores, competência/serviço e nome do arquivo
@@ -183,9 +187,62 @@ def publicar_arquivo(caminho: Path, escrever):
         temporario = Path(arquivo.name)
     try:
         escrever(temporario)
+        registrar_versao_anterior(caminho, temporario)
         temporario.replace(caminho)
     finally:
         temporario.unlink(missing_ok=True)
+
+
+def md5_do_arquivo(caminho: Path) -> str:
+    """MD5 é o que o Drive informa para conferir os bytes recebidos, sem função de autenticação."""
+    with caminho.open("rb") as dados:
+        return hashlib.file_digest(dados, lambda: hashlib.md5(usedforsecurity=False)).hexdigest()
+
+
+def registrar_versao_anterior(caminho: Path, nova: Path | None = None) -> None:
+    """Spec 03 (B3-01): antes de trocar ou retirar um arquivo de escritório, anota a assinatura da versão que sai. A
+    rotina do Drive (drive_regravados.py) só atualiza o que está lá se for uma versão que o próprio robô gravou.
+    A anotação vem antes da troca: parar entre as duas não muda nada, porque o arquivo ainda é o anotado."""
+    partes = caminho.parts
+    if PASTA_CONTEXTOS not in partes or not caminho.is_file():
+        return
+    i = partes.index(PASTA_CONTEXTOS)
+    if len(partes) < i + 6 or partes[i + 1] != "portal" or "_diagnostico" in partes[i:]:
+        return
+    anterior = md5_do_arquivo(caminho)
+    if nova is not None and md5_do_arquivo(nova) == anterior:
+        return
+    raiz = Path(*partes[:i])
+    identidade = ".".join(parte.split("--", 1)[0] for parte in partes[i + 2:i + 5])
+    # A empresa está travada por quem grava (abrir_empresa); cada empresa tem o seu registro.
+    registro = arquivo_validado(criar_subpasta_validada(raiz, "_diagnostico", PASTA_REGRAVADOS), f"{identidade}.json")
+    try:
+        arquivos = ler_regravados(registro)
+    except ValueError as erro:
+        log.warning("Registro de arquivos regravados ilegível, refeito a partir de agora: %s", erro)
+        arquivos = {}
+    versoes = arquivos.setdefault(PurePosixPath(*partes[i:]).as_posix(), [])
+    if anterior in versoes:
+        versoes.remove(anterior)
+    versoes.append(anterior)
+    del versoes[:-VERSOES_REGRAVADAS]
+    gravar_json_atomico(registro, {"arquivos": arquivos})
+
+
+def ler_regravados(registro: Path) -> dict[str, list[str]]:
+    """{caminho relativo à raiz: assinaturas das versões que o robô já substituiu}. ValueError se não der para confiar."""
+    try:
+        arquivos = json.loads(registro.read_text(encoding="utf-8"))["arquivos"]
+    except FileNotFoundError:
+        return {}
+    except (KeyError, TypeError, ValueError) as erro:
+        raise ValueError(f"{registro.name}: {type(erro).__name__}") from erro
+    if not isinstance(arquivos, dict) or not all(
+        isinstance(versoes, list) and all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{32}", v) for v in versoes)
+        for versoes in arquivos.values()
+    ):
+        raise ValueError(f"{registro.name}: conteúdo inesperado")
+    return arquivos
 
 
 def pasta_da_competencia(empresa: Path, competencia: str) -> Path:
