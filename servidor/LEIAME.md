@@ -135,7 +135,9 @@ RPA XML LotiVisse/
   que a cópia periódica já não os selecione.
 - **Escritório suspenso no portal:** nada novo da pasta dele vai ao Drive; os arquivos ficam na VPS e seguem quando ele for
   liberado. Antes de cada envio, a rotina consulta o banco com o `config.json` do robô. Por isso os outros escritórios
-  continuam recebendo com o robô desligado. Com o banco fora do ar por mais de 3 minutos, nada é enviado até ele voltar.
+  continuam recebendo com o robô desligado. Sem consulta ao banco, a cópia periódica espera o próximo ciclo.
+  Reaplique drive.sh junto de suspensos_banco.py. O comando manual --mover --drive exige contexto v2 do portal
+  e escritório ativo. Caminhos antigos sem identificação não são movidos pelo comando remoto.
 - **Só os documentos dos escritórios vão ao Drive** (`Arquivos por empresa v2/portal/`). Cache, notas para conferência, reservas
   e travas do robô ficam na VPS. O que versões anteriores já tinham enviado dessas pastas continua no Drive: a rotina não apaga.
 - O acesso dado ao robô é o mais restrito do Drive: ele só enxerga a pasta que ele mesmo criou, nada mais da conta.
@@ -149,8 +151,8 @@ está e aparece no log da unidade.
 
 Ao atualizar a VPS, siga esta ordem, sem pular a espera: (1) atualize o código; (2) reinicie o serviço do robô de XML; (3) espere
 um ciclo completo do envio antigo terminar, para o Drive ficar igual ao servidor; (4) rode `drive.sh`, que instala o envio novo
-com a mesma trava da entrega do ATF. Trocar a ordem deixa preso no Drive o que o robô antigo regravou depois do último envio. A tentativa da tarefa precisa continuar válida
-para que o robô retome a entrega. A importação na Domínio é validada separadamente em homologação.
+com a mesma trava da entrega do ATF. Trocar a ordem deixa preso no Drive o que o robô antigo regravou depois do último envio.
+A tentativa da tarefa precisa continuar válida para que o robô retome a entrega. A importação na Domínio é validada separadamente em homologação.
 
 ### Dar a cada escritório só a pasta dele
 A pasta de um escritório aparece no Drive depois do primeiro agendamento dele.

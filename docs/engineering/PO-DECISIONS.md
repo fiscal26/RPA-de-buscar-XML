@@ -51,7 +51,7 @@ pergunta prévia; **PENDENTE** = pergunta feita, sem resposta.
 |---|---|---|
 | PO-78-P2 | Como avisar a LotiVisse (a empresa) de PDF danificado refeito? Hoje: log do robô e registro em `detalhes`; não há canal ativo. | Recomendação: e-mail ao suporte da LotiVisse pelo portal, no mesmo padrão do alerta de MEI. Precisa do endereço e da autorização. |
 | PO-78-P3 | Item 3: resta o desenho do estado por número vago (PO-78-17). As demais foram respondidas (PO-78-15 a 20). | A PO respondeu que as demais perguntas serão respondidas por ela em seguida. |
-| PO-78-P4 | Link simbólico (ou entrada que não é arquivo comum) dentro da pasta da empresa: hoje a camada de armazenamento recusa e o tipo acusa erro a cada rodada (regra de segurança anterior ao PR 78). Afrouxar para ignorar/avisar? | Recomendação: manter a recusa (no Windows o escritório não cria link simbólico; o `.lnk` é arquivo comum e passa). Teste `test_H2` fica como xfail estrito até a decisão. |
+| PO-78-P4 | Link simbólico (ou entrada que não é arquivo comum) dentro da pasta da empresa: hoje a camada de armazenamento recusa e o tipo acusa erro a cada rodada (regra de segurança anterior ao PR 78). Afrouxar para ignorar/avisar? | Recomendação: manter a recusa (no Windows o escritório não cria link simbólico; o `.lnk` é arquivo comum e passa). Em 23/12, o responsável pelo projeto retirou H2 do escopo de aceitação. A proteção continua. Ver [continuidade](HANDOFF-CLAUDE-PR78.md). |
 
 Um trecho da mensagem de PO-78-09/10 sem relação com o
 projeto (frase sobre uma comissão de segurança de outro país, aparentemente resto de ditado) foi desconsiderado.

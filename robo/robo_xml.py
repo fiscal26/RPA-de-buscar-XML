@@ -2193,7 +2193,7 @@ def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None, *, confirma
         partes.append(f"{r.canceladas} cancelada(s)")
     if r.aviso:
         partes.append(r.aviso)
-    return {"status": "ok", "mensagem": ", ".join(partes), "ultimo_nsu": r.ult_nsu, "max_nsu": r.max_nsu,
+    return {"status": "erro" if r.parcial else "ok", "mensagem": ", ".join(partes), "ultimo_nsu": r.ult_nsu, "max_nsu": r.max_nsu,
             "notas": [n.para_portal() for n in r.notas.values()], "espera_minutos": r.espera_minutos}
 
 

@@ -101,6 +101,19 @@ test('reprocessamento SEFAZ: limite, horário, serviços, permissões e repetiç
       await db.exec(fs.readFileSync(migracaoAtual,'utf8'));
       assert.equal((await filhos(grande))[0].id,antes[0].id);
     });
+    await t.test('suspender cancela também a repetição já marcada para as 22h', async () => {
+      const original = await agendar(1, 'sefaz', outro);
+      await falhar(original);
+      const [auto] = await filhos(original);
+      assert.equal(auto.reprocessamento_automatico, true);
+      const estados = () => q('select status from xml_tarefas where agendamento_id=$1', [auto.id]);
+      assert.deepEqual(await estados(), [{ status: 'pendente' }]);
+      await q('update organizacoes set ativo=false where id=$1', [outro]);
+      await q('update organizacoes set ativo=true where id=$1', [outro]);
+      await q('update xml_agendamentos set executar_em=now() where id=$1', [auto.id]);
+      assert.deepEqual(await estados(), [{ status: 'cancelado' }]);
+      assert.equal((await filhos(original)).length, 1);
+    });
     await t.test('outro escritório, perfil inativo e sessão ausente são recusados',async()=>{
       await db.exec('set role authenticated');
       await assert.rejects(q('select xml_criar_reprocessamento_sefaz($1,true)',[grande]),/permission denied/);

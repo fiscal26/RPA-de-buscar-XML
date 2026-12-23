@@ -507,8 +507,14 @@ def copiar_reativados(raiz: Path, remoto: str, arquivo_exclusoes: Path, config: 
         # Com o robô desligado ninguém regrava a lista: a própria rotina pergunta ao banco de novo (PO-78-30, B o13)
         if config is not None:
             import suspensos_banco
-            suspensos_banco.atualizar(raiz, config)
-        if org in set(suspensos.suspensos_para_copia(raiz) or []):  # suspenso de novo: espera a próxima reativação
+            if not suspensos_banco.atualizar(raiz, config):
+                # Uma lista recente ainda pode ser anterior à suspensão. Manter as pendências.
+                return 1
+        fora = suspensos.suspensos_para_copia(raiz)
+        if fora is None:
+            log.warning("Sem confirmação dos escritórios suspensos. Reativação adiada.")
+            return 1
+        if org in fora:  # suspenso de novo: espera a próxima reativação
             continue
         filtro = arquivo_validado(diag, f"drive-reativado-{org}.filtro")
         conteudo = "".join(regras + [f"+ /{PASTA_CONTEXTOS}/portal/org_{org}*/**\n", "- **\n"])
@@ -547,8 +553,9 @@ if __name__ == "__main__":
         escrever_exclusoes_copia(Path(sys.argv[2]).resolve(), Path(sys.argv[3]))
         sys.exit(0)
     if sys.argv[1] == "--reativados":
-        sys.exit(copiar_reativados(Path(sys.argv[2]).resolve(), sys.argv[3], Path(sys.argv[4]),
-                                   Path(sys.argv[5]) if len(sys.argv) > 5 else None))
+        if len(sys.argv) != 6:
+            sys.exit("Falta o config.json para confirmar a reativação. Reaplique servidor/drive.sh.")
+        sys.exit(copiar_reativados(Path(sys.argv[2]).resolve(), sys.argv[3], Path(sys.argv[4]), Path(sys.argv[5])))
     if ":" in sys.argv[2] and os.environ.get("DRIVE_RESERVA_PRIVADA") != "s":
         log.info("Retirada em espera. A reserva técnica precisa ser gravável somente pela conta do robô.")
         sys.exit(0)

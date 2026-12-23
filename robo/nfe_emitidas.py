@@ -159,7 +159,7 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
     for s in empresa.get("series") or []:
         res.series.append(EstadoSerie(s["serie"], s["chave_referencia"], s.get("maior_numero"), s.get("menor_consultado"),
                                       list(s.get("vagos") or []), set(int(n) for n in conhecidos.get(s["serie"], [])),
-                                      vagos_estado=dict(s.get("vagos_estado") or {})))
+                                      mes_anterior=s.get("mes_anterior"), vagos_estado=dict(s.get("vagos_estado") or {})))
     partes: list[str] = []
     pedidas = {d["chave"]: d.get("pendente", False) for d in (empresa.get("situacao") or [])}
 
@@ -169,7 +169,6 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
             nota = res.notas.setdefault(chave, NotaEmitida(chave))
             nota.situacao = ("cancelada" if r.cstat in CANCELADA else "denegada" if r.cstat in DENEGADA else "autorizada")
             nota.protocolo, nota.autorizacao = r.protocolo, r.recebimento
-            nota.emissao = nota.emissao or nfce.emissao_pela_chave(chave, r.recebimento)
             nota.situacao_consultada = True
             cliente.inconclusivas = 0
         else:

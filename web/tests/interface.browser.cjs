@@ -643,7 +643,7 @@ async function acessivel(page, seletor = 'main') {
     await botao.click();
     await dialogo.waitFor();
     assert.match(await dialogo.innerText(), /todos os trabalhos continuam/);
-    assert.match(await dialogo.evaluate((d) => document.getElementById(d.getAttribute('aria-describedby'))?.textContent ?? ''), /Ninguém do escritório/);
+    assert.match(await dialogo.evaluate((d) => document.getElementById(d.getAttribute('aria-describedby'))?.textContent ?? ''), /coletas pendentes e em andamento.*canceladas.*arquivos já coletados.*novo pedido/i);
     assert.match(await botao.getAttribute('aria-label'), /^Suspender escritório .+/, 'o botão diz de qual escritório');
     await acessivel(pagina, 'dialog[open]');
     await dialogo.getByRole('button', { name: 'Manter ativo' }).click();
@@ -665,9 +665,18 @@ async function acessivel(page, seletor = 'main') {
     await aguardar(300);
     assert.equal(envios.length, 1, 'confirmar envia o pedido uma vez');
     assert.match(envios[0], /suspender/);
-    // o painel de erros do modo de desenvolvimento do Next consulta a pilha do erro da base fictícia
-    assert.ok(outros.every((c) => c.startsWith('/__nextjs')), `POST inesperado: ${outros}`);
-    assert.ok(falhas.every((f) => f === 'Comparação: escrita desativada'), `erro inesperado: ${falhas}`);
+    assert.match(envios[0], /org-1/);
+    const cartao = pagina.locator('section').filter({ has: pagina.getByRole('heading', { name: 'Contabilidade Horizonte' }) });
+    const aviso = cartao.getByRole('alert');
+    await aviso.waitFor({ timeout: 7000 });
+    assert.match(await aviso.innerText(), /Não foi possível confirmar a alteração/);
+    assert.doesNotMatch(await aviso.innerText(), /Comparação: escrita desativada/);
+    assert.equal(new URL(pagina.url()).search, '');
+    assert.deepEqual(falhas, []);
+    assert.deepEqual(outros, []);
+    await pagina.reload();
+    await botao.waitFor();
+    assert.equal(await aviso.count(), 0);
     await contexto.close();
   });
   await teste('Gráfico do MEI tem altura limitada, texto no tamanho real e legenda fora das barras', async () => {

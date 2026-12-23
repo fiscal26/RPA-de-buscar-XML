@@ -30,10 +30,10 @@ test('cada situação tem rótulo e cor próprios, e o texto não repete o rótu
 });
 
 test('a tela da equipe usa a confirmação e a ação explícita', () => {
-  const pagina = fs.readFileSync(require.resolve('../app/painel/equipe/page.tsx'), 'utf8');
+  const pagina = fs.readFileSync(require.resolve('../app/painel/equipe/Formularios.tsx'), 'utf8');
   const acoes = fs.readFileSync(require.resolve('../app/painel/equipe/actions.ts'), 'utf8');
   assert.match(pagina, /<BotaoConfirmar[\s\S]*?CONFIRMAR_SUSPENSAO/);
-  assert.match(pagina, /name="acao" value=\{e\.ativo \? "suspender" : "liberar"\}/);
+  assert.match(pagina, /name="acao" value=\{ativo \? "suspender" : "liberar"\}/);
   assert.doesNotMatch(acoes, /ativo: !org\.ativo/);
   assert.match(acoes, /ativoPedido\(form\.get\("acao"\)\)/);
 });

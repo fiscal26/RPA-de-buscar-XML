@@ -354,8 +354,11 @@ def test_unidade_do_timer_com_conflito_imutavel_em_outro_escritorio_ainda_entreg
         diretiva, _, comando = linha.partition("=")
         if diretiva not in ("ExecStartPre", "ExecStart"):
             continue
-        if "suspensos_banco.py" in comando:  # passo da PO-78-30: aqui o banco está fora e vale a lista gravada
-            assert comando.startswith("-"), "a falha da consulta não pode encerrar a unidade"
+        if "suspensos_banco.py" in comando:  # passo da PO-78-30: consulta bem-sucedida simulada pela lista da fixture
+            assert not comando.startswith("-"), "PO-78-30 exige consulta bem-sucedida"
+            continue
+        if "drive_regravados.py" in comando:  # Spec 03: nada foi regravado neste cenário; test_spec03_regravados.py cobre
+            assert comando.startswith("-"), "uma falha aqui não pode impedir o envio dos arquivos novos"
             continue
         tipo = ("mkdir" if "mkdir -p" in comando else "exclusoes" if "--exclusoes-copia" in comando
                 else "reativados" if "--reativados" in comando else "copia" if "/usr/bin/rclone copy" in comando else None)
@@ -749,7 +752,8 @@ def test_po_78_28_confirmacao_entre_os_passos_reais_do_timer_nada_vai_depois(tmp
     exclusoes = str(raiz / "_diagnostico" / "drive-exclusoes.txt")
     robo = str(__import__("pathlib").Path(drive_pdfs.__file__).resolve().parent)
     passos = {"exclusoes": [sys.executable, f"{robo}/drive_pdfs.py", "--exclusoes-copia", str(raiz), exclusoes],
-              "reativados": [sys.executable, f"{robo}/drive_pdfs.py", "--reativados", str(raiz), str(destino), exclusoes],
+              "reativados": [sys.executable, f"{robo}/drive_pdfs.py", "--reativados", str(raiz), str(destino), exclusoes,
+                             str(tmp_path / "config.json")],
               "copia": ["/usr/bin/rclone", "copy", str(raiz), str(destino), "--immutable", "--checksum", "--no-traverse",
                         "--min-age", "2m", "--max-age", "35d", "--exclude", "_diagnostico/**", "--exclude", ".v2-*",
                         "--exclude-from", exclusoes]}

@@ -15,8 +15,20 @@ import pytest
 import nfse
 import suspensos
 from armazenamento import area_do_contexto, liberar_caixa_atf, reservar_caixa_atf
-from test_spec01_robo_parado_c import _rodar_unidade
+from test_spec01_s6_c import _Banco, _linha, _casa, _rodar
 from test_spec01_suspensos import A, B, _arquivo_do_escritorio
+
+
+def _rodar_unidade(raiz, destino, casa):
+    # Os controles positivos exigem banco acessível. Reaproveita o servidor HTTPS local da S6.
+    susp = suspensos.suspensos_para_copia(raiz)
+    banco = _Banco(casa.parent, [_linha(A, A not in susp), _linha(B, B not in susp)])
+    try:
+        passos = _rodar(raiz, destino, _casa(casa.parent, banco.porta), banco.cert)
+        assert len(banco.pedidos) >= 2
+        return [(d, c) for d, c, _ in passos]
+    finally:
+        banco.parar()
 
 CNPJ = "11222333000181"
 rclone_real = pytest.mark.skipif(not Path("/usr/bin/rclone").is_file(), reason="rclone indisponível")

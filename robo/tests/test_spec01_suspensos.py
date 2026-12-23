@@ -64,10 +64,10 @@ def _copia(raiz: Path, regras: list[tuple[str, str]], max_age_dias: int | None =
 
 
 def _regras_do_timer(arquivo_exclusoes: Path) -> list[tuple[str, str]]:
-    """As do ExecStart principal de drive.sh: --exclude _diagnostico/** --exclude .v2-* --exclude-from <arquivo> e,
+    """As do ExecStart principal de drive.sh: --exclude _diagnostico/** --exclude .v2-*, os controles internos (Spec 03), --exclude-from <arquivo> e,
     depois das exclusões, --filter: só os documentos em portal/ (S7)."""
     linhas = [x for x in arquivo_exclusoes.read_text(encoding="utf-8").splitlines() if x.strip()]
-    return [("-", "_diagnostico/**"), ("-", ".v2-*")] + [("-", x) for x in linhas] + [
+    return [("-", x) for x in ("_diagnostico/**", ".v2-*", *drive_pdfs.CONTROLES_INTERNOS, *linhas)] + [
         ("+", "/Arquivos por empresa v2/portal/**"), ("-", "**")]
 
 

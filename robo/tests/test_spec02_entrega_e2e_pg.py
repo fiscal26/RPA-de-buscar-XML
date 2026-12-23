@@ -121,7 +121,7 @@ def amb(pg, tmp_path_factory, monkeypatch):
         on conflict (id) do update set papel='admin', ativo=true;
       insert into xml_acessos(org_id,login,senha_cifrada) values('{A}','login1','v1:x');
       insert into xml_empresas(org_id,ie,cnpj,nome,acesso_id,tipos)
-        select '{A}','160100001','11222333000181','Emp 1',id,array['nfe_saida'] from xml_acessos where org_id='{A}';""")
+        select '{A}','160100003','11222333000181','Emp 1',id,array['nfe_saida'] from xml_acessos where org_id='{A}';""")
     base = tmp_path_factory.mktemp("e2e")
     raiz, drive = base / "arquivos", base / "drive"
     raiz.mkdir()
@@ -146,14 +146,18 @@ def amb(pg, tmp_path_factory, monkeypatch):
     inter.srv.shutdown()
 
 
-def _coleta(amb, meses_atras: int = 0, n: int = 1, levar: bool = True) -> tuple[dict, list[str]]:
-    """Agenda, reserva pelo banco e grava os arquivos como a coleta grava; registra como o fim da coleta registra."""
+def _agendar(amb, meses_atras: int):
     amb.sql(f"""select xml_agendar_periodo('{A}'::uuid, null, (date_trunc('month', now()) - interval '{meses_atras} month')::date,
       (date_trunc('month', now()) - interval '{meses_atras} month')::date, now(), 'sefaz', 'x',
       (select jsonb_agg(jsonb_build_object('id', id, 'tipos', array['nfe_saida'])) from xml_empresas where org_id='{A}'), null)""")
+
+
+def _coleta(amb, meses_atras: int = 0, n: int = 1, levar: bool = True) -> tuple[dict, list[str]]:
+    """Agenda, reserva pelo banco e registra os documentos como no fim da coleta."""
+    _agendar(amb, meses_atras)
     linha = json.loads(amb.sql("select row_to_json(r)::text from xml_atf_reservar_lote('r1', '', 15) r"))
     tarefa = {k: linha[k] for k in ("id", "tentativa_id", "org_id", "ie", "cnpj", "tipos", "data_inicio", "data_fim")}
-    ctx = ContextoArmazenamento("portal", A, "nfe_emitidas", "cnpj", "11222333000181", "Padaria", "15", "Contábil")
+    ctx = ContextoArmazenamento("portal", A, "sefaz_pb", "ie", tarefa["ie"], "Padaria", "15", "Contábil")
     with abrir_empresa(amb.raiz, ctx) as empresa:
         pasta = criar_subpasta_validada(pasta_da_competencia(empresa, linha["data_inicio"][:7]), "NF-e Saida")
     rels = {}
@@ -196,6 +200,10 @@ def test_coleta_concluida_entrega_e_fecha(amb):
 
 def test_suspensao_no_meio_do_lote_e_liberacao(amb):
     t, rels = _coleta(amb, n=2)
+    _agendar(amb, 1)
+    em_coleta = json.loads(amb.sql("select row_to_json(r)::text from xml_atf_reservar_lote('r1', '', 1) r"))
+    _agendar(amb, 2)
+    assert amb.sql("select count(*) from xml_tarefas where status='pendente'") == "1"
     amb.inter.depois["xml_entrega_confirmar"] = f"update organizacoes set ativo=false where id='{A}'"
     _passada(amb)
     enviados = [r for r in rels if (amb.drive / r).is_file()]
@@ -207,6 +215,9 @@ def test_suspensao_no_meio_do_lote_e_liberacao(amb):
     assert len([r for r in rels if (amb.drive / r).is_file()]) == 1
     amb.sql(f"update organizacoes set ativo=true where id='{A}'")
     _passada(amb)
+    assert _status(amb, em_coleta) == "cancelado"
+    assert amb.sql("select count(*) from xml_tarefas where status='cancelado'") == "2"
+    assert amb.sql("select count(*) from xml_atf_reservar_lote('r1', '', 15)") == "0"
     assert all((amb.drive / r).is_file() for r in rels)
     assert (amb.drive / enviados[0]).stat().st_mtime_ns == st.st_mtime_ns, "o primeiro foi enviado de novo"
     assert (_status(amb, t), _estados(amb)) == ("concluido", "confirmada,confirmada")
@@ -248,3 +259,19 @@ def test_registro_com_resposta_perdida_e_escritorio_suspenso_depois_entrega_na_l
     _passada(amb)
     assert (amb.drive / rel).read_bytes() == (amb.raiz / rel).read_bytes()
     assert (_status(amb, t), _estados(amb)) == ("concluido", "confirmada")
+
+
+def test_observacao_separa_cancelado_e_derivado_sem_registro_sem_publicar(amb):
+    from observar_entregas import observar
+
+    t, [rel] = _coleta(amb)
+    ag = amb.sql(f"select agendamento_id from xml_tarefas where id='{t['id']}'")
+    assert amb.sql(f"select xml_cancelar_agendamento('{ag}')") == "1"
+    _passada(amb)
+    derivado = (amb.raiz / rel).with_suffix(".pdf")
+    derivado.write_bytes(b"%PDF-1.4")
+    registros = json.loads(amb.sql("select json_agg(e)::text from xml_entregas e"))
+    resultado = observar(amb.raiz, A, registros)
+    assert resultado["cancelados_em_disco"] == [rel]
+    assert derivado.relative_to(amb.raiz).as_posix() in resultado["sem_registro"]
+    assert not (amb.drive / rel).exists() and not (amb.drive / rel).with_suffix(".pdf").exists()

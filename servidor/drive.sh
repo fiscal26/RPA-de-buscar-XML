@@ -88,8 +88,8 @@ EnvironmentFile=/etc/lotivisse/xml-drive.env
 # --no-traverse: consulta cada caminho no destino para que a janela de idade não esconda arquivos do escritório
 ExecStartPre=/usr/bin/mkdir -p /home/lotivisse/xml/arquivos/_diagnostico
 # PO-78-30: a rotina pergunta ao banco quem está suspenso antes de cada lista de exclusões, para o envio dos outros
-# escritórios continuar com o robô desligado. Com "-": sem resposta do banco, a validade da lista em disco decide.
-ExecStartPre=-/usr/bin/python3 /home/lotivisse/xml/app/robo/suspensos_banco.py /home/lotivisse/xml/arquivos /home/lotivisse/xml/app/robo/config.json
+# escritórios continuar com o robô desligado. Consulta obrigatória antes de cada fase, inclusive na primeira instalação.
+ExecStartPre=/usr/bin/python3 /home/lotivisse/xml/app/robo/suspensos_banco.py /home/lotivisse/xml/arquivos /home/lotivisse/xml/app/robo/config.json
 ExecStartPre=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --exclusoes-copia /home/lotivisse/xml/arquivos /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt
 # Spec 03 (B3-01): atualiza no Drive o que o robô regravou no mesmo nome (lote da NFS-e, planilhas, nota que ganhou
 # protocolo), só quando o Drive ainda tem uma versão gravada pelo robô. Antes das cópias, que recusam arquivo diferente
@@ -102,7 +102,7 @@ ExecStartPre=-/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/pub
 ExecStartPre=-/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --reativados /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt /home/lotivisse/xml/app/robo/config.json
 # K-03 (revisor C, 21/12/2026): a cópia do reativado não tem limite de tempo e a lista pode mudar enquanto ela roda;
 # as exclusões são refeitas logo antes da cópia periódica (sem "-": se falhar, a cópia não roda com exclusões velhas).
-ExecStartPre=-/usr/bin/python3 /home/lotivisse/xml/app/robo/suspensos_banco.py /home/lotivisse/xml/arquivos /home/lotivisse/xml/app/robo/config.json
+ExecStartPre=/usr/bin/python3 /home/lotivisse/xml/app/robo/suspensos_banco.py /home/lotivisse/xml/arquivos /home/lotivisse/xml/app/robo/config.json
 ExecStartPre=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py --exclusoes-copia /home/lotivisse/xml/arquivos /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt
 ExecStart=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/rclone copy /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}" --immutable --checksum --no-traverse --min-age 2m --max-age 35d --exclude "_diagnostico/**" --exclude ".v2-*" \
   --exclude "/Arquivos por empresa v2/portal/*/*/*/empresa.json" --exclude "/Arquivos por empresa v2/portal/*/*/*/Dossiê MEI/Faturamento MEI *.json" \

@@ -114,7 +114,7 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
       .order("criado_em", { ascending: false }).limit(5000),
     supabase.from("xml_nfse_certificados").select("id, nome, cnpj, validade"),
     carregarMeis(supabase, ano).then((r) => r.erros.length ? [] : r.meis).catch(() => []),
-    admin ? supabase.from("xml_robos").select("id, ultimo_sinal, info").order("ultimo_sinal", { ascending: false }).limit(1).then((r) => r.data ?? [])
+    admin ? supabase.from("xml_robos").select("id, ultimo_sinal, info").order("ultimo_sinal", { ascending: false }).then((r) => r.data ?? [])
           : Promise.resolve([] as { id: string; ultimo_sinal: string; info: unknown }[]),
     supabase.from("xml_nfe_monitor").select("id, org_id, cnpj, nome, status, mensagem, ultima_consulta").eq("ativo", true),
     supabase.from("xml_nfe_notas").select("org_id, cnpj, encontrada_em").gte("encontrada_em", ontem).limit(5000),
@@ -204,22 +204,25 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
   if (admin && !(robo && Date.now() - Date.parse(robo.ultimo_sinal) < ROBO_ONLINE_SEGUNDOS * 1000)) {
     lista.push({ id: `robo:${robo?.ultimo_sinal ?? "nunca"}`, tipo: "robo", gravidade: "alerta",
       titulo: robo ? "Robô desligado" : "O robô ainda não se conectou",
-      texto: robo ? `Último sinal em ${dataHoraBR(robo.ultimo_sinal)}. Sem o robô, nenhum XML novo é baixado; o que já foi baixado continua indo ao Drive enquanto o banco de dados responder. Só o administrador vê este aviso.` : "Só o administrador vê este aviso.",
+      texto: robo ? `Último sinal em ${dataHoraBR(robo.ultimo_sinal)}. Sem o robô, nenhum XML novo é baixado; os arquivos já baixados seguem ao Drive se o banco estiver disponível. Só o administrador vê este aviso.` : "Só o administrador vê este aviso.",
       link: "/painel/agendamentos", quando: robo?.ultimo_sinal ?? null });
   } else if (admin) {
-    const desde = copiaDriveParadaDesde(robo.info, Date.now());
-    const semConsulta = consultaDriveFalhaDesde(robo.info, Date.now());
-    if (!desde && semConsulta) {
-      lista.push({ id: `drive-sem-consulta:${semConsulta}`, tipo: "robo", gravidade: "alerta", titulo: "Envio ao Drive depende do robô",
-        texto: `Desde ${dataHoraBR(semConsulta)} a rotina de envio não consegue conferir no banco os escritórios suspensos. `
-          + "Se o robô desligar, o envio ao Drive para em todos os escritórios. Chame o suporte. Só o administrador vê este aviso.",
-        link: "/painel/agendamentos", quando: semConsulta });
-    }
-    if (desde) {
-      lista.push({ id: `drive-parado:${desde}`, tipo: "robo", gravidade: "erro", titulo: "Envio ao Drive parado",
-        texto: `Desde ${dataHoraBR(desde)} não foi possível conferir os escritórios suspensos no banco, e por segurança nada é enviado. `
-          + "Os arquivos ficam guardados no servidor. Chame o suporte. Só o administrador vê este aviso.",
-        link: "/painel/agendamentos", quando: desde });
+    for (const agente of robos) {
+      if (Date.now() - Date.parse(agente.ultimo_sinal) >= ROBO_ONLINE_SEGUNDOS * 1000) continue;
+      const desde = copiaDriveParadaDesde(agente.info, Date.now());
+      const semConsulta = consultaDriveFalhaDesde(agente.info, Date.now());
+      if (!desde && semConsulta) {
+        lista.push({ id: `drive-sem-consulta:${agente.id}:${semConsulta}`, tipo: "robo", gravidade: "alerta", titulo: "Envio periódico ao Drive interrompido",
+          texto: `Desde ${dataHoraBR(semConsulta)} a rotina de envio não consegue conferir no banco os escritórios suspensos. `
+            + "Os arquivos aguardam uma nova consulta. Chame o suporte. Só o administrador vê este aviso.",
+          link: "/painel/agendamentos", quando: semConsulta });
+      }
+      if (desde) {
+        lista.push({ id: `drive-parado:${agente.id}:${desde}`, tipo: "robo", gravidade: "erro", titulo: "Envio ao Drive parado",
+          texto: `Desde ${dataHoraBR(desde)} não foi possível conferir os escritórios suspensos no banco, e por segurança nada é enviado. `
+            + "Os arquivos ficam guardados no servidor. Chame o suporte. Só o administrador vê este aviso.",
+          link: "/painel/agendamentos", quando: desde });
+      }
     }
   }
 
