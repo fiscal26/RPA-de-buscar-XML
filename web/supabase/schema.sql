@@ -6904,7 +6904,7 @@ create index if not exists xml_publicacoes_pendentes_idx on public.xml_publicaco
 -- As pastas criadas no Drive, pelo identificador: uma queda não cria a segunda, e renomear lá não a perde de vista
 create table if not exists public.xml_pastas_drive (
   org_id   uuid not null references public.organizacoes(id) on delete cascade,
-  caminho  text not null check (caminho <> ''),  -- a partir da pasta do escritório: Empresas/7-Padaria/112026
+  caminho  text not null check (caminho <> ''),  -- a partir da pasta do escritório ("."): Empresas/7-Padaria/112026
   drive_id text not null check (drive_id <> ''),
   primary key (org_id, caminho)
 );
@@ -6999,10 +6999,10 @@ begin
     'ausentes', coalesce((select m.ausentes from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
     'arquivos', coalesce((select jsonb_agg(to_jsonb(a) order by a.ordem) from public.xml_publicacoes a
                            where a.pasta_id = v_pasta.id and a.competencia = p_competencia and a.estado <> 'retirada'), '[]'::jsonb),
-    'conferencias', coalesce((select jsonb_object_agg(c.item, jsonb_build_object('vale', c.vale, 'versoes', c.versoes))
+    'conferencias', coalesce((select jsonb_object_agg(c.item, jsonb_build_object('vale', c.vale, 'aplicada', c.aplicada, 'versoes', c.versoes))
       from public.xml_pasta_conferencias c where c.pasta_id = v_pasta.id and c.competencia = p_competencia), '{}'::jsonb),
     'pastas', coalesce((select jsonb_object_agg(d.caminho, d.drive_id) from public.xml_pastas_drive d
-      where d.org_id = p_org and (d.caminho = 'Empresas' or starts_with(d.caminho || '/', 'Empresas/' || v_pasta.nome || '/'))), '{}'::jsonb));
+      where d.org_id = p_org and (d.caminho in ('.', 'Empresas') or starts_with(d.caminho || '/', 'Empresas/' || v_pasta.nome || '/'))), '{}'::jsonb));
 end $$;
 
 -- Identificador de uma pasta no Drive. Grava p_novo se não há nenhum, ou se o que há é p_antigo (apagada pelo escritório).

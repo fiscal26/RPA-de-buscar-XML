@@ -226,7 +226,8 @@ test("pastas do Drive: o primeiro identificador vale; só troca quem sabe qual e
   assert.equal(await gravar("Empresas", "d3", "d1"), "d3", "a antiga foi apagada pelo escritório");
   assert.equal(await gravar("Empresas/7-Padaria/112026", "d4"), "d4");
   await gravar("Empresas/7-Padaria 2/112026", "d5");
-  assert.deepEqual((await ler()).pastas, { Empresas: "d3", "Empresas/7-Padaria/112026": "d4" });
+  await gravar(".", "d0");
+  assert.deepEqual((await ler()).pastas, { ".": "d0", Empresas: "d3", "Empresas/7-Padaria/112026": "d4" });
   assert.equal(await gravar("Empresas", "d6", "d3", PASTA), null, "sem a reserva");
 });
 
@@ -250,7 +251,7 @@ test("divergência espera a LotiVisse; versão ainda não vista reabre a confer�
   };
   await decidir([arquivo("1.zip", [1])], { conferencias: { "nota:1": [v1, v2] }, ausentes: { nfce: 2 } });
   await publicar();
-  assert.deepEqual((await ler()).conferencias, { "nota:1": { vale: null, versoes: [v1, v2] } });
+  assert.deepEqual((await ler()).conferencias, { "nota:1": { vale: null, aplicada: false, versoes: [v1, v2] } });
   const { arquivos: [{ id }], versao } = await ler();
   assert.equal(await decidir([{ id }], { tarefa: null }), false, "sem pedido e sem escolha, não há o que recalcular");
   await assert.rejects(escolher("y", "gestor"), /LotiVisse/);

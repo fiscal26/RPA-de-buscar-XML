@@ -1176,6 +1176,9 @@ class Portal:
         return self._r("POST", f"/rest/v1/rpc/xml_entrega_{funcao}", json={
             "p_tarefa": tarefa["id"], "p_tentativa": tarefa["tentativa_id"], **campos}).json() is True
 
+    def rpc(self, funcao: str, **argumentos):
+        return self._r("POST", f"/rest/v1/rpc/{funcao}", json=argumentos).json()
+
     def entrega_registrar(self, tarefa: dict, campos: dict, lista: list[dict]) -> bool | None:
         """True: registrada. False: a tentativa não vale mais. None: o banco ainda não tem o registro de entrega."""
         try:
