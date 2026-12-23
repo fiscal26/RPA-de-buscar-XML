@@ -1,6 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
-import { avisarSuportePdf } from "@/lib/alertas-pdf";
 import { verificarAlertasMei } from "@/lib/alertas-mei";
 
 export const dynamic = "force-dynamic";
@@ -15,10 +14,6 @@ export async function GET(request: NextRequest) {
   if (!segredo || recebido.length !== esperado.length || !timingSafeEqual(recebido, esperado)) {
     return NextResponse.json({ erro: "não autorizado" }, { status: 401 });
   }
-  const [resumo, pdf] = await Promise.all([
-    verificarAlertasMei(),
-    avisarSuportePdf().catch(() => ({ erro: "Falha ao processar avisos de PDF." })),
-  ]);
-  if (pdf.erro) console.error(pdf.erro);
-  return NextResponse.json({ ...resumo, pdf, erros: resumo.erros.slice(0, 20) });
+  const resumo = await verificarAlertasMei();
+  return NextResponse.json({ ...resumo, erros: resumo.erros.slice(0, 20) });
 }

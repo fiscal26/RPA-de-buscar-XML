@@ -46,7 +46,7 @@ test("migração 20261218100000 está no schema.sql sem alteração", () => {
   assert.ok(schema.includes(migracao));
 });
 
-test("motivo da recusa distingue vigente, tentativa, cancelada e inexistente", async () => {
+test("motivo da recusa distingue vigente, tentativa, escritório inativo, cancelada e inexistente", async () => {
   const db = await banco();
   try {
     const t = await reservarAtf(db, A);
@@ -54,24 +54,32 @@ test("motivo da recusa distingue vigente, tentativa, cancelada e inexistente", a
     assert.equal(await motivo(db, t.id, t.tentativa_id), null);
     assert.equal(await motivo(db, t.id, "00000000-0000-4000-8000-000000000999"), "tentativa");
     assert.equal(await motivo(db, t.id, null), "tentativa");
+    await suspender(db, A);
+    assert.equal(await motivo(db, t.id, t.tentativa_id), "escritorio_inativo");
+    await suspender(db, A, true);
     await db.query("update xml_tarefas set reserva_ate = now() - interval '1 second' where id=$1", [t.id]);
     assert.equal(await motivo(db, t.id, t.tentativa_id), "tentativa", "reserva vencida");
-    await suspender(db, A);
+    await db.query("update xml_tarefas set status='cancelado' where id=$1", [t.id]);
     assert.equal(await motivo(db, t.id, t.tentativa_id), "cancelada");
     assert.equal(await motivo(db, "00000000-0000-4000-8000-000000000998", t.tentativa_id), "inexistente");
   } finally { await db.close(); }
 });
 
-test("C-2 atualizado: a tentativa cancelada pela suspensão não volta à fila após a liberação", async () => {
+test("C-2: suspenso depois da reserva fica processando vencido; ao reativar volta à fila e é reservado de novo", async () => {
   const db = await banco();
   try {
     const t = await reservarAtf(db, A);
     await suspender(db, A);
     assert.equal(await um(db, "select xml_atualizar_tarefa_reservada($1,$2,'{}') r", [t.id, t.tentativa_id]).then((x) => x.r), false);
-    assert.equal((await um(db, "select status from xml_tarefas where id=$1", [t.id])).status, "cancelado");
+    await db.query("update xml_tarefas set reserva_ate = now() - interval '1 minute' where id=$1", [t.id]);
+    // enquanto suspenso, nenhuma reserva devolve nem pega a tarefa de A; nada é apagado
+    assert.equal((await q(db, "select id from xml_atf_reservar_lote('r2', '', 15)")).length, 0);
+    assert.equal((await um(db, "select status from xml_tarefas where id=$1", [t.id])).status, "processando");
     await suspender(db, A, true);
-    assert.equal((await q(db, "select id from xml_atf_reservar_lote('r3', '', 15)")).length, 0);
-    assert.equal(await motivo(db, t.id, t.tentativa_id), "cancelada");
+    const nova = (await q(db, "select id, tentativa_id from xml_atf_reservar_lote('r3', '', 15)")).find((x) => x.id === t.id);
+    assert.ok(nova, "reativado: a mesma tarefa volta e é reservada");
+    assert.notEqual(nova.tentativa_id, t.tentativa_id);
+    assert.equal(await motivo(db, t.id, t.tentativa_id), "tentativa", "a tentativa antiga continua recusada");
   } finally { await db.close(); }
 });
 

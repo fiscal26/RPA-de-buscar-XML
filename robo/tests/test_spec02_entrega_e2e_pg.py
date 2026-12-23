@@ -215,9 +215,11 @@ def test_suspensao_no_meio_do_lote_e_liberacao(amb):
     assert len([r for r in rels if (amb.drive / r).is_file()]) == 1
     amb.sql(f"update organizacoes set ativo=true where id='{A}'")
     _passada(amb)
-    assert _status(amb, em_coleta) == "cancelado"
-    assert amb.sql("select count(*) from xml_tarefas where status='cancelado'") == "2"
-    assert amb.sql("select count(*) from xml_atf_reservar_lote('r1', '', 15)") == "0"
+    # PO-78-32: a suspensão para as coletas sem descartar os pedidos; liberado, os dois continuam
+    assert amb.sql("select count(*) from xml_tarefas where status='cancelado'") == "0"
+    amb.sql(f"update xml_tarefas set reserva_ate=now()-interval '1 minute' where id='{em_coleta['id']}'")
+    retomadas = {amb.sql("select id from xml_atf_reservar_lote('r1', '', 1)") for _ in range(3)}
+    assert em_coleta["id"] in retomadas
     assert all((amb.drive / r).is_file() for r in rels)
     assert (amb.drive / enviados[0]).stat().st_mtime_ns == st.st_mtime_ns, "o primeiro foi enviado de novo"
     assert (_status(amb, t), _estados(amb)) == ("concluido", "confirmada,confirmada")

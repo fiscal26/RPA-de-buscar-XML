@@ -643,7 +643,7 @@ async function acessivel(page, seletor = 'main') {
     await botao.click();
     await dialogo.waitFor();
     assert.match(await dialogo.innerText(), /todos os trabalhos continuam/);
-    assert.match(await dialogo.evaluate((d) => document.getElementById(d.getAttribute('aria-describedby'))?.textContent ?? ''), /coletas pendentes e em andamento.*canceladas.*arquivos já coletados.*novo pedido/i);
+    assert.match(await dialogo.evaluate((d) => document.getElementById(d.getAttribute('aria-describedby'))?.textContent ?? ''), /coletas dele param, inclusive a que estiver em andamento.*continuam quando o escritório for liberado/i);
     assert.match(await botao.getAttribute('aria-label'), /^Suspender escritório .+/, 'o botão diz de qual escritório');
     await acessivel(pagina, 'dialog[open]');
     await dialogo.getByRole('button', { name: 'Manter ativo' }).click();

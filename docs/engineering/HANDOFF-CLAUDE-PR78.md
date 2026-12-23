@@ -2,6 +2,10 @@
 
 **Próxima etapa da V1.1 — Frente 03, pastas e ZIPs.** Antes de mudar a rota de entrega, fechar o conflito entre o robô e a cópia periódica (02-F) no piloto. O PR #78 continua sendo a estabilização V1.0.0. Sem autorização para merge ou produção.
 
+> **Decisões da PO em 23/12, posteriores a este texto:** suspender para as coletas sem cancelar (PO-78-32), e o PDF refeito é avisado só no
+> portal, sem e-mail (PO-78-36). Por isso as migrações `20261224110000` e `20261224130000` e a variável `EMAIL_SUPORTE` saíram. Onde o texto
+> abaixo diz o contrário, valem as decisões.
+
 ## O que aproveitar
 
 Base conferida em `95fa773` de `release/v1.0.0-stabilization`. Veja os relatos [01](https://github.com/fiscal26/RPA-de-buscar-XML/pull/78#issuecomment-7994770959) e [02](https://github.com/fiscal26/RPA-de-buscar-XML/pull/78#issuecomment-7994771330), [decisões da PO](PO-DECISIONS.md) e [desenho da Spec 02](V1.0.0-SPEC02-DESENHO.md). O último commit tornou obrigatórios os testes de 30 minutos, resposta tardia e isolamento entre escritórios, inclusive NFS-e. As funcionalidades vieram antes.
