@@ -50,9 +50,10 @@ def _codigos(amb):
     return {(d, ignora): c for d, ignora, c in amb.unidade() if c}
 
 
-def _rotina(amb, monkeypatch, destino=None, banco=lambda *_: True):
+def _rotina(amb, monkeypatch, destino=None, banco=lambda *_: True, ciclo=0):
     """Só a rotina, no próprio processo; a consulta ao banco é simulada (a unidade inteira usa o banco falso)."""
     monkeypatch.setattr(suspensos_banco, "atualizar", banco)
+    monkeypatch.setattr(drive_regravados, "_ciclo", lambda: ciclo)
     exclusoes = amb.raiz / "_diagnostico" / suspensos.EXCLUSOES_COPIA
     return drive_regravados.atualizar(amb.raiz, str(destino or amb.destino), exclusoes, amb.config)
 
@@ -290,6 +291,26 @@ def test_drive_fora_do_ar_para_depois_de_poucas_falhas(amb, monkeypatch):
     monkeypatch.setattr(drive_regravados, "_rclone", fora)
     (amb.raiz / "_diagnostico" / suspensos.EXCLUSOES_COPIA).write_text("", encoding="utf-8")
     assert _rotina(amb, monkeypatch) == 1 and len(tentativas) == drive_regravados.FALHAS_SEGUIDAS
+
+
+def test_a_ordem_dos_escritorios_muda_entre_os_ciclos(amb, monkeypatch):
+    """Dois escritórios com falha fixa não ficam sempre na frente dos demais."""
+    _pronto(amb, A, B)
+    for org in (A, B):
+        _regravavel(amb, org, "V1")
+    _codigos(amb)
+    primeiros = set()
+    for ciclo in range(2):
+        for org in (A, B):
+            _regravavel(amb, org, f"V{ciclo + 2}")
+        ordem = []
+        real = drive_regravados._atualizar_parte
+        monkeypatch.setattr(drive_regravados, "_atualizar_parte", lambda raiz, remoto, lista, org, *r: ordem.append(org) or real(raiz, remoto, lista, org, *r))
+        _rotina(amb, monkeypatch, ciclo=ciclo)
+        monkeypatch.setattr(drive_regravados, "_atualizar_parte", real)
+        assert sorted(ordem) == sorted((A, B))
+        primeiros.add(ordem[0])
+    assert primeiros == {A, B}
 
 
 def test_escritorio_com_falha_repetida_nao_trava_o_seguinte(amb, monkeypatch):

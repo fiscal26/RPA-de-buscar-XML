@@ -176,6 +176,15 @@ dados.perfis=[{id:'usuario-exemplo',org_id:'org-1',nome:'Marina Oliveira',email:
        xml:semXml?null:`<nfeProc><NFe><infNFe Id="NFe${chave}"><total><ICMSTot><vNF>${valor.toFixed(2)}</vNF></ICMSTot></total></infNFe></NFe></nfeProc>`});}}
  const refNfe=dados.xml_nfe_emit_notas[2].chave;
  dados.xml_nfe_emit_series.push({monitor_id:'emit-1',serie:'001',chave_referencia:refNfe,ativa:true,maior_numero:numeroNfe,menor_consultado:numeroNfe-100,vagos:vagosNfe,atualizado_em:new Date(agora.getTime()-6*86400e3).toISOString()});
+ // Série que pulou a numeração no mês, com números que a SEFAZ nunca respondeu e nota ainda sem documento (data estimada)
+ const pulo=(modelo:string,n:number)=>`24${String(ano).slice(2)}${String(mesN+1).padStart(2,'0')}${empresas[4].cnpj}${modelo}002${String(n).padStart(9,'0')}1234567890`;
+ const mudo={visto:'2026-01-10',ultima:'2026-01-10',inconclusiva:true};
+ for(const [modelo,monitores,notas,series,id] of [['65','xml_nfce_monitor','xml_nfce_notas','xml_nfce_series','nfce-pulo'],['55','xml_nfe_emit_monitor','xml_nfe_emit_notas','xml_nfe_emit_series','emit-pulo']]){
+   dados[monitores].push({...dados[monitores][0],id,cnpj:empresas[4].cnpj,nome:empresas[4].nome,codigo:empresas[4].codigo,mensagem:''});
+   for(const n of [1000,1001,1003])dados[notas].push({...dados[notas][0],chave:pulo(modelo,n),cnpj:empresas[4].cnpj,serie:'002',numero:n,situacao:'autorizada',reaproveitada:false,
+     emissao:new Date(Date.UTC(ano,mesN,1,15)).toISOString(),emissao_estimada:n===1003});
+   dados[series].push({monitor_id:id,serie:'002',chave_referencia:pulo(modelo,1003),ativa:true,maior_numero:1003,menor_consultado:700,vagos:[1002],vagos_estado:{1002:mudo},atualizado_em:agora.toISOString()});
+ }
  dados.xml_mei_acompanhamento=[];dados.xml_mei_sincronizacoes=[];dados.xml_mei_sincronizacao_itens=[];
  estadoGlobal.__meiInterface=dados;
 }

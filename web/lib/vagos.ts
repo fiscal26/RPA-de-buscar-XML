@@ -53,6 +53,17 @@ export function parcialAteNumero(menorConsultado: number | null, numerosDaCompet
   return menorConsultado >= Math.min(...numerosDaCompetencia) ? menorConsultado : null;
 }
 
+/**
+ * Intervalo procurado, sem nenhuma nota, logo antes da primeira nota da competência: [do nº, ao nº]. A busca para trás
+ * termina depois de muitos números vazios; se a série pulou a numeração no meio do mês, há notas antes disso. Null
+ * quando não há intervalo, ou quando se conhece nota de mês anterior (a competência começa mesmo ali).
+ */
+export function intervaloSemNotas(menorConsultado: number | null, numerosDaCompetencia: number[], temNotaAnterior: boolean): [number, number] | null {
+  if (!menorConsultado || menorConsultado <= 1 || temNotaAnterior || !numerosDaCompetencia.length) return null;
+  const primeira = numerosDaCompetencia.reduce((a, b) => Math.min(a, b));
+  return menorConsultado < primeira ? [menorConsultado, primeira - 1] : null;
+}
+
 /** Data de hoje (AAAA-MM-DD) no horário de Brasília. */
 export const hojeBR = (agora = new Date()) => agora.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" });
 

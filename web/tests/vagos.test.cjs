@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { vagosSemResposta, prazoDoVago, classificarVagos, parcialAteNumero, rotuloVagos } = require('../lib/vagos.ts');
+const { vagosSemResposta, intervaloSemNotas, prazoDoVago, classificarVagos, parcialAteNumero, rotuloVagos } = require('../lib/vagos.ts');
 
 test('prazo do vago: fim da competência; visto nos dias 29 a 31, dia 2 do mês seguinte', () => {
   assert.equal(prazoDoVago('2026-12-10'), '2026-12-31');
@@ -41,4 +41,13 @@ test('número sem resposta da SEFAZ: pendente até o dia 2 do mês seguinte; dep
   assert.deepEqual(vagosSemResposta([11, 10], estado, '2026-12-03'), [10]);
   assert.deepEqual(vagosSemResposta([5], null, '2026-12-03'), []);
   assert.equal(rotuloVagos([], [11], [10]), 'nº 10 sem resposta da SEFAZ · nº 11 encerrado');
+});
+
+test('intervalo sem notas antes da primeira do mês: avisa só quando nenhuma nota de mês anterior é conhecida', () => {
+  assert.deepEqual(intervaloSemNotas(700, [1000, 1050, 1100], false), [700, 999]);
+  assert.equal(intervaloSemNotas(700, [1000], true), null, 'a competência começa ali');
+  assert.equal(intervaloSemNotas(1000, [1000], false), null, 'ainda procurando: vale o aviso de competência parcial');
+  assert.equal(intervaloSemNotas(1, [1000], false), null);
+  assert.equal(intervaloSemNotas(null, [1000], false), null);
+  assert.equal(intervaloSemNotas(700, [], false), null);
 });

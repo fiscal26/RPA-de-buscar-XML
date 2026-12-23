@@ -16,13 +16,13 @@ export type SerieEmitidas = {
 };
 
 export type NotaEmitida = {
-  org_id: string; cnpj: string; chave: string; serie: string; numero: number; emissao: string | null; valor: number | null;
+  org_id: string; cnpj: string; chave: string; serie: string; numero: number; emissao: string | null; emissao_estimada?: boolean; valor: number | null;
   situacao: string; protocolo: string; autorizacao: string | null; destinatario_doc: string; destinatario_nome: string;
   natureza: string; danfe: boolean; arquivos: boolean; problema_xml: string; reaproveitada: boolean; xml_pronto: boolean;
 };
 
 /** Colunas que o navegador pode ler (o XML autorizado fica só com as rotas do servidor). */
-export const COLUNAS_NOTA_EMITIDA = "org_id, chave, cnpj, serie, numero, emissao, valor, situacao, protocolo, autorizacao, "
+export const COLUNAS_NOTA_EMITIDA = "org_id, chave, cnpj, serie, numero, emissao, emissao_estimada, valor, situacao, protocolo, autorizacao, "
   + "destinatario_doc, destinatario_nome, natureza, danfe, arquivos, problema_xml, reaproveitada, xml_pronto";
 export const COLUNAS_EMPRESA_EMITIDAS = "id, org_id, cnpj, nome, codigo, uf, ie, ativo, baixar_xml, reconsultar, status, mensagem, "
   + "ultima_consulta, proxima_consulta, ultima_nota_em, organizacoes(nome)";

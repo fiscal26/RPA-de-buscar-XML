@@ -161,6 +161,7 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
                                       list(s.get("vagos") or []), set(int(n) for n in conhecidos.get(s["serie"], [])),
                                       mes_anterior=s.get("mes_anterior"), vagos_estado=dict(s.get("vagos_estado") or {})))
     partes: list[str] = []
+    cliente.referencia = res.series[0].referencia if res.series else ""
     pedidas = {d["chave"]: d.get("pendente", False) for d in (empresa.get("situacao") or [])}
 
     def consultar_situacao(chave, *, pendente):

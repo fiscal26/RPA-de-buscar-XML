@@ -187,7 +187,11 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
   }
   for (const m of monitores ?? []) {
     if (m.status === "certificado" || m.status === "erro") {
-      lista.push({ id: `monitor:${m.id}:${m.status}:${m.ultima_consulta ?? ""}`, tipo: "monitor", gravidade: m.status === "certificado" ? "erro" : "alerta",
+      // o documento que não abre é tentado todo dia, por até 90 dias: um aviso só, até a mensagem mudar (sem as contagens)
+      const mensagem = (m.mensagem as string) || "";
+      const marca = mensagem.includes("documento(s) ilegível(is) da SEFAZ (NSU")
+        ? mensagem.split(", ").filter((p) => !/^\d+ (nota\(s\)|aguardando|cancelada)/.test(p)).join(", ") : m.ultima_consulta ?? "";
+      lista.push({ id: `monitor:${m.id}:${m.status}:${marca}`, tipo: "monitor", gravidade: m.status === "certificado" ? "erro" : "alerta",
         titulo: `Monitor Fiscal: ${m.nome} ${m.status === "certificado" ? "sem certificado válido" : "com erro na consulta"}`,
         texto: (m.mensagem as string) || "Confira o certificado A1 da empresa em Certificados.",
         link: m.status === "certificado" ? "/painel/certificados" : `/painel/monitor/${m.id}`, quando: (m.ultima_consulta as string | null) ?? null });

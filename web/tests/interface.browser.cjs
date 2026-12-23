@@ -935,6 +935,28 @@ async function acessivel(page, seletor = 'main') {
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
   });
+  await teste('Monitores: intervalo sem notas, número sem resposta e data estimada aparecem e são explicados', async () => {
+    for (const [caminho, tabela] of [['nfce/nfce-pulo', /NFC-e/], ['emitidas/emit-pulo', 'NF-e emitidas pela empresa']]) {
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(`${url}/painel/monitor/${caminho}`);
+        const intervalo = page.locator('details', { hasText: 'sem notas do nº 700 ao nº 999' });
+        await intervalo.locator('summary').click();
+        assert.ok(await intervalo.getByText(/informe a chave da última delas/).isVisible());
+        await acessivel(page);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${caminho} ${width}px`);
+        await intervalo.locator('summary').click();
+        const mudo = page.locator('details', { hasText: 'nº 1002 sem resposta da SEFAZ' });
+        await mudo.locator('summary').click();
+        assert.ok(await mudo.getByText(/A nota pode existir/).isVisible());
+        assert.equal(await mudo.getByText(/não existem/).count(), 0);
+        await mudo.locator('summary').click();
+        assert.equal(await page.getByText('data estimada', { exact: true }).count(), 1);
+      }
+      assert.ok(await page.getByRole('table', { name: tabela }).count());
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
   assert.deepEqual(erros, [], 'Erros de execução no navegador');
   console.log(`${resultados.length} verificações de interface aprovadas.`);
 })().catch((e) => { console.error(e); console.error(`Diagnóstico local: ${pasta}/servidor.log`); process.exitCode = 1; }).finally(async () => {

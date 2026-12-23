@@ -16,14 +16,14 @@ export type SerieNfce = {
 };
 
 export type NotaNfce = {
-  org_id: string; cnpj: string; chave: string; serie: string; numero: number; emissao: string | null;
+  org_id: string; cnpj: string; chave: string; serie: string; numero: number; emissao: string | null; emissao_estimada?: boolean;
   valor: number | null; situacao: string; protocolo: string; autorizacao: string | null;
   consumidor_doc: string; consumidor_nome: string;
   pdf_sefaz: boolean; danfce: boolean; xml_pronto: boolean; conferencia: string; reaproveitada: boolean; reler?: boolean;
 };
 
 /** Colunas que o navegador pode ler (o XML de importação fica só com as rotas do servidor). */
-export const COLUNAS_NOTA = "org_id, chave, cnpj, serie, numero, emissao, valor, situacao, protocolo, autorizacao, consumidor_doc, "
+export const COLUNAS_NOTA = "org_id, chave, cnpj, serie, numero, emissao, emissao_estimada, valor, situacao, protocolo, autorizacao, consumidor_doc, "
   + "consumidor_nome, pdf_sefaz, danfce, xml_pronto, conferencia, reaproveitada, reler";
 export const COLUNAS_EMPRESA = "id, org_id, cnpj, nome, codigo, uf, ativo, danfe, reconsultar, status, mensagem, ultima_consulta, "
   + "proxima_consulta, ultima_nota_em, organizacoes(nome)";

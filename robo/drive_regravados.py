@@ -103,6 +103,10 @@ def _atualizar_parte(raiz: Path, remoto: str, lista: Path, org: str, versoes: di
     return {c: md5 for c, md5 in atuais.items() if remotos.get(c) == md5}
 
 
+def _ciclo() -> int:
+    return int(time.time() // 600)
+
+
 def atualizar(raiz: Path, remoto: str, exclusoes: Path, config: Path) -> int:
     """Devolve 1 se algo ficou para o próximo ciclo. Um escritório com problema não interrompe os outros."""
     diag = criar_subpasta_validada(raiz, "_diagnostico")
@@ -112,7 +116,9 @@ def atualizar(raiz: Path, remoto: str, exclusoes: Path, config: Path) -> int:
     todos = {relativo for arquivos in iniciais.values() for relativo in arquivos}
     confirmados = {c: v for c, v in _ler_confirmados(registro_drive, remoto).items() if c in todos}
     falhou = parados = 0
-    for org in sorted(iniciais):
+    orgs = sorted(iniciais)
+    inicio = _ciclo() % len(orgs) if orgs else 0  # rodízio: escritório com problema fixo não fica sempre na frente
+    for org in orgs[inicio:] + orgs[:inicio]:
         atuais = {c: md5 for c in iniciais[org] if (md5 := _versao_local(raiz, c)) and confirmados.get(c) != md5}
         if not atuais:
             continue

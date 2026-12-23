@@ -1469,7 +1469,7 @@ button.item-menu:disabled { cursor: not-allowed; opacity: 0.45; }
   border: 1px solid var(--linha); border-radius: 12px; background: var(--superficie); font-size: 0.9rem; }
 .cobertura-titulo { display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 700; color: var(--forte); }
 .ponto-vivo { width: 8px; height: 8px; border-radius: 50%; background: var(--carimbo); box-shadow: 0 0 0 3px var(--carimbo-fundo); }
-.cobertura-serie { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--texto); }
+.cobertura-serie { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; color: var(--texto); }
 .cobertura-serie .status { font-size: 0.74rem; }
 
 /* filtros */
@@ -1567,6 +1567,11 @@ a.item-menu .icone { color: var(--suave); }
 .detalhe-vago > summary::-webkit-details-marker { display: none; }
 .texto-vago { padding: 0.75rem 0.9rem; white-space: normal; min-width: 280px; max-width: 360px; font-size: 0.86rem; }
 .texto-vago p { margin: 0 0 0.5rem; }
+@media (max-width: 720px) {
+  .cobertura-serie, .lista-series > li { position: relative; }
+  .detalhe-vago { position: static; }
+  .detalhe-vago > .texto-vago, .detalhe-vago > .texto-vago.alinhar-direita { left: 0; right: 0; min-width: 0; max-width: none; }
+}
 .tabela-nfce .detalhe-vago { margin-left: 0.3rem; }
 
 /* Mensagem do robô: frase simples na tela; o erro técnico original fica recolhido para o suporte */

@@ -52,21 +52,49 @@ for (const [nome, monitor, notas, concluir, modelo] of [
   } finally { await db.close(); }
 });
 
-test("documentos sem leitura: só a tentativa vigente, com o escritório ativo, lê e grava", async () => {
+test("documentos sem leitura: lidos só pela tentativa vigente e gravados junto com as notas e o NSU", async () => {
   const db = await banco();
   try {
-    const id = (await db.query(`insert into xml_nfe_monitor(org_id,cnpj,status,iniciado_em,tentativa_id)
-      values($1,$2,'processando',now(),$3) returning id`, [org, cnpj, tentativa])).rows[0].id;
-    const chamar = async (t, l) => (await db.query("select xml_nfe_lacunas($1,$2,$3) l", [id, t, l === undefined ? null : JSON.stringify(l)])).rows[0].l;
+    const id = (await db.query("insert into xml_nfe_monitor(org_id,cnpj) values($1,$2) returning id", [org, cnpj])).rows[0].id;
+    const reservar = () => db.query("update xml_nfe_monitor set status='processando',iniciado_em=now(),tentativa_id=$1", [tentativa]);
+    const ler = async (t) => (await db.query("select xml_nfe_lacunas($1,$2) l", [id, t])).rows[0].l;
+    const concluir = (t, nsu, l) => db.query(`select xml_nfe_concluir(p_id=>$1,p_ultimo_nsu=>$2,p_max_nsu=>9,p_notas=>'[]',p_status=>'ok',
+      p_mensagem=>'',p_tentativa=>$3${l === undefined ? "" : ",p_lacunas=>$4"})`, [id, nsu, t, ...(l === undefined ? [] : [JSON.stringify(l)])]);
+    const estado = async () => (await db.query("select lacunas l, ultimo_nsu::int n from xml_nfe_monitor")).rows[0];
     const reg = { 2: { desde: "2026-11-20", ultima: "2026-11-20", tentativas: 3 } };
-    assert.deepEqual(await chamar(tentativa), {});
-    assert.deepEqual(await chamar(tentativa, reg), reg);
-    assert.deepEqual(await chamar(tentativa), reg);
-    assert.equal(await chamar(org, {}), null);
+    await reservar();
+    assert.deepEqual(await ler(tentativa), {});
+    await concluir(org, 5, reg);
+    assert.deepEqual(await estado(), { l: {}, n: 0 }, "tentativa vencida não grava");
+    await concluir(tentativa, 5, reg);
+    assert.deepEqual(await estado(), { l: reg, n: 5 });
+    await reservar();
+    assert.deepEqual(await ler(tentativa), reg);
+    assert.equal(await ler(org), null);
+    await concluir(tentativa, 6);
+    assert.deepEqual(await estado(), { l: reg, n: 6 }, "robô anterior, que não envia o campo, não apaga o registro");
+    await reservar();
     await db.query("update organizacoes set ativo=false");
-    assert.equal(await chamar(tentativa, {}), null);
-    assert.deepEqual((await db.query("select lacunas l from xml_nfe_monitor")).rows[0].l, reg);
-    const p = await db.query("select has_function_privilege('authenticated','xml_nfe_lacunas(uuid,uuid,jsonb)','execute') a, has_function_privilege('service_role','xml_nfe_lacunas(uuid,uuid,jsonb)','execute') s");
+    assert.equal(await ler(tentativa), null);
+    await concluir(tentativa, 7, {});
+    assert.deepEqual(await estado(), { l: reg, n: 6 }, "suspenso no meio: nem o cursor nem o registro mudam");
+    const p = await db.query("select has_function_privilege('authenticated','xml_nfe_lacunas(uuid,uuid)','execute') a, has_function_privilege('service_role','xml_nfe_lacunas(uuid,uuid)','execute') s");
     assert.deepEqual(p.rows[0], { a: false, s: true });
+  } finally { await db.close(); }
+});
+
+test("migração: roda de novo sem perder dados, corrige as datas antigas e retira o cancelamento por suspensão", async () => {
+  const db = await banco();
+  try {
+    await db.query(`insert into xml_nfce_notas(org_id,chave,cnpj,serie,numero,situacao,emissao,autorizacao,pdf_sefaz) values
+      ($1,$2,$4,'001',1,'autorizada','2026-12-01T00:30:00-03:00','2026-12-01T00:30:00-03:00',false),
+      ($1,$3,$4,'001',2,'autorizada','2026-12-01T00:30:00-03:00','2026-12-01T00:30:00-03:00',true)`, [org, chave(1, "65"), chave(2, "65"), cnpj]);
+    await db.exec(`create function xml_suspender_coletas() returns trigger language plpgsql as $$begin raise exception 'cancelaria'; end$$;
+      create trigger xml_suspender_coletas after update of ativo on organizacoes for each row execute function xml_suspender_coletas();`);
+    const migracao = fs.readFileSync(require.resolve("../supabase/migrations/20261224140000_monitores_data_e_lacunas.sql"), "utf8");
+    await db.exec(migracao); await db.exec(migracao);
+    await db.query("update organizacoes set ativo=false");
+    const r = await db.query("select to_char(emissao at time zone 'America/Fortaleza','YYYY-MM-DD') d, emissao_estimada e from xml_nfce_notas order by numero");
+    assert.deepEqual(r.rows, [{ d: "2026-11-30", e: true }, { d: "2026-12-01", e: false }]);
   } finally { await db.close(); }
 });

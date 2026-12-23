@@ -68,39 +68,39 @@ def test_depois_do_prazo_da_sefaz_nao_consulta_mais_e_continua_avisando(tmp_path
     r = _rodada(amb, pfx_dest, tmp_path, 3, antiga)
     assert not [p for p in amb.pedidos if p.startswith("nsu:")]
     assert "prazo da SEFAZ" in r.aviso and not r.parcial and r.lacunas == antiga
+    antiga["1"]["desde"] = (DIA - timedelta(days=nfe.DIAS_AVISO_ILEGIVEL + 1)).isoformat()
+    r = _rodada(amb, pfx_dest, tmp_path, 3, antiga)
+    assert r.lacunas == {} and "ilegível" not in r.aviso
 
 
-class _Portal:
-    def __init__(self, falha_ao_gravar):
-        self.falha, self.concluido, self.gravadas = falha_ao_gravar, None, None
+@pytest.mark.parametrize("do_banco,enviado", [({}, True), (None, False)], ids=["banco-atual", "banco-anterior"])
+def test_lacunas_vao_na_mesma_gravacao_das_notas_e_do_cursor(monkeypatch, do_banco, enviado):
+    """Uma gravação só: a queda entre duas chamadas perdia a nota recuperada. Banco anterior não recebe o campo."""
+    chamadas = []
 
-    def confirmar_monitor(self, m):
-        return True
+    class Resposta:
+        def __init__(self, valor):
+            self.valor = valor
 
-    def lacunas_monitor(self, m, lacunas=None):
-        if lacunas is None:
-            return {}
-        if self.falha:
-            raise OSError("portal fora")
-        self.gravadas = lacunas
+        def json(self):
+            return self.valor
 
-    def concluir_monitor(self, mid, r, tentativa=None):
-        self.concluido = r
-        return 0
-
-
-@pytest.mark.parametrize("falha,cursor", [(False, 9), (True, 4)])
-def test_cursor_so_passa_da_lacuna_depois_de_registrada(monkeypatch, falha, cursor):
-    lacunas = {"5": {"desde": "2026-11-20", "ultima": "2026-11-20", "tentativas": 3}}
-    vistas = []
-    monkeypatch.setattr(robo_xml, "executar_monitor", lambda cfg, m, privada, **k: vistas.append(m["lacunas"]) or {
-        "status": "erro", "mensagem": "x", "ultimo_nsu": 9, "max_nsu": 9, "notas": [], "lacunas": lacunas})
+    def _r(self, metodo, caminho, json):
+        nome = caminho.rsplit("/", 1)[-1]
+        chamadas.append((nome, json))
+        if nome == "xml_nfe_lacunas" and do_banco is None:
+            raise robo_xml.ContratoPortalIndisponivel("sem a função")
+        return Resposta({"xml_nfe_confirmar": True, "xml_nfe_lacunas": do_banco}.get(nome, 0))
+    monkeypatch.setattr(robo_xml.Portal, "_r", _r)
+    amb = {"5": {"desde": "2026-11-20", "ultima": "2026-11-20", "tentativas": 3}}
+    monkeypatch.setattr(robo_xml, "executar_monitor", lambda cfg, m, privada, **k: {
+        "status": "erro", "mensagem": "x", "ultimo_nsu": 9, "notas": [], "lacunas": None if m.get("lacunas") is None else amb})
     robo = object.__new__(robo_xml.Robo)
-    robo.portal, robo.cfg, robo.privada, robo.parar = _Portal(falha), {}, None, False
+    robo.portal, robo.cfg, robo.privada, robo.parar = object.__new__(robo_xml.Portal), {}, None, False
     robo._um_monitor({"id": "m", "tentativa_id": "t", "org_id": ORG, "cnpj": "11222333000181", "nome": "Padaria", "ultimo_nsu": 4})
-    assert vistas == [{}]
-    assert robo.portal.concluido["ultimo_nsu"] == cursor
-    assert robo.portal.gravadas == (None if falha else lacunas)
+    assert [n for n, _ in chamadas] == ["xml_nfe_confirmar", "xml_nfe_lacunas", "xml_nfe_concluir"]
+    assert chamadas[-1][1]["p_ultimo_nsu"] == 9
+    assert ("p_lacunas" in chamadas[-1][1]) is enviado and (not enviado or chamadas[-1][1]["p_lacunas"] == amb)
 
 
 # ---------------------------------------------------------------- busca para trás (NFC-e e NF-e emitidas)
@@ -139,3 +139,55 @@ def test_numero_sem_resposta_e_consultado_ate_o_dia_2_e_nunca_e_encerrado(hoje, 
     nfce.descobrir(_cliente(svrs, 500), s, historico=300, tolerancia=3, hoje=hoje)
     assert (10 in svrs.numeros("001", antes)) is consulta
     assert 10 in s.vagos and s.vagos_estado["10"]["inconclusiva"] and not s.vagos_estado["10"].get("encerrado")
+
+
+def _rodadas(svrs, series, dias, limite=150):
+    """Rodadas de monitorar com o que o portal guarda entre elas."""
+    portal = {s: {"serie": s, "chave_referencia": c, "vagos": [], "vagos_estado": {}, "mes_anterior": False} for s, c in series.items()}
+    conhecidos, pendentes, status = {s: set() for s in series}, {}, []
+    for hoje in dias:
+        r = nfce.monitorar(_cliente(svrs, limite), {"org_id": ORG, "cnpj": "11222333000181", "danfe": False,
+            "series": [dict(v) for v in portal.values()], "conhecidos": {s: sorted(v) for s, v in conhecidos.items()},
+            "situacao": [{"chave": c, "pendente": True} for c, p in pendentes.items() if p]}, "/tmp", {})
+        status.append(r.status)
+        for s in r.series:
+            portal[s.serie].update(s.para_portal())
+        for n in r.notas.values():
+            conhecidos[n.serie].add(n.numero)
+            pendentes[n.chave] = not n.situacao_consultada and pendentes.get(n.chave, True)
+    return portal, conhecidos, status
+
+
+@pytest.mark.parametrize("mudos", [(40, 55, 70), (20, 21, 22)], ids=["espalhados", "seguidos"])
+def test_tres_numeros_sem_resposta_nao_param_a_empresa(mudos):
+    svrs = SvrsSeries({(s, n): chave(n, "2611", s) for s in ("001", "002") for n in range(1, 91)})
+    for n in mudos:
+        svrs.forcado[("001", n)] = "999"
+    portal, conhecidos, status = _rodadas(svrs, {s: chave(90, "2611", s) for s in ("001", "002")}, range(8))
+    assert conhecidos["002"] == set(range(1, 91))
+    assert conhecidos["001"] == set(range(1, 91)) - set(mudos)
+    assert status[-1] == "ok"
+    assert portal["001"]["vagos"] == sorted(mudos) and all(portal["001"]["vagos_estado"][str(n)]["inconclusiva"] for n in mudos)
+
+
+def test_servico_fora_do_ar_continua_parando_a_rodada_sem_registrar_nada():
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in range(1, 91)})
+    for n in range(1, 100):
+        svrs.forcado[("001", n)] = "108"
+    portal, conhecidos, status = _rodadas(svrs, {"001": chave(90, "2611")}, range(3))
+    assert status == ["erro"] * 3 and portal["001"]["vagos"] == []
+    assert len(svrs.pedidos) == 3 * nfce.LIMITE_INCONCLUSIVAS, "a cota até parar mudou"
+
+
+@pytest.mark.parametrize("limite", [5000, 60])
+def test_referencia_nova_acima_de_um_pulo_procura_o_intervalo(limite):
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in [*range(1, 201), *range(1000, 1101)]})
+    s = _serie(1100, menor_consultado=1, maior_numero=200, conhecidos=set(range(1, 201)))
+    for _ in range(40):
+        try:
+            nfce.descobrir(_cliente(svrs, limite), s, historico=300, tolerancia=5, hoje=DIA)
+        except nfce.Pausa:
+            continue
+        break
+    assert s.conhecidos == {*range(1, 201), *range(1000, 1101)}
+    assert s.vagos == list(range(201, 1000))

@@ -43,6 +43,7 @@ CANCELAMENTO = "110111"
 CIENCIA = "210210"
 TENTATIVAS_ILEGIVEL = 3  # rodadas com o cursor parado antes do documento que não abre; depois segue e registra a lacuna
 DIAS_ILEGIVEL = 90  # a SEFAZ guarda o documento por cerca de 90 dias: até lá, uma nova tentativa por dia
+DIAS_AVISO_ILEGIVEL = 120  # um mês além do prazo da SEFAZ: o aviso já cumpriu o papel e o registro sai
 LACUNAS_POR_RODADA = 5
 LIMITE_CONSULTAS_PONTUAIS = 20  # consChNFe e consNSU compartilham a cota por hora
 ESPERA_SEFAZ_MINUTOS = 61
@@ -830,6 +831,9 @@ def _reler_lacunas(cliente: ClienteNfe, res: ResultadoMonitor, resumos, destino,
     if not atras:
         return 0
     feitas = 0
+    for n in [n for n, v in atras.items() if (hoje - date.fromisoformat(v["desde"])).days > DIAS_AVISO_ILEGIVEL]:
+        log.warning("   NSU %s nunca abriu; o registro sai depois de %s dias", n, DIAS_AVISO_ILEGIVEL)
+        del res.lacunas[str(n)], atras[n]
     no_prazo = {n for n, v in atras.items() if (hoje - date.fromisoformat(v["desde"])).days <= DIAS_ILEGIVEL}
     vencidas = sorted((n for n in no_prazo if atras[n]["ultima"] < hoje.isoformat()), key=lambda n: (atras[n]["ultima"], n))
     for nsu in ([] if res.espera_minutos else vencidas[:LACUNAS_POR_RODADA]):

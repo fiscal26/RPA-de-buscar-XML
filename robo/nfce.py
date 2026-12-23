@@ -71,6 +71,7 @@ class Inconclusiva(Pausa):
         super().__init__(motivo, esperar=True)
 
 
+MAX_ENTRE_REFERENCIAS = 2000  # números procurados entre a última nota conhecida e uma referência nova, acima dela
 LIMITE_INCONCLUSIVAS = 3  # respostas inconclusivas SEGUIDAS (de números ou chaves diferentes) = serviço fora do ar
 
 
@@ -83,6 +84,10 @@ def exigir_conclusiva(r, o_que: str, cliente) -> bool:
         cliente.inconclusivas = 0
         return False
     cliente.inconclusivas = getattr(cliente, "inconclusivas", 0) + 1
+    if cliente.inconclusivas == LIMITE_INCONCLUSIVAS - 1 and getattr(cliente, "referencia", ""):
+        # a última consulta antes de parar é a da nota de referência, que existe: se ela responde, o problema é só destes
+        # números, que ficam registrados; se não responde, é o serviço. A cota até parar continua a mesma
+        cliente.inconclusivas = 0 if cliente.situacao(cliente.referencia).cstat in AUTORIZADA | CANCELADA else LIMITE_INCONCLUSIVAS
     if cliente.inconclusivas >= LIMITE_INCONCLUSIVAS:
         # a mensagem vai para a tela: só o nome da resposta, sem o código (o código fica no log)
         log.warning("   a SVRS respondeu cStat %s %s a %s", r.cstat or "vazio", r.motivo[:80], o_que)
@@ -217,6 +222,7 @@ class EstadoSerie:
     vagos_estado: dict = field(default_factory=dict)  # "número" -> {"visto", "ultima", "encerrado"} (datas AAAA-MM-DD, Fortaleza)
 
     mes_anterior: bool | None = None
+    consultados: set[int] = field(default_factory=set)  # nesta rodada
 
     def para_portal(self) -> dict:
         return {"serie": self.serie, "maior_numero": self.maior_numero, "menor_consultado": self.menor_consultado,
@@ -279,16 +285,24 @@ def vagos_a_reconsultar(s: EstadoSerie, hoje: date) -> list[int]:
 
 
 def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolerancia: int = 5, hoje: date | None = None,
-              *, novas: bool = True, ampliar: bool = True) -> None:
+              *, etapas: tuple[str, ...] = ("novas", "vagos", "ampliar")) -> None:
     """Atualiza `s` com as notas novas da série. Uma Pausa no meio deixa `s` com o progresso até ali.
-    `novas`: janela inicial, numeração nova e reconsultas. `ampliar`: mais uma janela para trás, até sair do mês."""
+    Etapas: "novas" (janela inicial e numeração nova), "vagos" (reconsultas) e "ampliar" (mais uma janela para trás)."""
     ref = int(s.referencia[25:34])
     hoje = hoje or hoje_fortaleza()
-    consultados: set[int] = set()
+    if "novas" in etapas:
+        s.consultados = set()
+    consultados = s.consultados
+    estado = s.vagos_estado
+    topo_anterior = max(s.conhecidos | {s.maior_numero or 0})
+    if s.maior_numero and ref > topo_anterior + 1:
+        # referência nova, acima do que já se conhecia: os números entre as duas nunca foram olhados. Entram como vagos por
+        # consultar, que já têm cota, prazo e registro entre rodadas; sem nota, são números pulados (a inutilizar)
+        entre = range(max(topo_anterior + 1, ref - MAX_ENTRE_REFERENCIAS), ref)
+        s.vagos = sorted(set(s.vagos) | set(entre))
+        s.maior_numero = ref
     vagos = set(s.vagos)
     antigos = set(s.vagos)
-    a_reconsultar = vagos_a_reconsultar(s, hoje)
-    estado = s.vagos_estado
 
     provisorios: list[tuple[int, bool, dict | None]] = []  # números pulados por resposta inconclusiva (desfeitos se o serviço caiu)
     menor_seguro: list[int | None] = []
@@ -355,7 +369,7 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
                 if numero in s.achadas and s.achadas[numero][2:6] < s.referencia[2:6]:
                     s.mes_anterior = True
 
-        if novas:
+        if "novas" in etapas:
             # 1. histórico para trás (só o que ainda não foi olhado)
             para_tras((s.menor_consultado or ref) - 1, max(1, ref - historico))
             # 2. para a frente, do maior número conhecido (as notas novas vêm antes de qualquer reconsulta, para a cota
@@ -365,12 +379,15 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             while seguidos < tolerancia:
                 seguidos = 0 if provar(numero) else seguidos + 1
                 numero += 1
-            # 3. números vagos pendentes de reconsulta (uma vez por dia, até o prazo)
-            for numero in a_reconsultar:
-                if numero not in consultados and numero not in s.conhecidos:
-                    provar(numero)
+        if "vagos" in etapas:
+            # 3. números vagos pendentes de reconsulta (uma vez por dia, até o prazo). Os que a SEFAZ nunca respondeu vão
+            #    no fim e em rodízio, menos do que o bastante para parecer serviço fora do ar
+            fila = [n for n in vagos_a_reconsultar(s, hoje) if n not in consultados and n not in s.conhecidos]
+            mudos = [n for n in fila if estado.get(str(n), {}).get("inconclusiva")]
+            for numero in [n for n in fila if n not in set(mudos)] + janela_rodizio(mudos, LIMITE_INCONCLUSIVAS - 1):
+                provar(numero)
         # 4. a janela limita o trabalho da rodada, não o tamanho da competência: continua de onde parou
-        if ampliar and not historico_terminou(s, historico):
+        if "ampliar" in etapas and not historico_terminou(s, historico):
             menor = s.menor_consultado or ref
             para_tras(menor - 1, max(1, menor - historico))
     finally:
@@ -395,12 +412,13 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
 
 
 def descobrir_series(cliente: ClienteSvrs, series: list[EstadoSerie], historico: int, tolerancia: int) -> None:
-    """Primeiro as notas novas de todas as séries; só depois a busca para trás, começando pela série menos adiantada
-    (uma série com muitos números não gasta sozinha a cota das outras)."""
-    for s in series:
-        descobrir(cliente, s, historico, tolerancia, ampliar=False)
-    for s in sorted(series, key=lambda s: int(s.referencia[25:34]) - (s.menor_consultado or 0)):
-        descobrir(cliente, s, historico, tolerancia, novas=False)
+    """Primeiro as notas novas de todas as séries; depois as reconsultas; por último a busca para trás, começando pela
+    série menos adiantada (uma série com muitos números não gasta sozinha a cota das outras)."""
+    for etapa in ("novas", "vagos", "ampliar"):
+        ordem = series if etapa != "ampliar" else sorted(
+            series, key=lambda s: int(s.referencia[25:34]) - (s.menor_consultado or 0))
+        for s in ordem:
+            descobrir(cliente, s, historico, tolerancia, etapas=(etapa,))
 
 
 # ====================================================================== resultado
@@ -545,6 +563,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
                                       list(s.get("vagos") or []), set(int(n) for n in conhecidos.get(s["serie"], [])),
                                       mes_anterior=s.get("mes_anterior"), vagos_estado=dict(s.get("vagos_estado") or {})))
     partes: list[str] = []
+    cliente.referencia = res.series[0].referencia if res.series else ""
     pedidas = {d["chave"]: d.get("pendente", False) for d in (empresa.get("situacao") or [])}
 
     def consultar_situacao(chave, *, pendente):

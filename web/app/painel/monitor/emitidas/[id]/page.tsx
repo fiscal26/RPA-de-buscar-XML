@@ -10,6 +10,7 @@ import { competenciaBR, limitesMes, mesAnterior, mesDe, reais } from "@/lib/nfce
 import { SITUACAO_EMPRESA_EMITIDAS, resumirEmitidas } from "@/lib/nfe-emitidas";
 import { carregarEmpresaEmitidas, carregarEmpresasEmitidas, carregarNotasEmitidas, carregarSeriesEmitidas } from "@/lib/nfe-emitidas-dados";
 import { consultarAgoraEmitidas, reconsultarEmitidas, removerEmitidas } from "../actions";
+import { seriesComNotaAnterior } from "@/lib/nfce-dados";
 import { hojeBR } from "@/lib/vagos";
 import SeriesEmitidas from "./SeriesEmitidas";
 import TabelaNotasEmitidas from "./TabelaNotasEmitidas";
@@ -39,6 +40,7 @@ export default async function NotasEmitidas({ params, searchParams }: {
   const [{ dados: empresas }, todas, series] = await Promise.all([
     carregarEmpresasEmitidas(supabase), carregarNotasEmitidas(supabase, de, ate, empresa), carregarSeriesEmitidas(supabase, empresa.id),
   ]);
+  const comAnterior = await seriesComNotaAnterior(supabase, "xml_nfe_emit_notas", empresa, de, series.map((x) => x.serie));
   todas.sort((a, b) => (b.emissao ?? "").localeCompare(a.emissao ?? "") || b.numero - a.numero);
   const digitos = termo.replace(/\D/g, "");
   const minusculo = termo.toLowerCase();
@@ -116,7 +118,8 @@ export default async function NotasEmitidas({ params, searchParams }: {
       )}
 
       <SeriesEmitidas empresaId={empresa.id} series={series} gerencia={gerencia} ie={empresa.ie} hoje={hojeBR()}
-        numerosPorSerie={mesmoMes ? Object.fromEntries(series.map((x) => [x.serie, todas.filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero)])) : {}} />
+        numerosPorSerie={mesmoMes ? Object.fromEntries(series.map((x) => [x.serie, todas.filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero)])) : {}}
+        comAnterior={comAnterior} />
 
       <div className="painel-numeros nfce-numeros">
         <div className="numero-cartao">

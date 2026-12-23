@@ -70,3 +70,16 @@ export async function carregarSeriesNfce(supabase: SupabaseClient, monitorId: st
   }
   return (data ?? []) as SerieNfce[];
 }
+
+/** Das séries dadas, as que têm nota conhecida de antes do dia `de` (AAAA-MM-DD, Brasília). */
+export async function seriesComNotaAnterior(supabase: SupabaseClient, tabela: "xml_nfce_notas" | "xml_nfe_emit_notas",
+  empresa: { org_id: string; cnpj: string }, de: string, series: string[]): Promise<Set<string>> {
+  const inicio = new Date(`${de}T00:00:00-03:00`).toISOString();
+  const achadas = await Promise.all(series.map(async (serie) => {
+    const { data, error } = await supabase.from(tabela).select("serie").eq("org_id", empresa.org_id).eq("cnpj", empresa.cnpj)
+      .eq("serie", serie).lt("emissao", inicio).limit(1);
+    if (error && !semTabela(error.code)) throw new Error(`Notas anteriores da série ${serie}: ${error.message}`);
+    return data?.length ? serie : "";
+  }));
+  return new Set(achadas.filter(Boolean));
+}
