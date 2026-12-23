@@ -98,3 +98,20 @@ test("migração: roda de novo sem perder dados, corrige as datas antigas e reti
     assert.deepEqual(r.rows, [{ d: "2026-11-30", e: true }, { d: "2026-12-01", e: false }]);
   } finally { await db.close(); }
 });
+
+test("as telas podem ler todas as colunas que pedem", async () => {
+  const colunas = (arquivo, nome) => {
+    const m = fs.readFileSync(require.resolve(arquivo), "utf8").match(new RegExp(`${nome} =\\s*("[^;]+);`));
+    return [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]).join("");
+  };
+  const db = await banco();
+  try {
+    await db.exec("grant usage on schema auth, public to authenticated; set role authenticated");
+    for (const [tabela, arquivo, nome] of [["xml_nfce_notas", "../lib/nfce.ts", "COLUNAS_NOTA"],
+      ["xml_nfe_emit_notas", "../lib/nfe-emitidas.ts", "COLUNAS_NOTA_EMITIDA"]]) {
+      const lista = colunas(arquivo, nome);
+      assert.match(lista, /emissao_estimada/);
+      await db.query(`select ${lista} from public.${tabela}`);
+    }
+  } finally { await db.close(); }
+});

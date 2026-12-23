@@ -5,11 +5,12 @@ import Icone from "@/components/Icones";
 import BotaoRemover from "../../../empresas/BotaoRemover";
 import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
-import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce, seriesComNotaAnterior } from "@/lib/nfce-dados";
+import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce, avisosDaNumeracao } from "@/lib/nfce-dados";
 import { SITUACAO_EMPRESA_NFCE, competenciaBR, limitesMes, mesAnterior, mesDe, reais, resumir } from "@/lib/nfce";
-import { classificarVagos, hojeBR, intervaloSemNotas, parcialAteNumero, rotuloVagos, vagosSemResposta } from "@/lib/vagos";
+import { classificarVagos, hojeBR, parcialAteNumero, rotuloVagos, vagosSemResposta } from "@/lib/vagos";
 import { consultarAgoraNfce, reconsultarNfce, removerNfce } from "../actions";
 import AdicionarNfce from "../AdicionarNfce";
+import IntervalosSerie from "../../IntervalosSerie";
 import TabelaNotasNfce from "./TabelaNotasNfce";
 import MensagemRobo from "@/components/ui/MensagemRobo";
 
@@ -38,7 +39,8 @@ export default async function NotasNfce({ params, searchParams }: {
   const [{ dados: empresas }, todas, series] = await Promise.all([
     carregarEmpresasNfce(supabase), carregarNotasNfce(supabase, de, ate, empresa), carregarSeriesNfce(supabase, empresa.id),
   ]);
-  const comAnterior = await seriesComNotaAnterior(supabase, "xml_nfce_notas", empresa, de, series.map((x) => x.serie));
+  const mesmoMes = de.slice(0, 7) === ate.slice(0, 7);
+  const avisos = mesmoMes ? await avisosDaNumeracao(supabase, "xml_nfce_notas", empresa, de, series, todas) : {};
   todas.sort((a, b) => (b.emissao ?? "").localeCompare(a.emissao ?? "") || b.numero - a.numero);
   const digitos = termo.replace(/\D/g, "");
   const notas = todas.filter((n) => (!status || n.situacao === status) && (!serie || Number(n.serie) === Number(serie))
@@ -47,7 +49,6 @@ export default async function NotasNfce({ params, searchParams }: {
   const r = resumir(notas);
   const s = SITUACAO_EMPRESA_NFCE[empresa.status] ?? SITUACAO_EMPRESA_NFCE.fila;
   const mesDoFiltro = de.slice(0, 7);
-  const mesmoMes = mesDoFiltro === ate.slice(0, 7);
   const autorizadas = todas.filter((n) => n.situacao === "autorizada");
   const prontos = autorizadas.filter((n) => n.xml_pronto).length;
   const aConferir = autorizadas.length - prontos;
@@ -140,18 +141,9 @@ export default async function NotasNfce({ params, searchParams }: {
           <span key={x.serie} className="cobertura-serie">
             Série <strong>{x.serie}</strong>
             {x.maior_numero ? <> até o nº <strong>{x.maior_numero}</strong></> : " aguardando a primeira consulta"}
+            <IntervalosSerie aviso={avisos[x.serie]} />
             {mesmoMes && (() => {
               const numeros = todas.filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero);
-              const semNotas = intervaloSemNotas(x.menor_consultado, numeros, comAnterior.has(x.serie));
-              if (semNotas) return (
-                <details className="detalhe-vago">
-                  <summary className="status st-alerta">sem notas do nº {semNotas[0]} ao nº {semNotas[1]}</summary>
-                  <div className="menu-suspenso texto-vago">
-                    <p>O robô procurou neste intervalo e não encontrou notas, então parou ali. Se a série tem notas com
-                      número menor neste mês, informe a chave da última delas como nota de referência: a busca continua a partir dela.</p>
-                  </div>
-                </details>
-              );
               const ate_ = parcialAteNumero(x.menor_consultado, numeros);
               return ate_ ? <span className="status st-alerta" title="A leitura da numeração ainda não chegou ao começo da competência. Só avisa: o robô continua de onde parou.">
                 competência parcial até o nº {ate_}</span> : null;

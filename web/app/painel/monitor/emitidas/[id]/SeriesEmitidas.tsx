@@ -4,15 +4,17 @@ import { useActionState, useRef } from "react";
 import Icone from "@/components/Icones";
 import { dataBR } from "@/lib/documentos";
 import type { SerieEmitidas } from "@/lib/nfe-emitidas";
-import { classificarVagos, intervaloSemNotas, parcialAteNumero, rotuloVagos, vagosSemResposta } from "@/lib/vagos";
+import { classificarVagos, parcialAteNumero, rotuloVagos, vagosSemResposta } from "@/lib/vagos";
+import type { AvisoSerie } from "@/lib/nfce-dados";
+import IntervalosSerie from "../../IntervalosSerie";
 import { alternarSerie, salvarEmitidas } from "../actions";
 
 /**
  * Captura por série: a nota de referência de cada série, até onde a numeração foi conferida, ligar ou desligar a
  * série e acrescentar outra (ou trocar a referência) pela chave ou pelo XML de uma NF-e emitida.
  */
-export default function SeriesEmitidas({ empresaId, series, gerencia, ie, hoje, numerosPorSerie, comAnterior }: {
-  empresaId: string; series: SerieEmitidas[]; gerencia: boolean; ie?: string; hoje: string; numerosPorSerie: Record<string, number[]>; comAnterior: Set<string>;
+export default function SeriesEmitidas({ empresaId, series, gerencia, ie, hoje, numerosPorSerie, avisos }: {
+  empresaId: string; series: SerieEmitidas[]; gerencia: boolean; ie?: string; hoje: string; numerosPorSerie: Record<string, number[]>; avisos: Record<string, AvisoSerie>;
 }) {
   const [estado, acao, enviando] = useActionState(salvarEmitidas, undefined);
   const form = useRef<HTMLFormElement>(null);
@@ -45,17 +47,8 @@ export default function SeriesEmitidas({ empresaId, series, gerencia, ie, hoje, 
                     {s.atualizado_em && ` · desde ${dataBR(s.atualizado_em.slice(0, 10))}`}
                   </small>
                 </span>
+                <IntervalosSerie aviso={avisos[s.serie]} direita />
                 {(() => {
-                  const semNotas = intervaloSemNotas(s.menor_consultado, numerosPorSerie[s.serie] ?? [], comAnterior.has(s.serie));
-                  if (semNotas) return (
-                    <details className="detalhe-vago">
-                      <summary className="status st-alerta">sem notas do nº {semNotas[0]} ao nº {semNotas[1]}</summary>
-                      <div className="menu-suspenso alinhar-direita texto-vago">
-                        <p>O robô procurou neste intervalo e não encontrou notas, então parou ali. Se a série tem notas com
-                          número menor neste mês, informe a chave da última delas como nota de referência: a busca continua a partir dela.</p>
-                      </div>
-                    </details>
-                  );
                   const ate = parcialAteNumero(s.menor_consultado, numerosPorSerie[s.serie] ?? []);
                   return ate ? <span className="status st-alerta" title="A leitura da numeração ainda não chegou ao começo da competência. Só avisa: o robô continua de onde parou.">
                     competência parcial até o nº {ate}</span> : null;

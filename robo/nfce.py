@@ -71,8 +71,13 @@ class Inconclusiva(Pausa):
         super().__init__(motivo, esperar=True)
 
 
-MAX_ENTRE_REFERENCIAS = 2000  # números procurados entre a última nota conhecida e uma referência nova, acima dela
+VAZIOS_ENTRE_REFERENCIAS = 2000  # números seguidos sem nota, abaixo de uma referência nova, antes de desistir do intervalo
 LIMITE_INCONCLUSIVAS = 3  # respostas inconclusivas SEGUIDAS (de números ou chaves diferentes) = serviço fora do ar
+
+
+def servico_responde(cliente) -> bool:
+    """Consulta a nota de referência da série, que é conhecida: qualquer resposta que não seja falha do serviço serve."""
+    return cliente.situacao(cliente.referencia).cstat not in TRANSITORIAS
 
 
 def exigir_conclusiva(r, o_que: str, cliente) -> bool:
@@ -85,9 +90,9 @@ def exigir_conclusiva(r, o_que: str, cliente) -> bool:
         return False
     cliente.inconclusivas = getattr(cliente, "inconclusivas", 0) + 1
     if cliente.inconclusivas == LIMITE_INCONCLUSIVAS - 1 and getattr(cliente, "referencia", ""):
-        # a última consulta antes de parar é a da nota de referência, que existe: se ela responde, o problema é só destes
-        # números, que ficam registrados; se não responde, é o serviço. A cota até parar continua a mesma
-        cliente.inconclusivas = 0 if cliente.situacao(cliente.referencia).cstat in AUTORIZADA | CANCELADA else LIMITE_INCONCLUSIVAS
+        # a última consulta antes de parar é a da nota de referência: se vem resposta, o problema é só destes números, que
+        # ficam registrados; se não, é o serviço. A cota até parar continua a mesma
+        cliente.inconclusivas = 0 if servico_responde(cliente) else LIMITE_INCONCLUSIVAS
     if cliente.inconclusivas >= LIMITE_INCONCLUSIVAS:
         # a mensagem vai para a tela: só o nome da resposta, sem o código (o código fica no log)
         log.warning("   a SVRS respondeu cStat %s %s a %s", r.cstat or "vazio", r.motivo[:80], o_que)
@@ -95,6 +100,13 @@ def exigir_conclusiva(r, o_que: str, cliente) -> bool:
         raise Inconclusiva(f"a SVRS não respondeu {o_que} em {LIMITE_INCONCLUSIVAS} consultas seguidas ({nome}); "
                            "nada foi dado como inexistente e a consulta recomeça deste ponto")
     return True
+
+
+def confirmar_fim(cliente) -> None:
+    """A rodada acabou com a SVRS em silêncio: antes de dar por concluída, confere se o serviço está no ar. Se não está, a
+    rodada termina como falha e volta em uma hora, em vez de esperar o dia seguinte."""
+    if getattr(cliente, "inconclusivas", 0) and getattr(cliente, "referencia", "") and not servico_responde(cliente):
+        raise Inconclusiva("a SVRS parou de responder no fim da consulta; a consulta recomeça deste ponto")
 
 
 def janela_rodizio(fila: list, limite: int, passo: int | None = None) -> list:
@@ -273,6 +285,9 @@ def vagos_a_reconsultar(s: EstadoSerie, hoje: date) -> list[int]:
         e = s.vagos_estado.get(str(n)) or {}
         visto = _data(e.get("visto")) or hoje
         ultima = _data(e.get("ultima"))
+        if e.get("novo"):  # ainda sem a primeira consulta: o prazo é o da reconsulta
+            saida.append(n)
+            continue
         if e.get("inconclusiva"):
             if hoje <= prazo_sem_resposta(visto):
                 saida.append(n)
@@ -282,6 +297,31 @@ def vagos_a_reconsultar(s: EstadoSerie, hoje: date) -> list[int]:
         if ultima is None or ultima < hoje:
             saida.append(n)
     return saida
+
+
+def intervalo_abaixo_da_referencia(s: EstadoSerie, minimo: int) -> list[int]:
+    """Números entre a referência e a nota conhecida mais antiga que nunca foram olhados (não são nota nem vago): sobram
+    quando a referência é trocada depois de um salto da numeração. Devolve o próximo intervalo, de cima para baixo, com no
+    máximo VAZIOS_ENTRE_REFERENCIAS números, e desiste depois de tantos números seguidos sem nota (o portal mostra o que
+    sobrou como não procurado). Lacuna de até `minimo` números é ignorada."""
+    if not s.conhecidos:
+        return []
+    piso, vagos = min(s.conhecidos), set(s.vagos)
+    nota = n = int(s.referencia[25:34])
+    achado: list[int] = []
+    while n > piso and nota - n <= VAZIOS_ENTRE_REFERENCIAS and len(achado) < VAZIOS_ENTRE_REFERENCIAS:
+        n -= 1
+        if n not in s.conhecidos and n not in vagos:
+            achado.append(n)
+            continue
+        if len(achado) > minimo:
+            break
+        achado = []
+        if n in s.conhecidos:
+            nota = n
+        elif s.vagos_estado.get(str(n), {}).get("novo"):
+            return []  # o intervalo anterior ainda está sendo procurado
+    return achado if len(achado) > minimo else []
 
 
 def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolerancia: int = 5, hoje: date | None = None,
@@ -294,15 +334,18 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         s.consultados = set()
     consultados = s.consultados
     estado = s.vagos_estado
-    topo_anterior = max(s.conhecidos | {s.maior_numero or 0})
-    if s.maior_numero and ref > topo_anterior + 1:
-        # referência nova, acima do que já se conhecia: os números entre as duas nunca foram olhados. Entram como vagos por
-        # consultar, que já têm cota, prazo e registro entre rodadas; sem nota, são números pulados (a inutilizar)
-        entre = range(max(topo_anterior + 1, ref - MAX_ENTRE_REFERENCIAS), ref)
-        s.vagos = sorted(set(s.vagos) | set(entre))
-        s.maior_numero = ref
     vagos = set(s.vagos)
     antigos = set(s.vagos)
+
+    def registrar_intervalo(minimo: int) -> bool:
+        """Entra como vagos por consultar, que já têm cota, prazo e registro entre rodadas; sem nota, são números pulados."""
+        s.vagos = sorted(vagos)
+        entre = intervalo_abaixo_da_referencia(s, minimo)
+        vagos.update(entre)
+        s.vagos = sorted(vagos)
+        for n in entre:
+            estado[str(n)] = {"visto": hoje.isoformat(), "novo": True}
+        return bool(entre)
 
     provisorios: list[tuple[int, bool, dict | None]] = []  # números pulados por resposta inconclusiva (desfeitos se o serviço caiu)
     menor_seguro: list[int | None] = []
@@ -329,8 +372,8 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             s.achadas[numero] = r.chave
             s.conhecidos.add(numero)
             vagos.discard(numero)
-            estado.pop(str(numero), None)
-            if numero in antigos:
+            nunca_consultado = (estado.pop(str(numero), None) or {}).get("novo")
+            if numero in antigos and not nunca_consultado:
                 s.reaproveitadas.add(numero)  # o emissor usou um número que estava vago
             return True
         try:
@@ -342,13 +385,14 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             if not provisorios:
                 menor_seguro[:] = [s.menor_consultado]
             provisorios.append((numero, numero in vagos, dict(estado[str(numero)]) if str(numero) in estado else None))
-        else:
+        if not cliente.inconclusivas:  # a SVRS respondeu (este número ou a referência): o que foi pulado está confirmado
             provisorios.clear()
             menor_seguro.clear()
         if r.cstat != "217":
             log.info("   NFC-e série %s nº %d: resposta %s %s", s.serie, numero, r.cstat, r.motivo[:80])
         vagos.add(numero)
         e = estado.setdefault(str(numero), {"visto": hoje.isoformat()})
+        e.pop("novo", None)
         if inconclusiva:
             e["inconclusiva"] = True
             e.pop("encerrado", None)
@@ -358,7 +402,11 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         return False
 
     try:
-        if ref not in s.conhecidos:
+        ref_nova = ref not in s.conhecidos
+        if "novas" in etapas:
+            # antes de qualquer consulta: uma pausa não pode apagar o aviso de que a referência é nova
+            registrar_intervalo(0 if ref_nova or ref > (s.maior_numero or ref) else tolerancia)
+        if ref_nova:
             s.achadas[ref] = s.referencia
             s.conhecidos.add(ref)
         def para_tras(inicio: int, fim: int):
@@ -370,8 +418,16 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
                     s.mes_anterior = True
 
         if "novas" in etapas:
+            menor = s.menor_consultado or ref
+            if ref < menor or (ref_nova and ref < (s.maior_numero or 0)):
+                # referência informada abaixo de um salto: a busca recomeça nela, sem percorrer o salto
+                numero, seguidos, seguinte = ref + 1, 0, min((n for n in s.conhecidos if n > ref), default=0)
+                while seguidos < tolerancia and numero < seguinte:
+                    seguidos = 0 if provar(numero) else seguidos + 1
+                    numero += 1
+                s.menor_consultado = menor = min(menor, ref)
             # 1. histórico para trás (só o que ainda não foi olhado)
-            para_tras((s.menor_consultado or ref) - 1, max(1, ref - historico))
+            para_tras(menor - 1, max(1, ref - historico))
             # 2. para a frente, do maior número conhecido (as notas novas vêm antes de qualquer reconsulta, para a cota
             #    de consultas da rodada não acabar em número vago)
             numero = max(s.conhecidos | {s.maior_numero or 0}) + 1
@@ -382,12 +438,20 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         if "vagos" in etapas:
             # 3. números vagos pendentes de reconsulta (uma vez por dia, até o prazo). Os que a SEFAZ nunca respondeu vão
             #    no fim e em rodízio, menos do que o bastante para parecer serviço fora do ar
-            fila = [n for n in vagos_a_reconsultar(s, hoje) if n not in consultados and n not in s.conhecidos]
-            mudos = [n for n in fila if estado.get(str(n), {}).get("inconclusiva")]
-            for numero in [n for n in fila if n not in set(mudos)] + janela_rodizio(mudos, LIMITE_INCONCLUSIVAS - 1):
+            mudos_da_rodada: list[int] | None = None
+            while mudos_da_rodada is None or registrar_intervalo(tolerancia):
+                s.vagos = sorted(vagos)
+                fila = [n for n in vagos_a_reconsultar(s, hoje) if n not in consultados and n not in s.conhecidos]
+                mudos = [n for n in fila if estado.get(str(n), {}).get("inconclusiva")]
+                if mudos_da_rodada is None:
+                    mudos_da_rodada = janela_rodizio(mudos, LIMITE_INCONCLUSIVAS - 1)
+                for numero in fila:
+                    if numero not in set(mudos):
+                        provar(numero)
+            for numero in mudos_da_rodada:
                 provar(numero)
-        # 4. a janela limita o trabalho da rodada, não o tamanho da competência: continua de onde parou
-        if "ampliar" in etapas and not historico_terminou(s, historico):
+        # 4. quem limita o trabalho da rodada é a cota do cliente (Pausa), não o tamanho da competência
+        while "ampliar" in etapas and not historico_terminou(s, historico):
             menor = s.menor_consultado or ref
             para_tras(menor - 1, max(1, menor - historico))
     finally:
@@ -407,7 +471,7 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         for n in s.vagos:
             e = estado.setdefault(str(n), {"visto": hoje.isoformat()})
             visto = _data(e.get("visto")) or hoje
-            if not e.get("inconclusiva") and hoje > prazo_do_vago(visto):
+            if not e.get("inconclusiva") and not e.get("novo") and hoje > prazo_do_vago(visto):
                 e["encerrado"] = True
 
 
@@ -477,7 +541,7 @@ def marcar_fora_da_sequencia(notas: list[NotaNfce]) -> None:
         if n.autorizacao:
             por_serie.setdefault(n.serie, []).append(n)
     for lista in por_serie.values():
-        lista.sort(key=lambda n: n.autorizacao)
+        lista.sort(key=lambda n: (n.autorizacao, n.numero))
         maior = 0
         for n in lista:
             if n.numero < maior:
@@ -597,6 +661,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
         for chave in dict.fromkeys([c for s in res.series for c in s.achadas.values()] + list(pedidas)):
             if not pedidas.get(chave):
                 consultar_situacao(chave, pendente=chave in res.notas)
+        confirmar_fim(cliente)
         res.reconsultado = bool(empresa.get("reconsultar"))
     except Pausa as e:
         partes.append(f"parou: {e}")

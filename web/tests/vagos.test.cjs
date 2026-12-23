@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { vagosSemResposta, intervaloSemNotas, prazoDoVago, classificarVagos, parcialAteNumero, rotuloVagos } = require('../lib/vagos.ts');
+const { vagosSemResposta, intervaloNaoProcurado, intervaloSemNotas, prazoDoVago, classificarVagos, parcialAteNumero, rotuloVagos } = require('../lib/vagos.ts');
 
 test('prazo do vago: fim da competência; visto nos dias 29 a 31, dia 2 do mês seguinte', () => {
   assert.equal(prazoDoVago('2026-12-10'), '2026-12-31');
@@ -50,4 +50,17 @@ test('intervalo sem notas antes da primeira do mês: avisa só quando nenhuma no
   assert.equal(intervaloSemNotas(1, [1000], false), null);
   assert.equal(intervaloSemNotas(null, [1000], false), null);
   assert.equal(intervaloSemNotas(700, [], false), null);
+});
+
+test('intervalo não procurado: o maior trecho entre notas conhecidas que não é nota nem número já consultado', () => {
+  assert.equal(intervaloNaoProcurado([], []), null);
+  assert.equal(intervaloNaoProcurado([1, 2, 4], [3]), null);
+  assert.deepEqual(intervaloNaoProcurado([200, 3000], [2998, 2999]), [201, 2997]);
+  assert.deepEqual(intervaloNaoProcurado([1, 5, 100, 103], []), [6, 99]);
+  assert.equal(intervaloNaoProcurado([10, 11], [5, 12]), null, 'fora da faixa conhecida não conta');
+});
+
+test('número ainda não consultado não é encerrado, mesmo depois do prazo', () => {
+  assert.deepEqual(classificarVagos([7, 8], { 7: { visto: '2026-11-12', novo: true }, 8: { visto: '2026-11-12' } }, '2026-12-05'),
+    { pendentes: [7], encerrados: [8] });
 });

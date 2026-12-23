@@ -191,3 +191,83 @@ def test_referencia_nova_acima_de_um_pulo_procura_o_intervalo(limite):
         break
     assert s.conhecidos == {*range(1, 201), *range(1000, 1101)}
     assert s.vagos == list(range(201, 1000))
+
+
+def _ate_acabar(svrs, s, limite=150, historico=300):
+    for rodada in range(1, 60):
+        try:
+            nfce.descobrir_series(_cliente(svrs, limite), [s], historico, 5)
+            return rodada
+        except nfce.Pausa:
+            s.achadas.clear()
+    raise AssertionError("a busca não terminou")
+
+
+@pytest.mark.parametrize("cstat", ["217", "526", "110", "101"])
+def test_qualquer_resposta_da_referencia_mostra_que_o_servico_esta_no_ar(cstat):
+    svrs = SvrsSeries({(s, n): chave(n, "2611", s) for s in ("001", "002") for n in range(1, 61)})
+    svrs.forcado.update({("001", 40): "999", ("001", 41): "999", ("001", 60): cstat})
+    _, conhecidos, status = _rodadas(svrs, {s: chave(60, "2611", s) for s in ("001", "002")}, range(3))
+    assert status[-1] == "ok"
+    assert conhecidos["002"] == set(range(1, 61)) and conhecidos["001"] >= set(range(1, 60)) - {40, 41}
+
+
+def test_referencia_nova_muito_acima_procura_todas_as_notas_do_meio_sem_marcar_fora_da_sequencia():
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in range(1, 3001)})
+    s = _serie(3000, menor_consultado=1, maior_numero=200, conhecidos=set(range(1, 201)))
+    _ate_acabar(svrs, s)
+    assert s.conhecidos == set(range(1, 3001)) and s.vagos == [] and not s.reaproveitadas
+
+
+@pytest.mark.parametrize("enviou_xml", [False, True], ids=["so-a-chave", "com-xml"])
+def test_salto_acima_do_limite_para_e_a_referencia_no_meio_dele_retoma(enviou_xml):
+    """1..200, 500..520 e 9.000..9.010. O salto não é percorrido inteiro; a chave da nota 520 acha as do meio."""
+    notas = {("001", n): chave(n, "2611") for n in [*range(1, 201), *range(500, 521), *range(9000, 9011)]}
+    svrs = SvrsSeries(notas)
+    s = _serie(9010, menor_consultado=1, maior_numero=200, conhecidos=set(range(1, 201)))
+    _ate_acabar(svrs, s)
+    assert s.conhecidos == {*range(1, 201), *range(9000, 9011)}
+    assert len(svrs.pedidos) < nfce.VAZIOS_ENTRE_REFERENCIAS + 200
+    s.referencia, antes = chave(520, "2611"), len(svrs.pedidos)
+    if enviou_xml:
+        s.conhecidos.add(520)
+    _ate_acabar(svrs, s)
+    assert s.conhecidos == {*range(1, 201), *range(500, 521), *range(9000, 9011)}
+    assert len(svrs.pedidos) - antes < 800
+
+
+def test_referencia_abaixo_de_um_salto_acha_o_comeco_do_mes_sem_percorrer_o_salto():
+    """É o que a tela pede: informar a última nota antes do salto."""
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in [*range(1, 201), *range(10_000, 10_101)]})
+    s = _serie(10_100)
+    _ate_acabar(svrs, s)
+    assert min(s.conhecidos) == 10_000
+    s.referencia = chave(200, "2611")
+    svrs.notas[("001", 10_101)] = chave(10_101, "2611")
+    antes = len(svrs.pedidos)
+    _ate_acabar(svrs, s)
+    assert s.conhecidos == {*range(1, 201), *range(10_000, 10_102)}
+    assert len(svrs.pedidos) - antes < 230 and len(s.vagos) <= 5
+
+
+def test_pausa_antes_de_procurar_o_intervalo_nao_o_esquece():
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in range(1, 206)})
+    s = _serie(204, menor_consultado=1, maior_numero=200, conhecidos=set(range(1, 201)))
+    with pytest.raises(nfce.Pausa):
+        nfce.descobrir_series(_cliente(svrs, 1), [s], 300, 5)
+    assert {201, 202, 203} <= set(s.vagos)
+    _ate_acabar(svrs, s)
+    assert s.conhecidos == set(range(1, 206))
+
+
+def test_rodada_que_acaba_em_silencio_confirma_o_servico_antes_de_dar_por_concluida():
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in range(1, 21)})
+    portal, conhecidos, _ = _rodadas(svrs, {"001": chave(20, "2611")}, range(1))
+    svrs.forcado.update({("001", n): "108" for n in (20, 25)})  # 21 a 24 vazios; a última resposta e a referência falham
+    def rodada():
+        return nfce.monitorar(_cliente(svrs, 500), {"org_id": ORG, "cnpj": "11222333000181", "danfe": False,
+            "series": [dict(portal["001"])], "conhecidos": {"001": sorted(conhecidos["001"])}}, "/tmp", {})
+    r = rodada()
+    assert r.status == "erro" and r.espera_minutos == 61
+    svrs.forcado.pop(("001", 20))
+    assert rodada().status == "ok"

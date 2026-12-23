@@ -10,7 +10,7 @@ import { competenciaBR, limitesMes, mesAnterior, mesDe, reais } from "@/lib/nfce
 import { SITUACAO_EMPRESA_EMITIDAS, resumirEmitidas } from "@/lib/nfe-emitidas";
 import { carregarEmpresaEmitidas, carregarEmpresasEmitidas, carregarNotasEmitidas, carregarSeriesEmitidas } from "@/lib/nfe-emitidas-dados";
 import { consultarAgoraEmitidas, reconsultarEmitidas, removerEmitidas } from "../actions";
-import { seriesComNotaAnterior } from "@/lib/nfce-dados";
+import { avisosDaNumeracao } from "@/lib/nfce-dados";
 import { hojeBR } from "@/lib/vagos";
 import SeriesEmitidas from "./SeriesEmitidas";
 import TabelaNotasEmitidas from "./TabelaNotasEmitidas";
@@ -40,7 +40,8 @@ export default async function NotasEmitidas({ params, searchParams }: {
   const [{ dados: empresas }, todas, series] = await Promise.all([
     carregarEmpresasEmitidas(supabase), carregarNotasEmitidas(supabase, de, ate, empresa), carregarSeriesEmitidas(supabase, empresa.id),
   ]);
-  const comAnterior = await seriesComNotaAnterior(supabase, "xml_nfe_emit_notas", empresa, de, series.map((x) => x.serie));
+  const mesmoMes = de.slice(0, 7) === ate.slice(0, 7);
+  const avisos = mesmoMes ? await avisosDaNumeracao(supabase, "xml_nfe_emit_notas", empresa, de, series, todas) : {};
   todas.sort((a, b) => (b.emissao ?? "").localeCompare(a.emissao ?? "") || b.numero - a.numero);
   const digitos = termo.replace(/\D/g, "");
   const minusculo = termo.toLowerCase();
@@ -51,7 +52,6 @@ export default async function NotasEmitidas({ params, searchParams }: {
   const r = resumirEmitidas(notas);
   const s = SITUACAO_EMPRESA_EMITIDAS[empresa.status] ?? SITUACAO_EMPRESA_EMITIDAS.fila;
   const mesDoFiltro = de.slice(0, 7);
-  const mesmoMes = mesDoFiltro === ate.slice(0, 7);
   const comXml = todas.filter((n) => n.situacao === "autorizada" && n.xml_pronto).length;
   const filtrado = !!(filtros.de || filtros.ate || status || serie || termo);
   const anterior = mesAnterior(mesAtual);
@@ -119,7 +119,7 @@ export default async function NotasEmitidas({ params, searchParams }: {
 
       <SeriesEmitidas empresaId={empresa.id} series={series} gerencia={gerencia} ie={empresa.ie} hoje={hojeBR()}
         numerosPorSerie={mesmoMes ? Object.fromEntries(series.map((x) => [x.serie, todas.filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero)])) : {}}
-        comAnterior={comAnterior} />
+        avisos={avisos} />
 
       <div className="painel-numeros nfce-numeros">
         <div className="numero-cartao">

@@ -3,6 +3,9 @@
 -- (2) Documento do Ambiente Nacional que não abre: o robô registra o NSU, tenta de novo e segue sem prender os seguintes.
 alter table public.xml_nfce_notas add column if not exists emissao_estimada boolean not null default false;
 alter table public.xml_nfe_emit_notas add column if not exists emissao_estimada boolean not null default false;
+-- As telas leem por coluna: sem isto, a consulta inteira é recusada.
+grant select (emissao_estimada) on public.xml_nfce_notas to authenticated;
+grant select (emissao_estimada) on public.xml_nfe_emit_notas to authenticated;
 alter table public.xml_nfe_monitor add column if not exists lacunas jsonb not null default '{}'::jsonb;
 
 -- A autorização, se for do mês da chave. Depois dele (nota emitida no fim do mês), o último dia; sem ela, o primeiro.
@@ -279,6 +282,7 @@ revoke all on function public.xml_nfe_concluir(uuid, bigint, bigint, jsonb, text
 grant execute on function public.xml_nfe_concluir(uuid, bigint, bigint, jsonb, text, text, integer, uuid, jsonb) to service_role;
 
 -- Os NSU sem leitura das rodadas anteriores. Só a tentativa vigente, com o escritório ativo.
+drop function if exists public.xml_nfe_lacunas(uuid, uuid, jsonb);
 create or replace function public.xml_nfe_lacunas(p_id uuid, p_tentativa uuid)
 returns jsonb language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select m.lacunas from public.xml_nfe_monitor m

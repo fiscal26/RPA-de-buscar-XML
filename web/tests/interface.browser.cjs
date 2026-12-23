@@ -935,7 +935,7 @@ async function acessivel(page, seletor = 'main') {
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
   });
-  await teste('Monitores: intervalo sem notas, número sem resposta e data estimada aparecem e são explicados', async () => {
+  await teste('Monitores: intervalo sem notas, trecho não procurado, número sem resposta e data estimada aparecem e são explicados', async () => {
     for (const [caminho, tabela] of [['nfce/nfce-pulo', /NFC-e/], ['emitidas/emit-pulo', 'NF-e emitidas pela empresa']]) {
       for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: 900 });
@@ -946,6 +946,12 @@ async function acessivel(page, seletor = 'main') {
         await acessivel(page);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${caminho} ${width}px`);
         await intervalo.locator('summary').click();
+        const salto = page.locator('details', { hasText: 'nº 1004 a 4999 não procurados' });
+        await salto.locator('summary').click();
+        assert.ok(await salto.getByText(/A numeração da série deu um salto/).isVisible());
+        await acessivel(page);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${caminho} ${width}px`);
+        await salto.locator('summary').click();
         const mudo = page.locator('details', { hasText: 'nº 1002 sem resposta da SEFAZ' });
         await mudo.locator('summary').click();
         assert.ok(await mudo.getByText(/A nota pode existir/).isVisible());

@@ -1,4 +1,5 @@
 import "server-only";
+import { intervaloNaoProcurado, intervaloSemNotas } from "@/lib/vagos";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { COLUNAS_EMPRESA, COLUNAS_NOTA, type EmpresaNfce, type NotaNfce, type SerieNfce } from "./nfce";
 
@@ -71,15 +72,34 @@ export async function carregarSeriesNfce(supabase: SupabaseClient, monitorId: st
   return (data ?? []) as SerieNfce[];
 }
 
-/** Das séries dadas, as que têm nota conhecida de antes do dia `de` (AAAA-MM-DD, Brasília). */
-export async function seriesComNotaAnterior(supabase: SupabaseClient, tabela: "xml_nfce_notas" | "xml_nfe_emit_notas",
-  empresa: { org_id: string; cnpj: string }, de: string, series: string[]): Promise<Set<string>> {
+export type AvisoSerie = { semNotas: [number, number] | null; naoProcurado: [number, number] | null };
+
+/** Por série, o que a busca deixou sem procurar na competência que começa em `de` (AAAA-MM-DD, Brasília). */
+export async function avisosDaNumeracao(supabase: SupabaseClient, tabela: "xml_nfce_notas" | "xml_nfe_emit_notas",
+  empresa: { org_id: string; cnpj: string }, de: string, series: { serie: string; menor_consultado: number | null; vagos: number[] }[],
+  notas: { serie: string; numero: number; reaproveitada: boolean }[]): Promise<Record<string, AvisoSerie>> {
   const inicio = new Date(`${de}T00:00:00-03:00`).toISOString();
-  const achadas = await Promise.all(series.map(async (serie) => {
-    const { data, error } = await supabase.from(tabela).select("serie").eq("org_id", empresa.org_id).eq("cnpj", empresa.cnpj)
-      .eq("serie", serie).lt("emissao", inicio).limit(1);
-    if (error && !semTabela(error.code)) throw new Error(`Notas anteriores da série ${serie}: ${error.message}`);
-    return data?.length ? serie : "";
+  const daSerie = (serie: string) => supabase.from(tabela).select("numero, emissao").eq("org_id", empresa.org_id).eq("cnpj", empresa.cnpj).eq("serie", serie);
+  const ler = async (serie: string, consulta: PromiseLike<{ data: unknown[] | null; error: { code?: string; message: string } | null }>) => {
+    const { data, error } = await consulta;
+    if (error && !semTabela(error.code ?? "")) throw new Error(`Numeração da série ${serie}: ${error.message}`);
+    return ((data ?? []) as { numero: number }[]).map((n) => n.numero);
+  };
+  const pares = await Promise.all(series.map(async (s): Promise<[string, AvisoSerie]> => {
+    const doMes = notas.filter((n) => Number(n.serie) === Number(s.serie) && !n.reaproveitada).map((n) => n.numero);
+    if (!doMes.length) return [s.serie, { semNotas: null, naoProcurado: null }];
+    const primeira = doMes.reduce((a, b) => Math.min(a, b));
+    const anterior = await ler(s.serie, daSerie(s.serie).lt("emissao", inicio).lt("numero", primeira).order("numero", { ascending: false }).limit(1));
+    let conhecidos = [...anterior, ...doMes];
+    let naoProcurado = intervaloNaoProcurado(conhecidos, s.vagos);
+    // nota de outro mês no meio da numeração também foi procurada: confere antes de avisar
+    for (let i = 0; naoProcurado && i < 20; i++) {
+      const outras = await ler(s.serie, daSerie(s.serie).gte("numero", naoProcurado[0]).lte("numero", naoProcurado[1]).order("numero").limit(1000));
+      if (!outras.length) break;
+      conhecidos = [...conhecidos, ...outras];
+      naoProcurado = intervaloNaoProcurado(conhecidos, s.vagos);
+    }
+    return [s.serie, { semNotas: intervaloSemNotas(s.menor_consultado, doMes, anterior.length > 0), naoProcurado }];
   }));
-  return new Set(achadas.filter(Boolean));
+  return Object.fromEntries(pares);
 }

@@ -2,7 +2,7 @@
 // o número sem nota fica "pendente de reconsulta": o robô confere uma vez por dia, até o fim da competência em que foi
 // visto (visto nos dias 29 a 31: até o dia 2 do mês seguinte, mesmo que não seja dia útil); depois fica "encerrado".
 
-export type EstadoVago = { visto?: string; ultima?: string; encerrado?: boolean; inconclusiva?: boolean };
+export type EstadoVago = { visto?: string; ultima?: string; encerrado?: boolean; inconclusiva?: boolean; novo?: boolean };
 export type EstadoVagos = Record<string, EstadoVago>;
 
 const dia = /^\d{4}-\d{2}-\d{2}$/;
@@ -38,7 +38,7 @@ export function classificarVagos(vagos: number[], estado: EstadoVagos | null | u
   for (const n of [...vagos].sort((a, b) => a - b)) {
     const e = estado?.[String(n)];
     const prazo = e?.visto ? prazoDoVago(e.visto) : "";
-    (!e?.inconclusiva && (e?.encerrado || (prazo && hoje > prazo)) ? encerrados : pendentes).push(n);
+    (!e?.inconclusiva && !e?.novo && (e?.encerrado || (prazo && hoje > prazo)) ? encerrados : pendentes).push(n);
   }
   return { pendentes, encerrados };
 }
@@ -62,6 +62,22 @@ export function intervaloSemNotas(menorConsultado: number | null, numerosDaCompe
   if (!menorConsultado || menorConsultado <= 1 || temNotaAnterior || !numerosDaCompetencia.length) return null;
   const primeira = numerosDaCompetencia.reduce((a, b) => Math.min(a, b));
   return menorConsultado < primeira ? [menorConsultado, primeira - 1] : null;
+}
+
+/**
+ * Maior intervalo que o robô não procurou entre duas notas conhecidas. Número consultado sem nota fica em `vagos`; o que
+ * não é nota nem vago nunca foi consultado (a busca para depois de muitos números vazios). Null quando não falta nenhum.
+ */
+export function intervaloNaoProcurado(conhecidos: number[], vagos: number[]): [number, number] | null {
+  if (!conhecidos.length) return null;
+  const ordem = [...conhecidos].sort((a, b) => a - b);
+  const todos = [...new Set([...ordem, ...vagos])].filter((n) => n >= ordem[0] && n <= ordem[ordem.length - 1]).sort((a, b) => a - b);
+  let maior: [number, number] | null = null;
+  for (let i = 1; i < todos.length; i++) {
+    const de = todos[i - 1] + 1, ate = todos[i] - 1;
+    if (ate >= de && (!maior || ate - de > maior[1] - maior[0])) maior = [de, ate];
+  }
+  return maior;
 }
 
 /** Data de hoje (AAAA-MM-DD) no horário de Brasília. */
