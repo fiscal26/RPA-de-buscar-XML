@@ -10,7 +10,7 @@ import { competenciaBR, limitesMes, mesAnterior, mesDe, reais } from "@/lib/nfce
 import { SITUACAO_EMPRESA_EMITIDAS, resumirEmitidas } from "@/lib/nfe-emitidas";
 import { carregarEmpresaEmitidas, carregarEmpresasEmitidas, carregarNotasEmitidas, carregarSeriesEmitidas } from "@/lib/nfe-emitidas-dados";
 import { consultarAgoraEmitidas, reconsultarEmitidas, removerEmitidas } from "../actions";
-import { avisosDaNumeracao } from "@/lib/nfce-dados";
+import { avisosDaNumeracao, carregarSaltos } from "@/lib/nfce-dados";
 import { hojeBR } from "@/lib/vagos";
 import SeriesEmitidas from "./SeriesEmitidas";
 import TabelaNotasEmitidas from "./TabelaNotasEmitidas";
@@ -37,8 +37,9 @@ export default async function NotasEmitidas({ params, searchParams }: {
   const serie = (filtros.serie ?? "").replace(/\D/g, "").slice(0, 3);
   const termo = (filtros.q ?? "").trim().slice(0, 60);
 
-  const [{ dados: empresas }, todas, series] = await Promise.all([
+  const [{ dados: empresas }, todas, series, saltos] = await Promise.all([
     carregarEmpresasEmitidas(supabase), carregarNotasEmitidas(supabase, de, ate, empresa), carregarSeriesEmitidas(supabase, empresa.id),
+    carregarSaltos(supabase, empresa.id),
   ]);
   const mesmoMes = de.slice(0, 7) === ate.slice(0, 7);
   const avisos = mesmoMes ? await avisosDaNumeracao(supabase, "xml_nfe_emit_notas", empresa, de, series, todas) : {};
@@ -119,7 +120,7 @@ export default async function NotasEmitidas({ params, searchParams }: {
 
       <SeriesEmitidas empresaId={empresa.id} series={series} gerencia={gerencia} ie={empresa.ie} hoje={hojeBR()}
         numerosPorSerie={mesmoMes ? Object.fromEntries(series.map((x) => [x.serie, todas.filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero)])) : {}}
-        avisos={avisos} />
+        avisos={avisos} saltos={saltos} />
 
       <div className="painel-numeros nfce-numeros">
         <div className="numero-cartao">

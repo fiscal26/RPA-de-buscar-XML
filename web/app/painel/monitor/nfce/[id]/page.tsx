@@ -5,12 +5,13 @@ import Icone from "@/components/Icones";
 import BotaoRemover from "../../../empresas/BotaoRemover";
 import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
-import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce, avisosDaNumeracao } from "@/lib/nfce-dados";
+import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce, avisosDaNumeracao, carregarSaltos } from "@/lib/nfce-dados";
 import { SITUACAO_EMPRESA_NFCE, competenciaBR, limitesMes, mesAnterior, mesDe, reais, resumir } from "@/lib/nfce";
 import { classificarVagos, hojeBR, parcialAteNumero, rotuloVagos, vagosSemResposta } from "@/lib/vagos";
 import { consultarAgoraNfce, reconsultarNfce, removerNfce } from "../actions";
 import AdicionarNfce from "../AdicionarNfce";
 import IntervalosSerie from "../../IntervalosSerie";
+import SaltosSerie from "../../SaltosSerie";
 import TabelaNotasNfce from "./TabelaNotasNfce";
 import MensagemRobo from "@/components/ui/MensagemRobo";
 
@@ -36,8 +37,9 @@ export default async function NotasNfce({ params, searchParams }: {
   const serie = (filtros.serie ?? "").replace(/\D/g, "").slice(0, 3);
   const termo = (filtros.q ?? "").trim().slice(0, 60);
 
-  const [{ dados: empresas }, todas, series] = await Promise.all([
+  const [{ dados: empresas }, todas, series, saltos] = await Promise.all([
     carregarEmpresasNfce(supabase), carregarNotasNfce(supabase, de, ate, empresa), carregarSeriesNfce(supabase, empresa.id),
+    carregarSaltos(supabase, empresa.id),
   ]);
   const mesmoMes = de.slice(0, 7) === ate.slice(0, 7);
   const avisos = mesmoMes ? await avisosDaNumeracao(supabase, "xml_nfce_notas", empresa, de, series, todas) : {};
@@ -142,15 +144,17 @@ export default async function NotasNfce({ params, searchParams }: {
             Série <strong>{x.serie}</strong>
             {x.maior_numero ? <> até o nº <strong>{x.maior_numero}</strong></> : " aguardando a primeira consulta"}
             <IntervalosSerie aviso={avisos[x.serie]} />
+            <SaltosSerie saltos={saltos} serie={x.serie} />
             {mesmoMes && (() => {
               const numeros = todas.filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero);
               const ate_ = parcialAteNumero(x.menor_consultado, numeros);
               return ate_ ? <span className="status st-alerta" title="A leitura da numeração ainda não chegou ao começo da competência. Só avisa: o robô continua de onde parou.">
                 competência parcial até o nº {ate_}</span> : null;
             })()}
-            {x.vagos.length > 0 && (() => {
+            {(() => {
               const sem = vagosSemResposta(x.vagos, x.vagos_estado, hojeBR());
               const { pendentes, encerrados } = classificarVagos(x.vagos.filter((n) => !sem.includes(n)), x.vagos_estado, hojeBR());
+              if (!sem.length && !pendentes.length && !encerrados.length) return null;
               return (
                 <details className="detalhe-vago">
                   <summary className="status st-alerta">{rotuloVagos(pendentes, encerrados, sem)}</summary>

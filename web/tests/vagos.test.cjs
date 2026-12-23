@@ -64,3 +64,9 @@ test('número ainda não consultado não é encerrado, mesmo depois do prazo', (
   assert.deepEqual(classificarVagos([7, 8], { 7: { visto: '2026-11-12', novo: true }, 8: { visto: '2026-11-12' } }, '2026-12-05'),
     { pendentes: [7], encerrados: [8] });
 });
+
+test('número de um salto não aparece como pendente nem encerrado (PO-78-37)', () => {
+  const estado = { 10: { salto: true }, 11: { visto: '2026-12-01' } };
+  assert.deepEqual(classificarVagos([10, 11], estado, '2026-12-11'), { pendentes: [11], encerrados: [] });
+  assert.deepEqual(classificarVagos([10, 11], estado, '2027-01-11'), { pendentes: [], encerrados: [11] });
+});

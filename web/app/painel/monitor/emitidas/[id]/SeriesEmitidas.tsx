@@ -5,16 +5,18 @@ import Icone from "@/components/Icones";
 import { dataBR } from "@/lib/documentos";
 import type { SerieEmitidas } from "@/lib/nfe-emitidas";
 import { classificarVagos, parcialAteNumero, rotuloVagos, vagosSemResposta } from "@/lib/vagos";
-import type { AvisoSerie } from "@/lib/nfce-dados";
+import type { AvisoSerie, SaltoNumeracao } from "@/lib/nfce-dados";
 import IntervalosSerie from "../../IntervalosSerie";
+import SaltosSerie from "../../SaltosSerie";
 import { alternarSerie, salvarEmitidas } from "../actions";
 
 /**
  * Captura por série: a nota de referência de cada série, até onde a numeração foi conferida, ligar ou desligar a
  * série e acrescentar outra (ou trocar a referência) pela chave ou pelo XML de uma NF-e emitida.
  */
-export default function SeriesEmitidas({ empresaId, series, gerencia, ie, hoje, numerosPorSerie, avisos }: {
+export default function SeriesEmitidas({ empresaId, series, gerencia, ie, hoje, numerosPorSerie, avisos, saltos }: {
   empresaId: string; series: SerieEmitidas[]; gerencia: boolean; ie?: string; hoje: string; numerosPorSerie: Record<string, number[]>; avisos: Record<string, AvisoSerie>;
+  saltos: SaltoNumeracao[];
 }) {
   const [estado, acao, enviando] = useActionState(salvarEmitidas, undefined);
   const form = useRef<HTMLFormElement>(null);
@@ -48,14 +50,16 @@ export default function SeriesEmitidas({ empresaId, series, gerencia, ie, hoje, 
                   </small>
                 </span>
                 <IntervalosSerie aviso={avisos[s.serie]} direita />
+                <SaltosSerie saltos={saltos} serie={s.serie} direita />
                 {(() => {
                   const ate = parcialAteNumero(s.menor_consultado, numerosPorSerie[s.serie] ?? []);
                   return ate ? <span className="status st-alerta" title="A leitura da numeração ainda não chegou ao começo da competência. Só avisa: o robô continua de onde parou.">
                     competência parcial até o nº {ate}</span> : null;
                 })()}
-                {s.vagos.length > 0 && (() => {
+                {(() => {
                   const sem = vagosSemResposta(s.vagos, s.vagos_estado, hoje);
                   const { pendentes, encerrados } = classificarVagos(s.vagos.filter((n) => !sem.includes(n)), s.vagos_estado, hoje);
+                  if (!sem.length && !pendentes.length && !encerrados.length) return null;
                   return (
                     <details className="detalhe-vago">
                       <summary className="status st-alerta">{rotuloVagos(pendentes, encerrados, sem)}</summary>

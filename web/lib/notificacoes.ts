@@ -7,6 +7,7 @@ import { carregarMeis } from "@/lib/mei-dados";
 import { situacaoValidade } from "@/lib/nfse";
 import { consultaDriveFalhaDesde, copiaDriveParadaDesde } from "@/lib/suspensao";
 import { expandirTipos, nomeTipo, ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
+import { carregarSaltos } from "@/lib/nfce-dados";
 import { resumoPainel, type AgendamentoPainel, type TarefaPainel } from "@/lib/painel";
 
 export type Notificacao = {
@@ -107,7 +108,7 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
   const ano = new Date().getFullYear();
   const ontem = new Date(Date.now() - 86_400_000).toISOString();
   const [{ data: agendamentos }, { data: tarefas }, { data: certificados }, meis, robos, { data: monitores }, { data: novasNfe }, lembretesMei,
-    { data: conferencias, error: erroConferencias }] = await Promise.all([
+    { data: conferencias, error: erroConferencias }, saltos] = await Promise.all([
     supabase.from("xml_agendamentos").select("id, competencia, criado_em, origem").order("criado_em", { ascending: false }).limit(50),
     supabase.from("xml_tarefas")
       .select("id, org_id, agendamento_id, ie, nome, status, mensagem, tipos, detalhes, criado_em, concluido_em, xml_empresas(xml_acessos(login))")
@@ -123,6 +124,7 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
     supabase.from("xml_tarefas").select("org_id, agendamento_id, ie, nome, detalhes, concluido_em, criado_em")
       .not("detalhes->conferencia_xml", "is", null).neq("status", "cancelado")
       .order("criado_em", { ascending: false }).order("id", { ascending: false }).limit(LIMITE_CONFERENCIAS + 1),
+    carregarSaltos(supabase).catch(() => []),
   ]);
   const recorteConferencias = erroConferencias
     ? (tarefas ?? []).filter((t) => t.status !== "cancelado")
@@ -184,6 +186,15 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
     g.n++;
     if ((x.encontrada_em as string) > g.quando) g.quando = x.encontrada_em as string;
     novasPor.set(k, g);
+  }
+  // PO-78-37: o aviso fica no sino até alguém do escritório confirmar a ciência na tela da empresa
+  for (const s of saltos) {
+    if (s.ciente_em || !s.pode_confirmar) continue;
+    const trecho = `do nº ${s.de.toLocaleString("pt-BR")} ao nº ${s.ate.toLocaleString("pt-BR")}`;
+    lista.push({ id: `salto:${s.monitor_id}:${s.serie}:${s.de}:${s.ate}`, tipo: "monitor", gravidade: "alerta",
+      titulo: `Salto na numeração de ${s.nome || "Empresa"}`,
+      texto: `${s.modelo === "65" ? "NFC-e" : "NF-e emitida"}, série ${Number(s.serie)}: pulou ${trecho}. Confira e confirme que está ciente.`,
+      link: `/painel/monitor/${s.modelo === "65" ? "nfce" : "emitidas"}/${s.monitor_id}`, quando: null });
   }
   for (const m of monitores ?? []) {
     if (m.status === "certificado" || m.status === "erro") {

@@ -308,3 +308,66 @@ def test_intervalo_para_na_nota_mais_antiga_que_duas_competencias():
     antes = len(svrs.pedidos)
     rodar()
     assert len(svrs.pedidos) - antes == 5, "voltou a procurar o que ficou de fora do teto"
+
+
+# ---------------------------------------------------------------- PO-78-37: número de um salto é consultado uma vez
+def _em_dias(svrs, s, dias, inicio=DIA):
+    """Consultas de cada dia, com quantas rodadas forem precisas."""
+    por_dia = []
+    for d in range(dias):
+        antes = len(svrs.pedidos)
+        for _ in range(60):
+            try:
+                nfce.descobrir(_cliente(svrs, 150), s, 300, 5, hoje=inicio + timedelta(days=d))
+                break
+            except nfce.Pausa:
+                continue
+        por_dia.append(len(svrs.pedidos) - antes)
+    return por_dia
+
+
+def test_numero_de_um_salto_e_consultado_uma_vez_so():
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in [*range(1, 201), *range(1900, 1951)]})
+    s = _serie(1950, menor_consultado=1, maior_numero=200, conhecidos=set(range(1, 201)))
+    dias = _em_dias(svrs, s, 4)
+    assert dias[1:] == [5, 5, 5], "o salto foi consultado de novo"
+    assert s.vagos == list(range(201, 1900)) and all(s.vagos_estado[str(n)] == {"salto": True} for n in s.vagos)
+    assert s.conhecidos == {*range(1, 201), *range(1900, 1951)}
+
+
+@pytest.mark.parametrize("quantos,diaria", [(nfce.SALTO_MINIMO, True), (nfce.SALTO_MINIMO + 1, False)])
+def test_ate_cem_numeros_seguidos_pode_ser_contingencia_e_continua_todo_dia(quantos, diaria):
+    """Venda em contingência é transmitida depois das seguintes: os números ficam sem nota por um ou dois dias."""
+    ultima = 200 + quantos
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in [*range(1, 201), *range(ultima + 1, ultima + 11)]})
+    s = _serie(ultima + 10, menor_consultado=1, maior_numero=200, conhecidos=set(range(1, 201)))
+    assert (_em_dias(svrs, s, 2)[1] == quantos + 5) is diaria
+    svrs.notas.update({("001", n): chave(n, "2611") for n in range(201, ultima + 1)})
+    _em_dias(svrs, s, 1, DIA + timedelta(days=2))
+    assert (s.vagos == []) is diaria
+
+
+def test_numero_do_salto_sem_resposta_da_sefaz_continua_pendente():
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in [*range(1, 201), *range(1000, 1011)]})
+    svrs.forcado[("001", 500)] = "999"
+    s = _serie(1010, menor_consultado=1, maior_numero=200, conhecidos=set(range(1, 201)))
+    _em_dias(svrs, s, 1)
+    assert s.vagos_estado["500"]["inconclusiva"] and s.vagos_estado["501"] == {"salto": True}
+    svrs.forcado.clear()
+    svrs.notas[("001", 500)] = chave(500, "2611")
+    _em_dias(svrs, s, 1, DIA + timedelta(days=1))
+    assert 500 in s.conhecidos
+
+
+@pytest.mark.parametrize("enviou_xml", [False, True], ids=["so-a-chave", "com-xml"])
+def test_nota_informada_dentro_do_salto_reabre_a_busca(enviou_xml):
+    svrs = SvrsSeries({("001", n): chave(n, "2611") for n in [*range(1, 201), *range(1000, 1011)]})
+    s = _serie(1010, menor_consultado=1, maior_numero=200, conhecidos=set(range(1, 201)))
+    _em_dias(svrs, s, 1)
+    svrs.notas.update({("001", n): chave(n, "2611") for n in range(500, 531)})  # transmitidas depois da consulta
+    s.referencia = chave(520, "2611")
+    if enviou_xml:
+        s.conhecidos.add(520)
+    dias = _em_dias(svrs, s, 2, DIA + timedelta(days=1))
+    assert set(range(500, 531)) <= s.conhecidos and not set(s.vagos) & s.conhecidos
+    assert dias[0] < 400 and dias[1] == 5

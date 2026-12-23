@@ -72,6 +72,7 @@ class Inconclusiva(Pausa):
 
 
 VAZIOS_ENTRE_REFERENCIAS = 2000  # números seguidos sem nota, abaixo de uma referência nova, antes de desistir do intervalo
+SALTO_MINIMO = 100  # mais números seguidos sem nota do que isto é salto da numeração (PO-78-37); até aqui pode ser contingência
 LIMITE_INCONCLUSIVAS = 3  # respostas inconclusivas SEGUIDAS (de números ou chaves diferentes) = serviço fora do ar
 
 
@@ -284,13 +285,34 @@ def _data(texto) -> date | None:
         return None
 
 
+def marcar_saltos(s: EstadoSerie, hoje: date) -> None:
+    """PO-78-37: número pulado em um salto da numeração é consultado uma vez só; o portal avisa e o cliente confirma que
+    está ciente. Sem resposta da SEFAZ, ou ainda não consultado, não conta como consultado. Se aparecer uma nota no meio e
+    o trecho deixar de ser um salto, o número volta à reconsulta diária."""
+    trecho: list[int] = []
+    for n in [*sorted(s.vagos), None]:
+        if trecho and n != trecho[-1] + 1:
+            for v in trecho:
+                e = s.vagos_estado[str(v)]
+                if len(trecho) <= SALTO_MINIMO:
+                    if e.pop("salto", None):
+                        e["visto"] = hoje.isoformat()
+                elif e.get("ultima") and not e.get("inconclusiva") and not e.get("novo"):
+                    s.vagos_estado[str(v)] = {"salto": True}
+            trecho = []
+        if n is not None:
+            trecho.append(n)
+
+
 def vagos_a_reconsultar(s: EstadoSerie, hoje: date) -> list[int]:
-    """Vagos pendentes: uma reconsulta por dia, só até o prazo. Vago sem registro (anterior a esta regra) começa hoje."""
+    """Vagos pendentes: uma reconsulta por dia, só até o prazo (número de um salto não é reconsultado). Vago sem registro (anterior a esta regra) começa hoje."""
     saida = []
     for n in sorted(set(s.vagos)):
         e = s.vagos_estado.get(str(n)) or {}
         visto = _data(e.get("visto")) or hoje
         ultima = _data(e.get("ultima"))
+        if e.get("salto"):
+            continue
         if e.get("novo"):  # ainda sem a primeira consulta: o prazo é o da reconsulta
             saida.append(n)
             continue
@@ -355,6 +377,11 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         """Entra como vagos por consultar, que já têm cota, prazo e registro entre rodadas; sem nota, são números pulados."""
         s.vagos = sorted(vagos)
         entre = intervalo_abaixo_da_referencia(s, minimo)
+        n = ref
+        if ref_nova:  # nota informada dentro de um salto: os números logo abaixo dela são consultados de novo
+            while estado.get(str(n - 1), {}).get("salto"):
+                n -= 1
+            entre = [*entre, *range(n, ref)]
         vagos.update(entre)
         s.vagos = sorted(vagos)
         for n in entre:
@@ -410,6 +437,8 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         vagos.add(numero)
         e = estado.setdefault(str(numero), {"visto": hoje.isoformat()})
         e.pop("novo", None)
+        if e.pop("salto", None):
+            e["visto"] = hoje.isoformat()
         if inconclusiva:
             e["inconclusiva"] = True
             e.pop("encerrado", None)
@@ -419,13 +448,15 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         return False
 
     try:
-        ref_nova = ref not in s.conhecidos
+        ref_nova = ref not in s.conhecidos or ref in vagos  # "em vagos": o portal já gravou a nota do XML enviado
         if "novas" in etapas:
             # antes de qualquer consulta: uma pausa não pode apagar o aviso de que a referência é nova
             registrar_intervalo(0 if ref_nova or ref > (s.maior_numero or ref) else tolerancia)
         if ref_nova:
             s.achadas[ref] = s.referencia
             s.conhecidos.add(ref)
+            vagos.discard(ref)
+            estado.pop(str(ref), None)
         def para_tras(inicio: int, fim: int):
             for numero in range(inicio, fim - 1, -1):
                 if numero not in s.conhecidos:
@@ -489,8 +520,9 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
         for n in s.vagos:
             e = estado.setdefault(str(n), {"visto": hoje.isoformat()})
             visto = _data(e.get("visto")) or hoje
-            if not e.get("inconclusiva") and not e.get("novo") and hoje > prazo_do_vago(visto):
+            if not (e.get("inconclusiva") or e.get("novo") or e.get("salto")) and hoje > prazo_do_vago(visto):
                 e["encerrado"] = True
+        marcar_saltos(s, hoje)
 
 
 def descobrir_series(cliente: ClienteSvrs, series: list[EstadoSerie], historico: int, tolerancia: int) -> None:

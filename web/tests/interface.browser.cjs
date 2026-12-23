@@ -963,6 +963,39 @@ async function acessivel(page, seletor = 'main') {
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
   });
+  await teste('Monitores: o salto da numeração é avisado e o escritório confirma a ciência pelo teclado', async () => {
+    for (const caminho of ['nfce/nfce-pulo', 'emitidas/emit-pulo']) {
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(`${url}/painel/monitor/${caminho}`);
+        const alheio = page.locator('details', { hasText: 'salto do nº 6.001 ao nº 6.400' });
+        await alheio.locator('summary').click();
+        assert.ok(await alheio.getByText('O escritório ainda não confirmou a ciência.').isVisible());
+        assert.equal(await alheio.getByRole('button').count(), 0);
+        await alheio.locator('summary').click();
+        const salto = page.locator('details', { hasText: 'salto do nº 201 ao nº 1.899' });
+        assert.ok(await page.locator('.detalhe-vago > summary').evaluateAll((l) => l.every((x) => {
+          const quadro = x.closest('li, .faixa-cobertura').getBoundingClientRect();
+          return x.getBoundingClientRect().right <= quadro.right;
+        })), `selo fora do quadro: ${caminho} ${width}px`);
+        await salto.locator('summary').click();
+        assert.ok(await salto.getByText(/pulou estes 1\.699 números/).isVisible());
+        await acessivel(page);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${caminho} ${width}px`);
+        if (process.env.FOTOS) await page.screenshot({ path: path.join(process.env.FOTOS, `salto-${caminho.split('/')[0]}-${width}.png`) });
+        if (width === 1440) continue;
+        assert.ok(await salto.getByText('aguardando ciência').isVisible());
+        const confirmar = salto.getByRole('button', { name: 'Estou ciente do salto do nº 201 ao nº 1.899' });
+        await confirmar.focus();
+        await page.keyboard.press('Enter');
+        await salto.getByText(/Ciência confirmada por Ana Fictícia em 23\/12\/2026/).waitFor();
+        assert.ok(await salto.getByText('ciência confirmada', { exact: false }).first().isVisible());
+        assert.equal(await salto.getByRole('button').count(), 0);
+        await acessivel(page);
+      }
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
   assert.deepEqual(erros, [], 'Erros de execução no navegador');
   console.log(`${resultados.length} verificações de interface aprovadas.`);
 })().catch((e) => { console.error(e); console.error(`Diagnóstico local: ${pasta}/servidor.log`); process.exitCode = 1; }).finally(async () => {

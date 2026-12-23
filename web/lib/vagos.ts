@@ -2,7 +2,7 @@
 // o número sem nota fica "pendente de reconsulta": o robô confere uma vez por dia, até o fim da competência em que foi
 // visto (visto nos dias 29 a 31: até o dia 2 do mês seguinte, mesmo que não seja dia útil); depois fica "encerrado".
 
-export type EstadoVago = { visto?: string; ultima?: string; encerrado?: boolean; inconclusiva?: boolean; novo?: boolean };
+export type EstadoVago = { visto?: string; ultima?: string; encerrado?: boolean; inconclusiva?: boolean; novo?: boolean; salto?: boolean };
 export type EstadoVagos = Record<string, EstadoVago>;
 
 const dia = /^\d{4}-\d{2}-\d{2}$/;
@@ -31,12 +31,14 @@ export function vagosSemResposta(vagos: number[], estado: EstadoVagos | null | u
   });
 }
 
-/** Separa os vagos que ainda serão reconsultados dos encerrados. Sem registro (vago antigo) conta como pendente. */
+/** Separa os vagos que ainda serão reconsultados dos encerrados. Sem registro (vago antigo) conta como pendente. O número
+ * de um salto fica fora: é consultado uma vez e tem aviso próprio, com a ciência do escritório (PO-78-37). */
 export function classificarVagos(vagos: number[], estado: EstadoVagos | null | undefined, hoje: string):
   { pendentes: number[]; encerrados: number[] } {
   const pendentes: number[] = [], encerrados: number[] = [];
   for (const n of [...vagos].sort((a, b) => a - b)) {
     const e = estado?.[String(n)];
+    if (e?.salto) continue;
     const prazo = e?.visto ? prazoDoVago(e.visto) : "";
     (!e?.inconclusiva && !e?.novo && (e?.encerrado || (prazo && hoje > prazo)) ? encerrados : pendentes).push(n);
   }

@@ -72,6 +72,19 @@ export async function carregarSeriesNfce(supabase: SupabaseClient, monitorId: st
   return (data ?? []) as SerieNfce[];
 }
 
+export type SaltoNumeracao = { modelo: "55" | "65"; monitor_id: string; nome: string; serie: string; de: number; ate: number;
+  ciente_nome: string | null; ciente_em: string | null; pode_confirmar: boolean };
+
+/** Saltos da numeração de uma empresa ou, sem `monitorId`, de todas as que a pessoa pode ver. */
+export async function carregarSaltos(supabase: SupabaseClient, monitorId?: string): Promise<SaltoNumeracao[]> {
+  const { data, error } = await supabase.rpc("xml_saltos_numeracao", { p_monitor: monitorId ?? null });
+  if (error) {
+    if (semTabela(error.code)) return [];
+    throw new Error(`Saltos da numeração: ${error.message}`);
+  }
+  return (data ?? []) as SaltoNumeracao[];
+}
+
 export type AvisoSerie = { semNotas: [number, number] | null; naoProcurado: [number, number] | null };
 
 /** Por série, o que a busca deixou sem procurar na competência que começa em `de` (AAAA-MM-DD, Brasília). */

@@ -185,11 +185,21 @@ dados.perfis=[{id:'usuario-exemplo',org_id:'org-1',nome:'Marina Oliveira',email:
      emissao:new Date(Date.UTC(ano,mesN,1,15)).toISOString(),emissao_estimada:n===1003});
    dados[series].push({monitor_id:id,serie:'002',chave_referencia:pulo(modelo,5000),ativa:true,maior_numero:5000,menor_consultado:700,vagos:[1002],vagos_estado:{1002:mudo},atualizado_em:agora.toISOString()});
  }
+ // PO-78-37: salto da numeração; o segundo é de uma empresa que a sessão só pode ver
+ dados.saltos=[['65','nfce-pulo'],['55','emit-pulo']].flatMap(([modelo,monitor_id])=>[[201,1899,true],[6001,6400,false]].map(([de,ate,pode])=>({modelo,monitor_id,
+   nome:empresas[4].nome,serie:'002',de,ate,ciente_nome:null,ciente_em:null,pode_confirmar:pode})));
  dados.xml_mei_acompanhamento=[];dados.xml_mei_sincronizacoes=[];dados.xml_mei_sincronizacao_itens=[];
  estadoGlobal.__meiInterface=dados;
 }
 export const interfaceDb={from:consulta,async rpc(nome:string,p:Record<string,any>) {
  const estado=estadoGlobal.__meiInterface!;
+ if (nome === 'xml_saltos_numeracao') return { data: (estado.saltos ?? []).filter((s: any) => !p.p_monitor || s.monitor_id === p.p_monitor), error: null };
+ if (nome === 'xml_salto_ciente') {
+  const s = (estado.saltos ?? []).find((x: any) => x.monitor_id === p.p_monitor && x.serie === p.p_serie && x.de === p.p_de && x.ate === p.p_ate && x.pode_confirmar);
+  if (!s) return { data: false, error: null };
+  Object.assign(s, { ciente_nome: 'Ana Fictícia', ciente_em: '2026-12-23T13:00:00Z' });
+  return { data: true, error: null };
+ }
  if (nome === 'xml_nfe_emit_resumo') {
    const porEmpresa = new Map<string, any>();
    for (const n of estado.xml_nfe_emit_notas ?? []) {
