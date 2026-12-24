@@ -379,3 +379,9 @@ def test_conferencia_final_recusa_decisao_errada():
                           ((pub(a),), (pub(s.Item("nota:1", "x", s.SEM_PROTOCOLO)),))):
         with pytest.raises(s.SelecaoInconsistente):
             s._conferir(antes, s.Decisao(depois, (), {}, ()), {})
+
+
+def test_conferencia_de_versoes_que_vieram_juntas_mostra_tambem_a_que_ja_estava_na_pasta():
+    p = Pasta().chega(z(n(1))).chega(z(n(1, 200), n(1, 300)))
+    [vistas] = p.decisao.em_conferencia.values()
+    assert len(vistas) == 3 and p.numeros() == [1]

@@ -184,14 +184,15 @@ end $$;
 -- Sem tarefa (p_tarefa nulo) só vale para recalcular a pasta depois que a LotiVisse escolheu uma versão.
 -- Falso: reserva ou tarefa perdida, decisão feita sobre versão velha ou mudança anterior ainda não terminada.
 create or replace function public.xml_pasta_decidir(p_org uuid, p_reserva uuid, p_tarefa uuid, p_tentativa uuid, p_pasta uuid,
-  p_competencia date, p_versao integer, p_arquivos jsonb, p_conferencias jsonb default '{}'::jsonb, p_ausentes jsonb default '{}'::jsonb)
+  p_competencia date, p_versao integer, p_arquivos jsonb, p_conferencias jsonb default '{}'::jsonb, p_ausentes jsonb default '{}'::jsonb,
+  p_sem_original jsonb default '[]'::jsonb)  -- arquivos que o escritório apagou e cujo original não existe mais: não há como devolver as notas
 returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare
   v_tarefa public.xml_tarefas; v_antes text[]; v_depois text[]; v_ficam uuid[];
   c_nota constant text := '^(nota|evento|xml):';  -- não sai da pasta. Aviso resolvido e lote derivado saem
 begin
   if jsonb_typeof(p_arquivos) is distinct from 'array' or jsonb_typeof(p_conferencias) is distinct from 'object'
-     or jsonb_typeof(p_ausentes) is distinct from 'object' then
+     or jsonb_typeof(p_ausentes) is distinct from 'object' or jsonb_typeof(p_sem_original) is distinct from 'array' then
     raise exception 'Decisão da pasta inválida.' using errcode = '22023';
   end if;
   if not public.xml_publicador_travar(p_org, p_reserva) then return false; end if;
@@ -230,7 +231,7 @@ begin
     raise exception 'O identificador do Drive já é de outro arquivo.' using errcode = '23514';
   end if;
   select coalesce(array_agg(i->>'id'), '{}') into v_antes from public.xml_publicacoes a cross join jsonb_array_elements(a.itens) i
-   where a.pasta_id = p_pasta and a.competencia = p_competencia and a.estado = 'publicada' and i->>'id' ~ c_nota;
+   where a.pasta_id = p_pasta and a.competencia = p_competencia and a.estado = 'publicada' and i->>'id' ~ c_nota and not p_sem_original ? a.id::text;
 
   update public.xml_publicacoes a set estado = 'retirar'
    where a.pasta_id = p_pasta and a.competencia = p_competencia and a.estado = 'publicada' and a.id <> all(v_ficam);
@@ -258,7 +259,10 @@ begin
   insert into public.xml_pasta_conferencias as c (pasta_id, competencia, item, versoes)
   select p_pasta, p_competencia, k.key, k.value from jsonb_each(p_conferencias) k
   on conflict (pasta_id, competencia, item) do update set versoes = excluded.versoes, vale = null, aplicada = false, criado_em = now()
-   where c.versoes <> excluded.versoes;  -- versão que ninguém conferiu ainda: volta a esperar
+   -- versão que ninguém conferiu ainda, ou a escolhida se perdeu: volta a esperar
+   where c.versoes <> excluded.versoes or exists (
+     select 1 from public.xml_publicacoes a cross join jsonb_array_elements(a.itens) i
+      where a.pasta_id = p_pasta and p_sem_original ? a.id::text and i->>'id' = c.item);
   return true;
 end $$;
 

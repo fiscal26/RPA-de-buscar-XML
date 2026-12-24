@@ -18,9 +18,9 @@ const rota = (org, valor) => db.exec(`alter table organizacoes disable trigger x
 const arquivo = (nome, notas, extra = {}) => ({ nome, servico: "nfce", origem: hex(64, "a"), caminho: `acervo/${nome}`, solto: false,
   md5: hex(32, ++serie % 10), tamanho: 10, drive_id: `drv-${serie}`, itens: notas.map((n) => ({ id: `nota:${n}`, conteudo: `c${n}` })), ...extra });
 const ler = () => um("select xml_pasta_ler($1,$2,'160100003',$3)", [A, reserva, MES]);
-const decidir = async (arquivos, o = {}) => um("select xml_pasta_decidir($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [o.org ?? A, o.reserva ?? reserva, o.tarefa === undefined ? TAREFA : o.tarefa,
+const decidir = async (arquivos, o = {}) => um("select xml_pasta_decidir($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)", [o.org ?? A, o.reserva ?? reserva, o.tarefa === undefined ? TAREFA : o.tarefa,
   o.tentativa ?? TENTATIVA, o.pasta ?? PASTA, MES, o.versao ?? (await ler())?.versao ?? 0, JSON.stringify(arquivos),
-  JSON.stringify(o.conferencias ?? {}), JSON.stringify(o.ausentes ?? {})]);
+  JSON.stringify(o.conferencias ?? {}), JSON.stringify(o.ausentes ?? {}), JSON.stringify(o.semOriginal ?? [])]);
 const chamar = (f, id, ...resto) => um(`select xml_publicacao_${f}($1,$2,$3${resto.map((_, i) => `,$${i + 4}`).join("")})`, [A, reserva, id, ...resto]);
 const porNome = async () => Object.fromEntries((await ler()).arquivos.map((a) => [a.nome, a]));
 const publicar = async () => { for (const a of (await ler()).arquivos.filter((x) => x.estado === "criar")) assert.equal(await chamar("confirmar", a.id, a.md5), true); };
@@ -270,6 +270,19 @@ test("divergência espera a LotiVisse; versão ainda não vista reabre a confer�
   assert.equal((await ler()).conferencias["nota:1"].vale, "y");
   await decidir([{ id }], { conferencias: { "nota:1": [v1, v2, v3] } });
   assert.equal((await ler()).conferencias["nota:1"].vale, null);
+});
+
+test("arquivo apagado e sem original: só as notas dele podem sair, e a escolha perdida volta a esperar", async () => {
+  await decidir([arquivo("1.zip", [1, 2]), arquivo("2.zip", [3])], { conferencias: { "nota:1": [{ versao: "x" }, { versao: "y" }] } });
+  await publicar();
+  await db.exec("update xml_pasta_conferencias set vale='x', aplicada=true");
+  const { "1.zip": perdido, "2.zip": outro } = await porNome();
+  await assert.rejects(decidir([{ id: outro.id }]), /já entregue/);
+  await assert.rejects(decidir([], { semOriginal: [perdido.id] }), /já entregue/, "a nota 3 não está perdida");
+  await assert.rejects(decidir([{ id: outro.id }], { semOriginal: {} }), /inválida/);
+  assert.equal(await decidir([{ id: outro.id }], { semOriginal: [perdido.id], conferencias: { "nota:1": [{ versao: "x" }, { versao: "y" }] } }), true);
+  assert.equal((await porNome())["1.zip"].estado, "retirar");
+  assert.deepEqual((await ler()).conferencias["nota:1"].vale, null);
 });
 
 test("só o robô lê e grava, pelas funções", async () => {

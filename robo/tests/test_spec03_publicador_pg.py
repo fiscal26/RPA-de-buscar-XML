@@ -12,6 +12,7 @@ from collections import Counter
 import pytest
 
 import arquivos
+import publicador_pasta
 import selecao
 from armazenamento import ContextoArmazenamento, abrir_empresa, pasta_da_competencia
 from drive_de_mentira import DriveDeMentira
@@ -527,13 +528,23 @@ def test_renomeado_ou_movido_continua_entregue_e_nao_e_atualizado(lab):
     assert lab.real.f[renomeado]["dados"] == UM_DOIS[1] and lab.real.f[movido]["dados"] == TRES[1]
 
 
-def test_identificador_ja_usado_e_apagado_de_vez_e_trocado(lab):
+def test_identificador_ja_usado_e_apagado_de_vez_e_trocado_depois_de_dez_minutos(lab, monkeypatch):
+    agora = [1000.0]
+    monkeypatch.setattr(publicador_pasta.time, "monotonic", lambda: agora[0])
+
+    def insistir(*arqs):
+        for passou in (0, 599):
+            agora[0] += passou
+            with pytest.raises(Pendente, match="ainda não mostra"):
+                lab.entregar(*arqs)
+        agora[0] += 1
+        lab.entregar(*arqs)
     lab.antes["criar"] = lambda: lab.real.usados.update(f"id{n}" for n in range(lab.real.n + 1))
-    lab.entregar(UM_DOIS)
+    insistir(UM_DOIS)
     assert lab.visivel() == {"a.zip": UM_DOIS[1]}
     [mes] = [i for i in lab.real.f if lab.real.caminho(i) == PASTA]
     del lab.real.f[lab.real.achar("a.zip")], lab.real.f[mes]
-    lab.entregar(TRES)
+    insistir(TRES)
     assert lab.visivel() == {"b.zip": TRES[1]}
 
 
@@ -687,3 +698,133 @@ def test_pasta_criada_com_a_resposta_perdida_nao_ganha_outra(lab):
     assert lab.visivel() == {"a.zip": UM_DOIS[1]}
     nomes = [lab.real.caminho(i) for i, f in lab.real.f.items() if f["pasta"]]
     assert len(nomes) == len(set(nomes))
+
+
+# ---------------------------------------------------------------------------- reconferência do passo 3 (A1 a A6)
+@pytest.mark.parametrize("nivel", ["Empresas/7-Padaria", "Empresas"])
+def test_pasta_acima_da_competencia_removida_por_quem_nao_e_dono(lab, nivel):
+    lab.entregar(UM_DOIS)
+    lab.real.f[lab.real.pastas(f"{BASE}/{nivel}")]["pai"] = "root"
+    lab.entregar(UM_DOIS)
+    assert lab.notas() == Counter("12"), "repetir o pedido devolve o que saiu da vista"
+    lab.real.f[lab.real.pastas(f"{BASE}/{nivel}")]["pai"] = "root"
+    lab.entregar(TRES)
+    assert lab.notas() == Counter("3"), "a nota nova foi para a pasta que o escritório não vê"
+    lab.entregar(UM_DOIS)
+    assert lab.notas() == Counter("123")
+
+
+def _tem(lab, trecho):
+    return any(trecho in x for n, d in lab.visivel().items() for _, x in arquivos.extrair(d, n))
+
+
+@pytest.mark.parametrize("ordem", [1, -1])
+def test_apagada_que_volta_com_versao_divergente_no_pedido_e_a_ja_entregue(lab, ordem):
+    lab.entregar(("a.zip", zipar(nota(1))))
+    lab.real.lixeira(lab.real.achar("a.zip"))
+    pedido = [("e.zip", zipar(nota(1, valor=999.0))), ("g.zip", zipar(nota(1), nota(2), nfe(OUTRO, OUTRO, 50)))]
+    lab.entregar(*pedido[::ordem])
+    assert lab.notas() == Counter("12") and not _tem(lab, b"999.00")
+    assert lab.sql("select jsonb_array_length(versoes) from xml_pasta_conferencias") == "2"
+
+
+def test_apagado_sem_original_nao_prende_o_resto_do_pedido(lab):
+    lab.entregar(UM_DOIS)
+    next(lab.raiz.rglob("a.zip")).unlink()
+    del lab.real.f[lab.real.achar("a.zip")]
+    lab.entregar(("d.xml", nota(1)), TRES)
+    assert lab.notas() == Counter("13") and lab.pendentes() == "0"
+    assert lab.sql("select ausentes->>'nfe_saida' from xml_pasta_meses") == "1", "a nota 2 precisa ser avisada"
+
+
+def test_arquivo_criado_que_demora_a_aparecer_nao_ganha_outro(lab, monkeypatch):
+    criar, ver = lab.real.criar, lab.real.ver
+    lab.real.criar = lambda *a: (criar(*a), criar(*a))[1] if not a[4:] else criar(*a)  # o adaptador repetiu o pedido
+    lab.real.ver = lambda id_: None if (f := lab.real.f.get(id_)) and not f["pasta"] else ver(id_)
+    with pytest.raises(Pendente) as erro:
+        lab.entregar(UM_DOIS)
+    assert erro.value.motivo == "drive"
+    lab.real.ver = ver
+    lab.robo.retomar()
+    assert lab.visivel() == {"a.zip": UM_DOIS[1]} and lab.pendentes() == "0"
+
+
+def test_raiz_do_drive_que_nao_aparece_na_busca_espera(lab):
+    lab.entregar(UM_DOIS)
+    lab.robo._topo = None
+    listar = lab.real.listar
+    lab.real.listar = lambda pasta, *a, **k: [] if pasta == "root" else listar(pasta, *a, **k)
+    lab.real.f[lab.real.achar("a.zip")]["pai"] = "root"
+    with pytest.raises(Pendente):
+        lab.entregar(UM_DOIS)
+    lab.real.listar = listar
+    lab.entregar(UM_DOIS)
+    assert lab.visivel() == {"a.zip": UM_DOIS[1]}
+
+
+@pytest.mark.parametrize("juntas", [True, False])
+def test_duas_versoes_sem_nenhuma_entregue_so_abrem_conferencia(lab, juntas):
+    """PO-78-33: a pasta recebe só o aviso, venham as versões no mesmo arquivo ou em arquivos do mesmo pedido."""
+    uma, outra = nota(1, valor=999.0), nota(1, valor=888.0)
+    lab.entregar(*([("e.zip", zipar(uma, outra, nota(3)))] if juntas else [("e.zip", zipar(uma, nota(3))), ("f.zip", zipar(outra))]))
+    assert lab.notas() == Counter("3") and lab.sql("select jsonb_array_length(versoes) from xml_pasta_conferencias") == "2"
+    lab.entregar(("f.zip", zipar(outra)))  # só uma delas, com a conferência ainda aberta
+    assert lab.notas() == Counter("3")
+    _escolher(lab, 1, "0000000011")
+    lab.robo.retomar()
+    assert lab.notas() == Counter("13") and _tem(lab, b"888.00")
+
+
+@pytest.mark.parametrize("nova", [nota(1), nota(1, valor=999.0, status="101")])
+@pytest.mark.parametrize("escolhida", [False, True])
+def test_entregue_e_perdida_nao_e_trocada_em_silencio_por_versao_pior(lab, escolhida, nova):
+    """O escritório apagou, o original sumiu e o pedido traz a nota como autorizada: sabemos que ela foi cancelada."""
+    lab.entregar(("a.zip", zipar(nota(1, valor=555.0 if escolhida else 100.0, status="101"))))
+    if escolhida:
+        lab.entregar(("e.zip", zipar(nova)))
+        _escolher(lab, 0, "0000000011")
+        lab.robo.retomar()
+    next(lab.raiz.rglob("a.zip")).unlink()
+    del lab.real.f[lab.real.achar("a.zip")]
+    for _ in range(2):
+        lab.entregar(("g.zip", zipar(nova, nota(2))))
+        assert lab.notas() == Counter("2") and lab.pendentes() == "0"
+    assert lab.sql("select jsonb_array_length(versoes) || coalesce(vale, ' aberta') from xml_pasta_conferencias") == "2 aberta"
+    _escolher(lab, 1, "0000000011")
+    lab.robo.retomar()
+    assert lab.notas() == Counter("12")
+
+
+def test_criacao_repetida_pelo_adaptador_termina_na_mesma_passada(lab):
+    criar = lab.real.criar
+    lab.real.criar = lambda *a: (criar(*a), criar(*a))[1] if not a[4:] else criar(*a)
+    lab.entregar(UM_DOIS)
+    assert lab.visivel() == {"a.zip": UM_DOIS[1]} and lab.pendentes() == "0"
+
+
+def test_cancelamento_da_versao_entregue_entra_com_a_conferencia_aberta(lab):
+    lab.entregar(("a.zip", zipar(nota(1))))
+    lab.entregar(("e.zip", zipar(nota(1, valor=999.0))))
+    lab.entregar(("c.zip", zipar(nota(1, status="101"))))
+    assert lab.notas() == Counter("1") and _tem(lab, b"<cStat>101") and not _tem(lab, b"999.00")
+
+
+def test_versoes_espalhadas_por_arquivos_do_mesmo_pedido(lab):
+    uma, outra = nota(1, valor=999.0), nota(1, valor=888.0)
+    lab.entregar(("e.zip", zipar(uma, outra, nota(2, valor=777.0))), ("f.zip", zipar(uma, nota(3))), ("g.zip", zipar(nota(2))))
+    assert lab.notas() == Counter("3")
+    assert lab.sql("select string_agg(jsonb_array_length(versoes)::text, ',') from xml_pasta_conferencias") == "2,2"
+
+
+def test_retomada_nao_reaplica_escolha_ja_aplicada(lab):
+    lab.entregar(UM_DOIS)
+    lab.entregar(("e.zip", zipar(nota(1, valor=999.0))))
+    _escolher(lab, 1, "0000000011")
+    lab.robo.retomar()
+    lab.antes["criar"] = lambda: lab.sql("update organizacoes set ativo=false")
+    with pytest.raises(Pendente):
+        lab.entregar(TRES)
+    lab.sql("update organizacoes set ativo=true")
+    lab.vigia.nomes.clear()
+    lab.robo.retomar()
+    assert lab.notas() == Counter("123") and "xml_pasta_decidir" not in lab.vigia.nomes

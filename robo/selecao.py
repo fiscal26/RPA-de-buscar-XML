@@ -16,7 +16,8 @@ import zipfile
 import zlib
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from itertools import combinations
 
 import arquivos
 
@@ -208,6 +209,25 @@ def comparar(atual: Item, novo: Item, conferencia: Conferencia | None = None) ->
     return "divergente"
 
 
+def em_conflito(lidos: Sequence[Lido], conferencias: Mapping[str, Conferencia]) -> set[str]:
+    """Itens que os arquivos de um mesmo pedido trazem em versões que só a LotiVisse pode escolher."""
+    versoes: dict[str, set[Item]] = {}
+    for lido in lidos:
+        for i, vistas in (*((i, (item,)) for i, item in lido.itens.items()), *lido.divergentes.items()):
+            versoes.setdefault(i, set()).update(vistas)
+    return {i for i, v in versoes.items() if any(comparar(a, b, conferencias.get(i)) == "divergente" for a, b in combinations(v, 2))}
+
+
+def segurar(lido: Lido, presos: set[str]) -> Lido:
+    """O mesmo arquivo, com os itens presos fora da entrega: só entram na conferência (PO-78-33)."""
+    seguros = {i: item for i, item in lido.itens.items() if i in presos}
+    if not seguros:
+        return lido
+    return replace(lido, itens={i: item for i, item in lido.itens.items() if i not in seguros},
+                   divergentes={**lido.divergentes, **{i: (item,) for i, item in seguros.items()}},
+                   xmls_divergentes={**lido.xmls_divergentes, **{(i, item.versao): lido.xmls[i] for i, item in seguros.items()}})
+
+
 def receber(publicados: Sequence[Publicado], novo: Lido, conferencias: Mapping[str, Conferencia] | None = None) -> Decisao:
     """Como fica a pasta com o arquivo novo. `conferencias`: as já abertas nesta pasta, por item, resolvidas ou não."""
     abertas = conferencias or {}
@@ -219,7 +239,8 @@ def receber(publicados: Sequence[Publicado], novo: Lido, conferencias: Mapping[s
     itens = {**novo.itens, **{i: v for i, v in conferidos.items() if v}}
     na_pasta = {item.id: (publicado, item) for publicado in publicados for item in publicado.itens}
     relacao = {i: comparar(na_pasta[i][1], item, abertas.get(i)) if i in na_pasta else "novo" for i, item in itens.items()}
-    conferencia = (dict(novo.divergentes) | {i: (na_pasta[i][1], itens[i]) for i, r in relacao.items() if r == "divergente"})
+    conferencia = ({i: (*((na_pasta[i][1],) if i in na_pasta else ()), *versoes) for i, versoes in novo.divergentes.items()
+                    if not resolvida(i, versoes)} | {i: (na_pasta[i][1], itens[i]) for i, r in relacao.items() if r == "divergente"})
     conferencia = {i: tuple(dict.fromkeys((*(abertas[i].vistas if i in abertas else ()), *versoes)))
                    for i, versoes in conferencia.items() if not resolvida(i, versoes)}
     so_eventos = not any(i.startswith("nota:") for i in (*novo.itens, *novo.divergentes))
