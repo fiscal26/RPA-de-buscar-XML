@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import random
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
@@ -16,29 +17,35 @@ import requests
 
 PASTA = "application/vnd.google-apps.folder"
 CAMPOS = "id,name,md5Checksum,trashed,parents"
-LIMITE_DO_ENVIO = 600  # segundos. Menor que os 15 minutos da reserva do publicador no banco
+LIMITE_DO_ENVIO = 600  # segundos, com as repetições. Menor que os 15 minutos da reserva do publicador no banco
+ESPERAS = (1, 2, 4, 8, 16)  # segundos entre as repetições, quando o Drive pede calma ou não responde
+_CALMA = {"rateLimitExceeded", "userRateLimitExceeded"}
 
 
 class DriveIndisponivel(OSError):
     """O Drive não respondeu ou recusou o pedido. Nada é presumido: a passada seguinte pergunta de novo."""
 
 
+class DriveOcupado(DriveIndisponivel):
+    """Pediu calma, falhou por dentro ou a rede caiu: vale repetir."""
+
+
 class _Corpo(io.BytesIO):
     """O limite do requests vale por leitura do soquete; este vale para o envio inteiro."""
 
-    def __init__(self, dados: bytes):
+    def __init__(self, dados: bytes, prazo: float):
         super().__init__(dados)
-        self._fim = time.monotonic() + LIMITE_DO_ENVIO
+        self._prazo = prazo
 
     def read(self, *a):
-        if time.monotonic() > self._fim:
+        if time.monotonic() > self._prazo:
             raise DriveIndisponivel("O envio passou do limite de tempo.")
         return super().read(*a)
 
 
 def _rclone(*args: str) -> str:
     try:
-        return subprocess.run(["/usr/bin/rclone", *args], check=True, capture_output=True, encoding="utf-8", timeout=60).stdout
+        return subprocess.run(["/usr/bin/rclone", *args], check=True, capture_output=True, encoding="utf-8", timeout=30).stdout
     except subprocess.SubprocessError as erro:  # a saída do rclone pode ter a autorização: não vai para o aviso
         raise DriveIndisponivel(f"rclone {args[0]}: {type(erro).__name__}") from None
 
@@ -49,9 +56,9 @@ class Drive:
         self._token, self._vence = "", datetime.min.replace(tzinfo=timezone.utc)
 
     def _autorizacao(self) -> str:
-        """O rclone renova e guarda a autorização; aqui só se lê a que está valendo."""
+        """O rclone renova e guarda a autorização, a 10 segundos do fim; aqui só se lê a que está valendo."""
         for renovar in (False, True):
-            if self._token and self._vence > datetime.now(timezone.utc) + timedelta(minutes=2):
+            if self._token and self._vence > datetime.now(timezone.utc) + timedelta(seconds=10):
                 break
             if renovar:
                 _rclone("about", f"{self._remoto}:")
@@ -65,16 +72,44 @@ class Drive:
     def _pedir(self, metodo: str, url: str, aceita: tuple[int, ...] = (), **kw) -> requests.Response:
         """`aceita`: códigos de erro que têm significado para quem chamou."""
         try:
-            r = requests.request(metodo, url, timeout=(10, 120), allow_redirects=False, **kw)
-        except requests.RequestException as erro:
-            raise DriveIndisponivel(f"{metodo}: {type(erro).__name__}") from erro
+            r = requests.request(metodo, url, timeout=(10, 60), allow_redirects=False, **kw)
+        except requests.RequestException as erro:  # sem encadear: o endereço de envio já autoriza a gravação
+            raise DriveOcupado(f"{metodo}: {type(erro).__name__}") from None
         if r.status_code >= 300 and r.status_code not in aceita:
-            raise DriveIndisponivel(f"{metodo}: o Drive respondeu {r.status_code}.")
+            ocupado = r.status_code == 429 or r.status_code >= 500 or (r.status_code == 403 and self._motivos(r) & _CALMA)
+            raise (DriveOcupado if ocupado else DriveIndisponivel)(f"{metodo}: o Drive respondeu {r.status_code}.")
         return r
 
+    @staticmethod
+    def _motivos(r: requests.Response) -> set[str]:
+        try:
+            return {e.get("reason", "") for e in r.json()["error"]["errors"]}
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return set()
+
+    @staticmethod
+    def _insistir(acao, prazo: float = float("inf")):
+        """Repete enquanto o Drive estiver ocupado. Todo pedido daqui pode ser repetido: quem cria leva o identificador."""
+        for espera in (*ESPERAS, None):
+            try:
+                return acao()
+            except DriveOcupado:
+                espera = espera and espera * random.uniform(1, 1.5)
+                if espera is None or time.monotonic() + espera > prazo:
+                    raise
+                time.sleep(espera)
+
     def _api(self, metodo: str, caminho: str, aceita: tuple[int, ...] = (), **kw) -> requests.Response:
-        cabecalhos = {"Authorization": self._autorizacao(), **kw.pop("headers", {})}
-        return self._pedir(metodo, f"{self._base}{caminho}", aceita, headers=cabecalhos, **kw)
+        return self._insistir(lambda: self._autorizado(metodo, caminho, aceita, **kw))
+
+    def _autorizado(self, metodo: str, caminho: str, aceita: tuple[int, ...], headers: dict | None = None, **kw) -> requests.Response:
+        for vez in range(2):
+            r = self._pedir(metodo, f"{self._base}{caminho}", (*aceita, 401),
+                            headers={"Authorization": self._autorizacao(), **(headers or {})}, **kw)
+            if r.status_code != 401:
+                return r
+            self._token = ""  # o rclone pode ter renovado antes da hora: lê de novo, uma vez
+        raise DriveIndisponivel(f"{metodo}: o Drive recusou a autorização.")
 
     def novos_ids(self, quantos: int) -> list[str]:
         ids: list[str] = []
@@ -115,23 +150,28 @@ class Drive:
         """Falso: o identificador já foi usado."""
         return self._api("POST", "/drive/v3/files", (409,), json={"id": id_, "name": nome, "parents": [pai], "mimeType": PASTA}).status_code != 409
 
-    def criar(self, id_: str, nome: str, pasta: str, dados: bytes) -> bool:
-        """Falso: o identificador já foi usado."""
+    def criar(self, id_: str, nome: str, pasta: str, dados: bytes) -> dict | None:
+        """O arquivo como ficou, igual a `ver`. Nulo: o identificador já foi usado."""
         return self._enviar("POST", "/upload/drive/v3/files", dados, {"id": id_, "name": nome, "parents": [pasta]})
 
-    def atualizar(self, id_: str, dados: bytes) -> None:
-        self._enviar("PATCH", f"/upload/drive/v3/files/{id_}", dados, {})
+    def atualizar(self, id_: str, dados: bytes) -> dict | None:
+        return self._enviar("PATCH", f"/upload/drive/v3/files/{id_}", dados, {})
 
-    def _enviar(self, metodo: str, caminho: str, dados: bytes, campos: dict) -> bool:
+    def _enviar(self, metodo: str, caminho: str, dados: bytes, campos: dict) -> dict | None:
+        prazo = time.monotonic() + LIMITE_DO_ENVIO
+        return self._insistir(lambda: self._enviar_uma_vez(metodo, caminho, dados, campos, prazo), prazo)
+
+    def _enviar_uma_vez(self, metodo: str, caminho: str, dados: bytes, campos: dict, prazo: float) -> dict | None:
         # Em duas etapas: o arquivo só muda no Drive quando o último byte chega
-        r = self._api(metodo, caminho, (409,), params={"uploadType": "resumable"}, json=campos,
-                      headers={"X-Upload-Content-Length": str(len(dados))})
+        r = self._autorizado(metodo, caminho, (409,), params={"uploadType": "resumable", "fields": CAMPOS}, json=campos,
+                             headers={"X-Upload-Content-Length": str(len(dados))})
         if r.status_code == 409:
-            return False
+            return None
         destino = r.headers.get("Location", "")
         if urlsplit(destino)[:2] != urlsplit(self._base)[:2]:
             raise DriveIndisponivel("O Drive indicou um endereço de envio inesperado.")
-        return self._pedir("PUT", destino, (409,), data=_Corpo(dados) if dados else b"").status_code != 409
+        r = self._pedir("PUT", destino, (409,), data=_Corpo(dados, prazo) if dados else b"")
+        return None if r.status_code == 409 else self._visto(r.json())
 
     def lixeira(self, id_: str) -> None:
         self._api("PATCH", f"/drive/v3/files/{id_}", json={"trashed": True})

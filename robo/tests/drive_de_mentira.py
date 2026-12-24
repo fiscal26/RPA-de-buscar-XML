@@ -17,6 +17,7 @@ class DriveDeMentira:
         self.f: dict[str, dict] = {}
         self.usados: set[str] = set()
         self.n = 0
+        self.sem_md5 = 0  # quantas respostas ainda virão sem o md5
 
     # ------------------------------------------------------------------ o que o robô usa
     def novos_ids(self, quantos):
@@ -25,7 +26,9 @@ class DriveDeMentira:
 
     def ver(self, id_):
         f = self.f.get(id_)
-        return f and {"id": id_, "nome": f["nome"], "md5": "" if f["pasta"] else hashlib.md5(f["dados"]).hexdigest(),
+        atraso = bool(f and not f["pasta"] and self.sem_md5)
+        self.sem_md5 -= atraso
+        return f and {"id": id_, "nome": f["nome"], "md5": "" if f["pasta"] or atraso else hashlib.md5(f["dados"]).hexdigest(),
                       "lixeira": self._na_lixeira(id_), "pais": [f["pai"]]}
 
     def _na_lixeira(self, id_):
@@ -44,17 +47,21 @@ class DriveDeMentira:
         return self.f[id_]["dados"] if id_ in self.f else None
 
     def criar(self, id_, nome, pasta, dados, e_pasta=False):
+        """Nulo: o identificador já foi usado. Como no Drive, não cria em pasta que não existe mais."""
         if id_ in self.usados:
-            return False
+            return None
+        if pasta != "root" and pasta not in self.f:
+            raise OSError("404: pasta inexistente")
         self.usados.add(id_)
         self.f[id_] = {"nome": nome, "pai": pasta, "dados": dados, "pasta": e_pasta, "lixeira": False}
-        return True
+        return self.ver(id_)
 
     def criar_pasta(self, id_, nome, pai):
         return self.criar(id_, nome, pai, b"", True)
 
     def atualizar(self, id_, dados):
         self.f[id_]["dados"] = dados
+        return self.ver(id_)
 
     def lixeira(self, id_):
         self.f[id_]["lixeira"] = True
@@ -113,8 +120,9 @@ class DrivePorHttp:
                     return
                 url = urlsplit(self.path)
                 servidor.pedidos.append((self.command, url.path))
-                if servidor.falhas and (codigo := servidor.falhas.pop(0)):
-                    return self._responder(codigo, {})
+                if servidor.falhas and (falha := servidor.falhas.pop(0)):
+                    codigo, motivo = falha if isinstance(falha, tuple) else (falha, "")
+                    return self._responder(codigo, {"error": {"errors": [{"reason": motivo}]}})
                 if url.path.startswith("/envio/"):
                     return self._responder(*servidor._concluir(url.path, corpo))
                 if self.headers.get("Authorization") != f"Bearer {servidor.token}":
@@ -138,7 +146,8 @@ class DrivePorHttp:
 
     @staticmethod
     def _json(v):
-        return {"id": v["id"], "name": v["nome"], "md5Checksum": v["md5"], "trashed": v["lixeira"], "parents": v["pais"]}
+        return {"id": v["id"], "name": v["nome"], "trashed": v["lixeira"], "parents": v["pais"],
+                **({"md5Checksum": v["md5"]} if v["md5"] else {})}
 
     def _api(self, metodo, caminho, q, corpo):
         d = self.drive
@@ -173,6 +182,6 @@ class DrivePorHttp:
     def _concluir(self, chave, corpo):
         e = self.envios.pop(chave)
         if e["alvo"]:
-            self.drive.atualizar(e["alvo"], corpo)
-            return 200, {}
-        return (200, {}) if self.drive.criar(e["id"], e["name"], e["parents"][0], corpo) else (409, {})
+            return 200, self._json(self.drive.atualizar(e["alvo"], corpo))
+        criado = self.drive.criar(e["id"], e["name"], e["parents"][0], corpo)
+        return (200, self._json(criado)) if criado else (409, {})

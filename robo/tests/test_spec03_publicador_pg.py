@@ -380,20 +380,20 @@ def test_suspensao_no_meio_para_antes_do_proximo_arquivo_e_a_reativacao_termina(
     assert lab.notas() == Counter("123")
 
 
-def test_drive_que_ainda_nao_mostra_o_arquivo_criado_nao_ganha_outro(lab):
-    real, escondido = lab.real.ver, []
+def test_resposta_da_criacao_perdida_nao_cria_outro(lab):
+    real = lab.real.criar
 
-    def ver(id_):
-        v = real(id_)
-        return None if v and v["md5"] and escondido else v
-    lab.real.ver = ver
-    lab.antes["criar"] = lambda: escondido.append(1)
-    with pytest.raises(Pendente) as erro:
+    def criar(*a):
+        real(*a)
+        lab.real.criar = real
+        raise OSError("a resposta se perdeu")
+    lab.real.criar = criar
+    with pytest.raises(OSError):
         lab.entregar(UM_DOIS)
-    assert erro.value.motivo == "drive"
-    escondido.clear()
+    invisivel, ver = [True], lab.real.ver
+    lab.real.ver = lambda id_: None if (v := ver(id_)) and v["md5"] and invisivel and invisivel.pop() else v
     lab.robo.retomar()
-    assert lab.visivel() == {"a.zip": UM_DOIS[1]}
+    assert lab.visivel() == {"a.zip": UM_DOIS[1]} and len(lab.real.usados) == len(lab.real.f)
 
 
 def test_escritorio_novo_ganha_a_pasta_e_duas_pastas_dele_param(lab):
@@ -561,3 +561,129 @@ def test_escolha_leva_so_a_nota_escolhida_e_nao_o_zip_em_que_ela_veio(lab):
     _escolher(lab, 1, "0000000011")
     lab.robo.retomar()
     assert lab.notas() == Counter("15") and any(b"999.00" in d for d in lab.visivel().values())
+
+
+@pytest.mark.parametrize("posicoes", [(1, 1), (0, 1)], ids=["troca as duas", "mantem uma e troca a outra"])
+def test_duas_escolhas_vindas_do_mesmo_zip(lab, posicoes):
+    lab.entregar(("a.zip", zipar(nota(1), nota(2), nota(3))))
+    lab.entregar(("e.zip", zipar(nota(1, valor=999.0), nota(2, valor=888.0))))
+    _escolher(lab, posicoes[0], "0000000011")
+    _escolher(lab, posicoes[1], "0000000021")
+    lab.robo.retomar()
+    todos = b"".join(lab.visivel().values())
+    assert lab.notas() == Counter("123") and b"888.00" in todos and (b"999.00" in todos) == bool(posicoes[0])
+    assert lab.sql("select bool_and(aplicada) from xml_pasta_conferencias") == "t"
+
+
+def test_evento_e_nota_recebida_no_mesmo_pedido_em_qualquer_ordem(lab):
+    recebida = nfe(OUTRO, CNPJ, 9)
+    ev = ("ev.xml", evento(OUTRO, arquivos.ler_xml(recebida).chave))
+    assert lab.entregar(ev, ("r.xml", recebida), servico="nfe_entrada") == []
+    assert set(lab.visivel()) == {"r.xml", "ev.xml"}
+
+
+@pytest.mark.parametrize("atraso", [1, 2, 3])
+def test_drive_que_ainda_nao_informa_o_md5_espera_e_nao_repete_a_nota(lab, atraso):
+    lab.entregar(UM_DOIS, TRES)
+    lab.real.sem_md5 = atraso
+    for _ in range(4):
+        try:
+            lab.entregar(TODAS)
+        except Pendente as erro:
+            assert erro.motivo == "drive"
+    assert lab.notas() == Counter("123") and len(lab.visivel()) == 1
+    assert "alterada" not in lab.sql("select coalesce(string_agg(motivo, ','), '') from xml_publicacoes")
+
+
+def test_removido_por_quem_nao_e_dono_conta_como_apagado(lab):
+    """O Drive não põe na lixeira o que um editor remove: tira da pasta e deixa na raiz do dono."""
+    lab.entregar(UM_DOIS, TRES)
+    lab.real.f[lab.real.achar("a.zip")]["pai"] = "root"
+    lab.entregar(UM_DOIS)
+    assert lab.notas() == Counter("123")
+    [mes] = [i for i in lab.real.f if lab.real.caminho(i) == PASTA]
+    lab.real.f[mes]["pai"] = "root"
+    lab.entregar(("g.zip", zipar(nota(4))))
+    assert set(lab.visivel()) == {"g.zip"}, "a pasta removida é refeita no lugar"
+
+
+def test_nota_apagada_volta_pelo_arquivo_do_pedido_sem_o_original_antigo(lab):
+    lab.entregar(UM_DOIS)
+    lab.entregar(DUAS_E_NOVA_1)
+    solta = next(n for n, d in lab.visivel().items() if b"<nNF>2<" in d)
+    lab.real.lixeira(lab.real.achar(solta))
+    for arq in lab.raiz.rglob("a.zip"):
+        arq.unlink()
+    lab.entregar(("g.zip", zipar(nota(2), nota(4), nfe(OUTRO, OUTRO, 50))))  # com nota de fora: não sai inteiro
+    assert lab.notas() == Counter("124")
+
+
+@pytest.mark.parametrize("efeito", ["criar", "atualizar", "lixeira"])
+def test_suspenso_logo_antes_do_efeito_o_drive_nao_e_tocado(lab, efeito):
+    lab.entregar(UM_DOIS, TRES)
+    antes, real = lab.real.arvore(), lab.robo._autorizar
+    alvo = {"criar": "criar", "atualizar": "criar", "lixeira": "retirar"}[efeito]
+
+    def suspender(mes, a):
+        if a["estado"] == alvo:
+            lab.sql(f"update organizacoes set ativo=false where id='{A}'")
+        real(mes, a)
+    lab.robo._autorizar = suspender
+    lab.vigia.nomes.clear()
+    with pytest.raises(Pendente):
+        lab.entregar(("g.zip", zipar(nota(4))) if efeito == "criar" else TODAS)
+    assert efeito not in lab.vigia.nomes
+    if efeito != "lixeira":
+        assert lab.real.arvore() == antes
+
+
+def test_calculo_que_falha_no_meio_nao_deixa_bytes_separados(lab):
+    lab.antes["novos_ids"] = lambda: (_ for _ in ()).throw(OSError("queda da rede"))
+    with pytest.raises(OSError):
+        lab.entregar(UM_DOIS)
+    assert lab.separados() == []
+
+
+def test_escolha_pode_ser_desfeita_e_a_versao_antiga_volta(lab):
+    lab.entregar(UM_DOIS)
+    lab.entregar(("e.zip", zipar(nota(1, valor=999.0))))
+    for posicao, tem in ((1, True), (0, False), (1, True)):
+        _escolher(lab, posicao, "0000000011")
+        lab.robo.retomar()
+        assert lab.notas() == Counter("12") and any(b"999.00" in d for d in lab.visivel().values()) == tem
+
+
+def test_nota_cancelada_apagada_nao_volta_como_autorizada(lab):
+    lab.entregar(("a.zip", zipar(nota(1, status="101"))))
+    lab.real.lixeira(lab.real.achar("a.zip"))
+    lab.entregar(("e.zip", zipar(nota(1), nota(2))))
+    assert lab.notas() == Counter("12")
+    assert any(b"<cStat>101" in x for n, d in lab.visivel().items() for _, x in arquivos.extrair(d, n))
+
+
+def test_drive_que_nao_informa_onde_o_arquivo_esta_nao_o_da_por_apagado(lab):
+    lab.entregar(UM_DOIS)
+    ver, movido = lab.real.ver, lab.real.achar("a.zip")
+    lab.real.f[movido]["pai"] = lab.real.pastas("RPA/Minhas coisas")
+    lab.real.ver = lambda id_: (v := ver(id_)) and {**v, "pais": []}
+    lab.entregar(UM_DOIS)
+    assert lab.visivel() == {}
+
+
+def test_md5_que_falta_na_retirada_espera(lab):
+    lab.entregar(UM_DOIS, TRES)
+    lab.antes["xml_publicacao_confirmar"] = lambda: setattr(lab.real, "sem_md5", 1)
+    with pytest.raises(Pendente) as erro:
+        lab.entregar(TODAS)
+    assert erro.value.motivo == "drive"
+    lab.robo.retomar()
+    assert lab.notas() == Counter("123") and len(lab.visivel()) == 1
+
+
+def test_pasta_criada_com_a_resposta_perdida_nao_ganha_outra(lab):
+    criar = lab.real.criar_pasta
+    lab.real.criar_pasta = lambda *a: (criar(*a), criar(*a))[1]  # o adaptador repetiu o pedido
+    lab.entregar(UM_DOIS)
+    assert lab.visivel() == {"a.zip": UM_DOIS[1]}
+    nomes = [lab.real.caminho(i) for i, f in lab.real.f.items() if f["pasta"]]
+    assert len(nomes) == len(set(nomes))
