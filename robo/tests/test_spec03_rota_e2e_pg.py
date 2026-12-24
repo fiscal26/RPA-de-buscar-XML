@@ -349,7 +349,10 @@ def test_documento_refeito_antes_do_encerramento_nao_e_dado_como_entregue(cena):
     assert (cena.tarefa(a)["status"], cena.tarefa(novo[0])["status"], cena.fila()) == ("concluido", "concluido", [])
 
 
-def test_falha_ao_perguntar_a_rota_nao_perde_o_resultado_da_coleta(cena, monkeypatch):
+@pytest.mark.parametrize("rota", ["", "nova"])
+def test_falha_ao_perguntar_a_rota_nao_perde_o_resultado_da_coleta(cena, monkeypatch, rota):
+    if rota:
+        cena.rota("preparando", "nova")
     real, falhas = cena.amb.portal.entrega_rota, [1]
 
     def cai_uma_vez(*a):
@@ -362,3 +365,4 @@ def test_falha_ao_perguntar_a_rota_nao_perde_o_resultado_da_coleta(cena, monkeyp
     cena.passada()
     assert (cena.tarefa(t)["status"], cena.tarefa(t)["detalhes"]["certidao"]["situacao"], cena.fila()) == ("concluido", "concluido", [])
     assert not cena.amb.drive.exists(), "sem rota, o documento segue pela cópia periódica, como antes"
+    assert set(cena.vista()) == ({"Documentos/Certidão.pdf"} if rota else set())

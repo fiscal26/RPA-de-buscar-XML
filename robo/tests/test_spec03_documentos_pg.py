@@ -421,6 +421,38 @@ def test_escolhida_a_versao_do_cte_o_pdf_dela_volta(lab, pdf_do_xml, vale, valor
     assert _valor(lab, ch) == valor
 
 
+def test_escolha_trocada_troca_o_pdf(lab, pdf_do_xml):  # noqa: F811
+    (x, ch), (y, _) = um_cte(1), um_cte(1, valor=99.0)
+    entregar(lab, *lab.pedido(("a.zip", zipar(x)), servico="cte_rem"))
+    entregar(lab, *lab.pedido(("b.zip", zipar(y)), servico="cte_rem"))
+    for vale, valor in ((0, "outro"), (1, "99.00")):
+        lab.sql(f"select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->{vale}->>'versao') from xml_pasta_conferencias")
+        lab.robo.retomar()
+        assert _valor(lab, ch) == valor
+
+
+def test_com_o_pdf_desligado_a_escolha_nao_gera_pdf(lab, pdf_do_xml, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(arquivos, "GERAR_PDF", False)
+    (x, _), (y, _) = um_cte(1), um_cte(1, valor=99.0)
+    entregar(lab, *lab.pedido(("a.zip", zipar(x)), servico="cte_rem"))
+    entregar(lab, *lab.pedido(("b.zip", zipar(y)), servico="cte_rem"))
+    lab.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao') from xml_pasta_conferencias")
+    lab.robo.retomar()
+    assert pdf_do_xml == [] and set(tudo(lab)) == {"092026/a.zip"}
+
+
+def test_acervo_que_muda_durante_a_primeira_leitura_e_lido_de_novo(lab, monkeypatch):  # noqa: F811
+    antigo = lab.pedido(("NF-e Saida 2026-09.zip", zipar(nota(1))))[0]
+    novo = lab.pedido(("NF-e Saida 2026-09 (2).zip", zipar(nota(2))))
+    monkeypatch.setattr(lab.robo, "_acervo_do_mes", lambda *a: [(*antigo[:2], "0" * 32)])
+    with pytest.raises(Pendente) as erro:
+        entregar(lab, *novo)
+    assert erro.value.motivo == "ocupado" and tudo(lab) == {}
+    monkeypatch.undo()
+    entregar(lab, *novo)
+    assert lab.notas() == Counter("12")
+
+
 def test_pdf_da_versao_que_nao_vale_nao_entra(lab, pdf_do_xml):  # noqa: F811
     (x, ch), (y, _) = um_cte(1), um_cte(1, valor=99.0)
     entregar(lab, *lab.pedido(("a.zip", zipar(x)), servico="cte_rem"))
@@ -444,6 +476,9 @@ def test_sem_como_gerar_o_pdf_o_aviso_diz_e_o_proximo_pedido_tenta_de_novo(lab, 
         else:
             m.setattr(lab.robo, "_original", lambda *a: (_ for _ in ()).throw(Pendente("original_ausente")))
         lab.robo.retomar()
-    assert _valor(lab, ch) is None and ch in aviso(lab)
+        assert lab.sql("select aplicada from xml_pasta_conferencias") == "t", "sem PDF, a escolha vale do mesmo jeito"
+        assert _valor(lab, ch) is None and ch in aviso(lab)
+        entregar(lab, dacte(lab, ch, b"%PDF-de-qual-versao"))
+        assert _valor(lab, ch) is None and "092026/PDF CT-e/" not in "".join(tudo(lab)), "não dá para saber de qual versão ele é"
     entregar(lab, *lab.pedido(("c.zip", zipar(x)), servico="cte_rem"))
     assert _valor(lab, ch) == "outro" and ch not in aviso(lab)
