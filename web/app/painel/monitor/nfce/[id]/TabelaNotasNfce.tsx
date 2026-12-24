@@ -52,7 +52,7 @@ export default function TabelaNotasNfce({ notas, empresaId }: { notas: NotaNfce[
                     {n.reaproveitada && <span className="marca-fora" title="Número emitido fora da sequência da série">fora da sequência</span>}
                   </td>
                   <td>{Number(n.serie)}</td>
-                  <td>{n.emissao ? dataHoraBR(n.emissao) : "—"}</td>
+                  <td>{!n.emissao ? "—" : n.emissao_estimada ? <>{dataHoraBR(n.emissao).slice(0, 10)}<br /><small className="suave">data estimada</small></> : dataHoraBR(n.emissao)}</td>
                   <td>{doc ? <span className="doc">{doc}{n.consumidor_nome && <small className="suave"> {n.consumidor_nome}</small>}</span>
                     : <span className="suave">Consumidor não identificado</span>}</td>
                   <td className="num"><strong>{n.valor === null ? "—" : reais(Number(n.valor))}</strong></td>

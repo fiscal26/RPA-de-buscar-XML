@@ -7,8 +7,20 @@ import { formatarDocumento, formatarIe } from "@/lib/documentos";
 import { nomeTipo, SITUACAO } from "@/lib/xml";
 import MensagemRobo from "@/components/ui/MensagemRobo";
 
+export type SelecaoXml = { competencia: string; selecionados: Record<string, { arquivo: string; sha256: string }> };
 export type LinhaGrade = { id: string; nome: string; codigo: string; ie: string; aviso: string;
-  celulas: ({ chave: string; mensagem: string } | null)[] };
+  celulas: ({ chave: string; mensagem: string; importacaoXml?: SelecaoXml } | null)[] };
+
+function baixarSelecaoXml(selecao: SelecaoXml, empresa: string, tipo: string) {
+  const conteudo = JSON.stringify({ empresa, tipo, ...selecao }, null, 2);
+  const url = URL.createObjectURL(new Blob([conteudo], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `selecao-xml-${selecao.competencia}-${tipo}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export default function GradeTarefas({ linhas, colunas, filtro }: { linhas: LinhaGrade[]; colunas: string[]; filtro: string | null }) {
   const [busca, setBusca] = useState("");
   const [pagina, setPagina] = useState(1);
@@ -31,7 +43,12 @@ export default function GradeTarefas({ linhas, colunas, filtro }: { linhas: Linh
           {e.celulas.map((c, i) => <td key={colunas[i]} data-vazio={!c || undefined}>
             {c ? c.mensagem ? <details className="tarefa-detalhe"><summary aria-label={`${nomeTipo(colunas[i])}: ${SITUACAO[c.chave]?.nome ?? c.chave}. Ver detalhe de ${e.nome}`}>
               <span className={`celula-tarefa status ${SITUACAO[c.chave]?.classe ?? "st-neutro"}${filtro === c.chave ? " destaque" : ""}`}>{SITUACAO[c.chave]?.nome ?? c.chave}</span>
-              <span className="tarefa-ver">Ver detalhe</span></summary><div className="tarefa-texto"><MensagemRobo texto={c.mensagem} /></div></details>
+              <span className="tarefa-ver">Ver detalhe</span></summary><div className="tarefa-texto">
+                <MensagemRobo texto={c.mensagem} />
+                {c.importacaoXml && <button type="button" className="secundario" onClick={() => {
+                  if (c.importacaoXml) baixarSelecaoXml(c.importacaoXml, e.ie, colunas[i]);
+                }}>Baixar seleção de XMLs</button>}
+              </div></details>
               : <span className={`celula-tarefa status ${SITUACAO[c.chave]?.classe ?? "st-neutro"}`}>{SITUACAO[c.chave]?.nome ?? c.chave}</span>
               : <span className="suave">—</span>}
           </td>)}

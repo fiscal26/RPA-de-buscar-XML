@@ -35,9 +35,10 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -53,6 +54,7 @@ import arquivos
 import mei
 import config
 import cripto
+import entrega_drive
 import planilha
 from atf_pb import (MENSAGEM_INDICA_ANEXO, MENSAGEM_SEM_NOTAS, RespostaATF, SERVICOS, TIPO_TELA, MensagensIndisponiveis, AtfPB, ConsultaATF, Diagnostico, Emissao, Envio, EtapaNaoConcluida, Recolha,
                     SenhaInvalida, SessaoExpirada, SiteForaDoAr)
@@ -60,6 +62,7 @@ from navegador import Chrome, ChromeIndisponivel
 
 VERSAO = "0.5-atf-contexto"
 FALHA_NO_RETORNO = "O ATF não devolveu os XML. Tente agendar novamente mais tarde."
+PRAZO_SUSPENSOS = (5, 10)  # conexão e leitura: a lista de suspensos vale 3 min e é refeita a cada 30 s
 SALDOS_SEGUNDOS = 30 * 60  # leitura do saldo das APIs pagas (2Captcha) para o painel do administrador
 
 ERROS_ARMAZENAMENTO = (IdentidadeArmazenamentoInvalida, ArmazenamentoOcupado, OSError)
@@ -75,6 +78,12 @@ class Resultado:
     detalhes: dict = field(default_factory=dict)
     pasta: str = ""
     pendente: bool = False           # falta XML: o robô lê a caixa mais uma vez no final da execução
+    entrega: dict[str, dict[str, str]] = field(default_factory=dict)
+    gravados: dict[str, dict[str, str]] = field(default_factory=dict)  # tudo o que o pedido guardou, até de serviço com erro
+    caixa_ocupada: bool = False      # nada foi consultado: no portal, a tarefa volta à fila
+
+
+CAIXA_OCUPADA = "A caixa ATF está ocupada para este login. A consulta não foi enviada."
 
 
 @dataclass
@@ -109,15 +118,37 @@ class Trabalho:
     contexto: ContextoArmazenamento = field(kw_only=True)
     execucao_id: str = field(default_factory=lambda: str(uuid4()))
     renovar_reserva: Callable[[], bool] | None = field(default=None, kw_only=True, repr=False)
+    motivo_da_perda: Callable[[], str | None] | None = field(default=None, kw_only=True, repr=False)
     reserva_perdida: bool = field(default=False, init=False)
+    parada_decidida: bool = field(default=False, init=False)  # escritório suspenso ou pedido cancelado
+    suspenso: bool = field(default=False, init=False)  # parada pela suspensão: o que já terminou ainda é entregue (PO-78-38)
+    parcial: dict[str, dict] = field(default_factory=dict, init=False)  # serviço -> situação, à espera da releitura da caixa
+    gravados: dict[str, dict[str, str]] = field(default_factory=dict, init=False)  # serviço -> {caminho na raiz: md5}
 
     def __post_init__(self):
         self.tipos = arquivos.expandir_tipos(self.tipos)  # "cte" = CT-e Remetente + CT-e Destinatario
 
     def confirmar_reserva(self) -> bool:
         if self.renovar_reserva is not None and not self.reserva_perdida:
-            self.reserva_perdida = not self.renovar_reserva()
+            if not self.renovar_reserva():
+                self.perder_reserva()
         return not self.reserva_perdida
+
+    def perder_reserva(self):
+        """Guarda na hora se alguém decidiu parar: depois, uma reativação faria parecer tentativa vencida."""
+        if self.reserva_perdida:
+            return
+        self.reserva_perdida = True
+        self.saber_motivo()
+
+    def saber_motivo(self):
+        try:
+            motivo = self.motivo_da_perda() if self.motivo_da_perda is not None else None
+        except Exception as e:  # sem saber o motivo, a caixa ATF fica para conferência
+            log.warning("   motivo da parada não obtido: %s", type(e).__name__)
+            return
+        self.suspenso = motivo in ("escritorio_inativo", "suspensa")  # "suspensa": o escritório já foi liberado
+        self.parada_decidida = self.suspenso or motivo == "cancelada"
 
     @property
     def rotulo(self) -> str:
@@ -156,6 +187,7 @@ class Executor:
 
     def __init__(self, cfg: dict, segundos_assistido: int | None = None):
         self.cfg = cfg
+        self.confirmar_entrega_drive = False
         self.segundos_assistido = segundos_assistido
         self.chrome: Chrome | None = None
         self.atf: AtfPB | None = None
@@ -268,8 +300,14 @@ class Executor:
                     validos.append(t)
                 except ERROS_ARMAZENAMENTO as erro:
                     falhas[i] = Resultado("erro", str(erro))
-        resultados = iter(self._executar_rodada(validos) if validos else [])
+        resultados = iter(self._com_gravados(validos, self._executar_rodada(validos)) if validos else [])
         return [falhas[i] if i in falhas else next(resultados) for i in range(len(trabalhos))]
+
+    @staticmethod
+    def _com_gravados(trabalhos: list[Trabalho], resultados: list[Resultado]) -> list[Resultado]:
+        """Quem perdeu a reserva não entrega: o pedido foi cancelado, ou outra tentativa coleta de novo. A exceção é o
+        escritório suspenso, resolvida no fim (_finalizar)."""
+        return [replace(r, gravados={} if t.reserva_perdida else t.gravados) for t, r in zip(trabalhos, resultados, strict=True)]
 
     def _entrar(self, t: Trabalho):
         sessao = (t.escopo, self._impressao(t.login, t.senha))
@@ -290,9 +328,10 @@ class Executor:
                     marcador = reservar_caixa_atf(self.cfg["pastas"]["destino"], t0.login, t0.execucao_id)
                 except ArmazenamentoOcupado as erro:
                     log.warning("Consulta ATF não enviada: %s", erro)
-                    motivo = "A caixa ATF está ocupada para este login. A consulta não foi enviada."
+                    motivo = CAIXA_OCUPADA
                     detalhe = {"situacao": "erro", "motivo": "caixa_ocupada", "mensagem": "Caixa ATF ocupada: consulta não enviada."}
-                    return [Resultado("erro", motivo, detalhes={tipo: detalhe for tipo in t.tipos}) for t in trabalhos]
+                    return [Resultado("erro", motivo, detalhes={tipo: detalhe for tipo in t.tipos},
+                                      caixa_ocupada=True) for t in trabalhos]
             resultados, liberar = self._rodada_com_caixa(trabalhos, marcador, envios_xml)
         except BaseException:
             # Inclui a interrupção do robô antes do primeiro envio.
@@ -398,8 +437,7 @@ class Executor:
                         self._guardar_para_conferencia(t, e.arquivos)
                         break
                     if e.arquivos:
-                        with self._pasta_empresa(t) as pasta:
-                            arquivos.salvar_documentos(e.arquivos, pasta, tipo, f"{t.inicio:%Y-%m}")
+                        self._salvar_documentos(t, tipo, e.arquivos)
                     if tipo == "mei" and e.dados:
                         self._salvar_mei(t, e)
                     self._progresso(t, tipo, **situacao_emissao(e))
@@ -554,7 +592,7 @@ class Executor:
             except ERROS_ARMAZENAMENTO as erro:
                 tudo = False
                 rs = [Resultado("erro", str(erro)) for _ in trabalhos]
-            saida.append((trabalhos, rs))
+            saida.append((trabalhos, self._com_gravados(trabalhos, rs)))
             p.senha = ""
             for trabalho in p.trabalhos:
                 trabalho.senha = ""
@@ -566,8 +604,9 @@ class Executor:
         if envio_incerto or faltam or recolha.incertas:
             return False
         ies_enviadas = {envio.ie for envio in envios.values() if envio.pode_gerar_mensagem}
-        # Uma tentativa vencida com documentos baixados ainda exige conferência.
-        return not any(t.reserva_perdida and t.ie in ies_enviadas for t in trabalhos)
+        # Uma tentativa vencida com documentos baixados ainda exige conferência. Quando alguém suspendeu o escritório
+        # ou cancelou, e tudo o que foi pedido já chegou, nada mais virá: presa, a caixa bloquearia o login de vez.
+        return not any(t.reserva_perdida and not t.parada_decidida and t.ie in ies_enviadas for t in trabalhos)
 
     def _salvar_recolha(self, trabalhos: list[Trabalho], alvos, recolha: Recolha, salvar_empresas: bool = True):
         """Salva os anexos de cada consulta e guarda os demais para conferência."""
@@ -615,6 +654,8 @@ class Executor:
                     self._guardar_para_conferencia(t, por_destino.get((t.ie, tipo), []))
             return Resultado("erro", "Reserva ATF encerrada. Confira os anexos e a caixa da rodada.")
         detalhes: dict = {}
+        conferencias_xml: dict = {}
+        entrega: dict[str, dict[str, str]] = {}
         sem_notas, faltando, falhas, partes = [], [], [], []
         exige_conferencia = False
         total_notas = 0
@@ -664,10 +705,22 @@ class Executor:
                 continue
             resposta = recolha.respostas.get(chave)
             baixados = por_destino.get(chave, []) if resposta else []
-            r = self._salvar_originais(t, tipo, baixados) if baixados else None
             incerta = chave in recolha.incertas
             # Na releitura ainda pode chegar um XML que contradiga uma ausência da caixa.
             sem = envio.ok and (envio.sem_notas or (resposta == [] and (final or not faltam)))
+            versoes = recolha.versoes_a_conferir.get(chave, [])
+            try:
+                r = self._salvar_originais(t, tipo, baixados, versoes_a_conferir=versoes) if baixados or versoes or sem else None
+            except entrega_drive.PublicacaoOcupada as erro:
+                # B9-11: a trava da publicação ocupada (C4) é desta empresa e deste tipo; os XMLs dela já foram
+                # gravados antes da reorganização. As outras empresas e tipos da rodada seguem. A trava da empresa
+                # (abrir_empresa) continua interrompendo a rodada: nesse caso nada foi gravado (C10-P3-R2).
+                log.warning("   %s %s: %s", t.nome, nome, erro)
+                detalhes[tipo] = {"arquivos": 0, "repetidos": 0, "notas": 0, "valor": 0.0, "sem_notas": False,
+                                  "situacao": "erro", "mensagem": str(erro)}
+                falhas.append(f"{nome}: {erro}")
+                continue
+            conferencia_xml = r.get("conferencia_xml") if r else None
             ausencia_inconsistente = chave in recolha.ausencias_ambiguas
             detalhes[tipo] = {"arquivos": r["novos"] if r else 0, "repetidos": r["repetidos"] if r else 0,
                               "notas": r["notas"] if r else 0, "valor": r["valor"] if r else 0.0, "sem_notas": bool(sem)}
@@ -695,8 +748,28 @@ class Executor:
                 falhas.append(f"{nome}: {aviso}")
                 exige_conferencia = True
             if r:
+                detalhes[tipo]["competencia"] = f"{t.inicio:%Y-%m}"  # o sino confere a execução mais recente de cada competência
+            if r and (r.get("pdf_pendente") or r.get("pdf_refeitos")):
+                # Se houver divergência, a pendência dos PDFs restantes sai junto com o aviso de conferência.
+                pendente, refeitos = list(r.get("pdf_pendente") or []), list(r.get("pdf_refeitos") or [])
+                detalhes[tipo]["pdf"] = {"pendentes": len(pendente), "chaves": pendente[:20], "refeitos": refeitos[:10]}
+                if pendente and not conferencia_xml:
+                    aviso = (f"PDF de {len(pendente)} nota(s) ainda não foi gerado; os XML estão completos. "
+                             f"Veja o {arquivos.AVISO_DO_SISTEMA} na pasta do tipo.")
+                    falhas.append(f"{nome}: {aviso}")
+                    log.warning("   %s %s: %s", t.nome, nome, aviso)
+                    if self.confirmar_entrega_drive:
+                        detalhes[tipo].update(situacao="erro", mensagem=aviso)
+                        exige_conferencia = True
+                if refeitos:
+                    partes.append(f"{nome}: {len(refeitos)} PDF(s) danificado(s) refeito(s); veja o {arquivos.AVISO_DO_SISTEMA}")
+                    log.warning("   %s %s: PDF danificado refeito: %s", t.nome, nome, "; ".join(refeitos[:10]))
+            if r:
                 total_notas += r["notas"]
-                partes.append(f"{nome}: {r['notas']} nota(s), {arquivos.reais(r['valor'])}")
+                if conferencia_xml and chave in faltam and not final:
+                    faltando.append(nome)
+                if not conferencia_xml:
+                    partes.append(f"{nome}: {r['notas']} nota(s), {arquivos.reais(r['valor'])}")
                 log.info("   %s %s: %d arquivo(s) novo(s), %d nota(s), %s — %s", t.nome, nome, r["novos"], r["notas"],
                          arquivos.reais(r["valor"]), r["pasta"])
             elif not envio.ok:
@@ -706,11 +779,39 @@ class Executor:
                 log.info("   %s %s: sem notas", t.nome, nome)
             else:
                 faltando.append(nome)
-            if incerta:
+            if incerta and not conferencia_xml:
                 aviso = "Resposta do ATF ilegível ou sem confirmação de ausência de dados. Confira os anexos."
                 detalhes[tipo].update(situacao="erro", mensagem=aviso, sem_notas=False)
                 falhas.append(f"{nome}: {aviso}")
                 exige_conferencia = True
+            if conferencia_xml:
+                conferencias_xml[tipo] = conferencia_xml
+                quantas = conferencia_xml["quantidade"]
+                subtotal = f"Subtotal parcial de {arquivos.reais(r['valor'])} em {r['notas']} nota(s) sem divergência"
+                aviso = f"XMLs divergentes em {quantas} chave(s). {subtotal}. As chaves divergentes ficaram fora da apuração."
+                if conferencia_xml["copias_destacadas"] and conferencia_xml["aviso_gravado"]:
+                    aviso += f" Abra {arquivos.AVISO_CONFERENCIA_XML} na raiz da empresa e confira os XMLs antes de importar."
+                else:
+                    aviso += " Não foi possível gravar todos os arquivos de conferência. Fale com a LotiVisse antes de importar."
+                if conferencia_xml.get("pdf_incompleto"):
+                    aviso += " O PDF das notas sem divergência ainda está incompleto."
+                if conferencia_xml.get("pdfs_danificados_retirados"):
+                    aviso += " PDFs danificados anteriores foram retirados da pasta ativa."
+                if r["ilegiveis"]:
+                    aviso += " " + detalhes[tipo]["mensagem"]
+                detalhes[tipo].update(situacao="erro", mensagem=aviso, sem_notas=False)
+                falhas.append(f"{nome}: {aviso}")
+                exige_conferencia = True
+            if self.confirmar_entrega_drive and baixados and r and detalhes[tipo]["situacao"] == "concluido":
+                try:
+                    entrega[tipo], selecao = self._arquivos_entrega(t, tipo, baixados, r)
+                    detalhes[tipo]["importacao_xml"] = selecao
+                except (IdentidadeArmazenamentoInvalida, OSError, ValueError) as erro:
+                    log.warning("Não foi possível identificar a entrega de %s: %s", nome, erro)
+                    aviso = "A coleta terminou, mas não foi possível conferir os arquivos locais para a entrega no Drive."
+                    detalhes[tipo].update(situacao="erro", mensagem=aviso)
+                    falhas.append(f"{nome}: {aviso}")
+                    exige_conferencia = True
 
         destino = self.cfg["pastas"]["destino"]
         with self._pasta_empresa(t) as resolvida:
@@ -733,8 +834,14 @@ class Executor:
             status = "erro"
         else:
             status = "sem_notas"
+        if self.atf is not None and self.atf.bloqueada(t.ie):  # repetir sozinho não resolve: alguém precisa dar o acesso
+            for detalhe in detalhes.values():
+                if detalhe.get("situacao") == "erro":
+                    detalhe["motivo"] = "sem_acesso"
+        if conferencias_xml:
+            detalhes["conferencia_xml"] = {"competencia": f"{t.inicio:%Y-%m}", "servicos": conferencias_xml}
         return Resultado(status, msg[:1].upper() + msg[1:], total_notas, detalhes, pasta,
-                         pendente=bool(faltando) and not final)
+                         pendente=bool(faltando) and not final, entrega=entrega)
 
     @property
     def login_aberto(self) -> str:
@@ -816,6 +923,8 @@ class Executor:
             emissao.ok, emissao.resposta = False, str(erro)
             return
         dados["resumo"] = resumo
+        if not resumo["planilha_pendente"]:
+            self._anotar_gravados(t, "mei", [Path(resumo["pasta"]) / f"Faturamento MEI {t.inicio.year:04d}.xlsx"])
         if self.ao_mei is not None:
             try:
                 self.ao_mei(t, resumo)
@@ -825,9 +934,84 @@ class Executor:
                 log.warning("   faturamento MEI não enviado ao portal: %s", erro)
 
 
-    def _salvar_originais(self, t: Trabalho, tipo: str, baixados):
+    def _salvar_originais(self, t: Trabalho, tipo: str, baixados, *, versoes_a_conferir=()):
         with self._pasta_empresa(t) as pasta:
-            return arquivos.salvar_originais(baixados, pasta, arquivos.Alvo(t.ie, t.cnpj, [tipo]), tipo, f"{t.inicio:%Y-%m}")
+            r = arquivos.salvar_originais(baixados, pasta, arquivos.Alvo(t.ie, t.cnpj, [tipo]), tipo,
+                                          f"{t.inicio:%Y-%m}", versoes_a_conferir=versoes_a_conferir,
+                                          periodo=(t.inicio, t.fim), trava_publicacao=self._trava_publicacao)
+        if r:
+            pdfs = [Path(r["pasta"]) / arquivos.PASTA_PDF / nome for nome in r["pdfs_cte_entrega"]]
+            self._anotar_gravados(t, tipo, [*r["guardados"], *(p for p in pdfs if p.is_file())])
+        return r
+
+    def _salvar_documentos(self, t: Trabalho, tipo: str, baixados) -> None:
+        with self._pasta_empresa(t) as pasta:
+            r = arquivos.salvar_documentos(baixados, pasta, tipo, f"{t.inicio:%Y-%m}")
+        self._anotar_gravados(t, tipo, r["guardados"])
+
+    def _anotar_gravados(self, t: Trabalho, tipo: str, caminhos) -> None:
+        """O mesmo serviço grava mais de uma vez na rodada. A pasta dos PDFs muda de nome com o total: caminho antigo sai."""
+        raiz = Path(self.cfg["pastas"]["destino"]).resolve()
+        antes = {c: md5 for c, md5 in t.gravados.get(tipo, {}).items() if (raiz / c).is_file()}
+        t.gravados[tipo] = antes | {Path(c).relative_to(raiz).as_posix(): entrega_drive.assinatura(Path(c)) for c in caminhos}
+
+    def _trava_publicacao(self):
+        """01-D (C4): a trava da publicação no Drive (timer e entrega por tarefa), com a espera do timer (flock -w 60)."""
+        return entrega_drive.trava_publicacao(self.cfg["pastas"]["destino"])
+
+    def _arquivos_entrega(self, t: Trabalho, tipo: str, baixados, resultado: dict) -> tuple[dict, dict]:
+        raiz = Path(self.cfg["pastas"]["destino"]).resolve()
+        esperados = {hashlib.md5(dados, usedforsecurity=False).hexdigest() for _, dados in baixados}
+        arquivos_entrega = {}
+        selecionados = {}
+        importaveis = resultado["importaveis"]
+        alvo = arquivos.Alvo(t.ie, t.cnpj, [tipo])
+        inicio, fim = t.inicio.isoformat(), t.fim.isoformat()
+        with self._pasta_empresa(t) as empresa:
+            competencia = f"{t.inicio:%Y-%m}"
+            mes = pasta_da_competencia(empresa, competencia)
+            nome = arquivos.TIPOS[tipo]
+            for original in arquivos._originais_do_tipo(mes, nome, competencia):
+                dados = original.read_bytes()
+                assinatura = hashlib.md5(dados, usedforsecurity=False).hexdigest()
+                xmls, incompleto = arquivos.inspecionar_anexo(dados, original.name)
+                if incompleto:
+                    continue
+                selecionaveis = {}
+                for _, xml in xmls:
+                    info = arquivos.ler_xml(xml)
+                    if info is None or info.evento:
+                        continue
+                    if (not arquivos._destinos(info, [alvo]) or
+                            info.emissao and not inicio <= info.emissao <= fim):
+                        break
+                    if info.chave in importaveis and info.chave not in selecionados:
+                        sha256 = hashlib.sha256(xml).hexdigest()
+                        if importaveis[info.chave] == sha256:
+                            selecionaveis[info.chave] = {"arquivo": original.name, "sha256": sha256}
+                else:
+                    if selecionaveis or assinatura in esperados:
+                        arquivos_entrega[original.relative_to(raiz).as_posix()] = assinatura
+                        selecionados.update(selecionaveis)
+                        esperados.discard(assinatura)
+            if esperados:
+                raise ValueError("Originais coletados ausentes na competência.")
+            if selecionados.keys() != importaveis.keys():
+                raise ValueError("XMLs selecionados para importação ausentes da entrega.")
+            pasta_pdf = Path(resultado["pasta"]) / arquivos.PASTA_PDF
+            pasta_pdf.relative_to(mes)
+            if (tipo in ("nfe_entrada", "nfe_saida") and arquivos.GERAR_PDF and arquivos.drive_pdfs.AGRUPADO_NFE_ATF
+                    and resultado["notas"]):
+                registro = arquivos._ler_registro(pasta_pdf)
+                partes = arquivos._partes_de_nfe(pasta_pdf, nome)
+                if not registro or not partes or registro["sem_pdf"] or not arquivos._partes_conferidas(partes, registro):
+                    raise ValueError("Conjunto obrigatório de DANFEs incompleto.")
+                for parte in partes:
+                    arquivos_entrega[parte.relative_to(raiz).as_posix()] = entrega_drive.assinatura(parte)
+            for nome_pdf in resultado["pdfs_cte_entrega"]:
+                pdf = arquivo_validado(pasta_pdf, nome_pdf)
+                arquivos_entrega[pdf.relative_to(raiz).as_posix()] = entrega_drive.assinatura(pdf)
+        return arquivos_entrega, {"competencia": competencia, "selecionados": selecionados}
 
 
 FINAIS = ("concluido", "sem_movimento", "erro")
@@ -853,6 +1037,26 @@ def detalhes_finais(tipos: list[str], r: Resultado, andamento: dict) -> dict:
             "o ATF não devolveu o XML" if tipo in TIPO_TELA else "não foi concluído nesta execução")
         detalhes[tipo] = {**(d or {}), "situacao": "erro", "mensagem": motivo}
     return detalhes
+
+
+def so_o_que_terminou(tipos: list[str], r: Resultado, andamento: dict) -> Resultado:
+    """O escritório foi suspenso no meio da coleta (PO-78-38). O serviço que já tinha terminado, mesmo com aviso, é entregue na
+    liberação; o que parou no caminho sai como cancelado, mesmo com arquivos guardados, e o pedido também, com o motivo dado pelo banco."""
+    detalhes = {}
+    for tipo in tipos:
+        fim, feito = r.detalhes.get(tipo) or {}, andamento.get(tipo) or {}
+        if fim.get("situacao") in ("concluido", "sem_movimento"):
+            detalhes[tipo] = dict(fim)
+        elif feito.get("situacao") in FINAIS:
+            detalhes[tipo] = {**fim, **feito}
+        else:  # o erro que só apareceu depois da parada é consequência dela
+            detalhes[tipo] = {"situacao": "cancelado", "mensagem": ""}
+    situacoes = {d["situacao"] for d in detalhes.values()}
+    status = next((s for s in ("cancelado", "concluido", "erro") if s in situacoes), "sem_notas")
+    prontos = {tipo for tipo, d in detalhes.items() if d["situacao"] != "cancelado"}
+    return replace(r, status=status, detalhes=detalhes, mensagem="" if status == "cancelado" else r.mensagem,
+                   entrega={tipo: a for tipo, a in r.entrega.items() if tipo in prontos},
+                   gravados={tipo: a for tipo, a in r.gravados.items() if tipo in prontos})
 
 
 def sem_permissao(mensagem_atf: str) -> str:
@@ -942,15 +1146,25 @@ class Portal:
 
     def _r(self, metodo, caminho, **kw):
         cab = {**self.cabecalhos, **kw.pop("headers", {})}
-        r = requests.request(metodo, f"{self.url}{caminho}", headers=cab, timeout=self.timeout, **kw)
+        prazo = kw.pop("timeout", self.timeout)
+        for _ in range(3):
+            r = requests.request(metodo, f"{self.url}{caminho}", headers=cab, timeout=prazo,
+                                 allow_redirects=False, **kw)  # seguir levaria a chave a outro endereço (C14-P3-03)
+            # duas operações se cruzaram e o banco desfez esta por inteiro: repetir é seguro
+            if r.status_code < 400 or '"40P01"' not in r.text:
+                break
         if r.status_code == 404 and caminho in (
             "/rest/v1/rpc/xml_nfse_reservar_lote", "/rest/v1/rpc/xml_atualizar_tarefa_reservada",
             "/rest/v1/rpc/xml_devolver_tarefa_reservada", "/rest/v1/rpc/xml_atf_reservar_lote",
             "/rest/v1/rpc/xml_renovar_reservas_atf", "/rest/v1/rpc/xml_mei_registrar_tarefa_reservada",
-            "/rest/v1/rpc/xml_mei_registrar_contexto",
+            "/rest/v1/rpc/xml_mei_registrar_contexto", "/rest/v1/rpc/xml_nfe_confirmar", "/rest/v1/rpc/xml_nfe_devolver",
+            "/rest/v1/rpc/xml_entrega_registrar", "/rest/v1/rpc/xml_entrega_autorizar",
+            "/rest/v1/rpc/xml_entrega_confirmar", "/rest/v1/rpc/xml_entrega_anotar",
+            "/rest/v1/rpc/xml_entrega_rota", "/rest/v1/rpc/xml_entrega_encerrar", "/rest/v1/rpc/xml_pastas_pendentes",
+            "/rest/v1/rpc/xml_tarefa_adiar", "/rest/v1/rpc/xml_tarefa_confirmar_parada",
         ):
             raise ContratoPortalIndisponivel(f"Função {caminho.rsplit('/', 1)[-1]} indisponível. Confira o banco e a migração de integração.")
-        if r.status_code >= 400:
+        if r.status_code >= 300:
             raise RuntimeError(f"{metodo} {caminho} -> {r.status_code}: {r.text[:300]}")
         return r
 
@@ -992,6 +1206,61 @@ class Portal:
         })
         return resposta.json() is True
 
+    def adiar_tarefa(self, tarefa: dict, mensagem: str) -> bool:
+        """Volta à fila para tentar em alguns minutos. False: já esperou demais, a tentativa caiu ou o banco é antigo."""
+        try:
+            return self._r("POST", "/rest/v1/rpc/xml_tarefa_adiar", json={
+                "p_tarefa": tarefa["id"], "p_tentativa": tarefa["tentativa_id"], "p_mensagem": mensagem}).json() is True
+        except ContratoPortalIndisponivel:
+            return False
+
+    def confirmar_parada(self, tarefa: dict) -> None:
+        """A tentativa cancelada foi largada: a tela deixa de mostrar "Cancelando". Se falhar, o prazo da reserva resolve."""
+        try:
+            self._r("POST", "/rest/v1/rpc/xml_tarefa_confirmar_parada",
+                    json={"p_tarefa": tarefa["id"], "p_tentativa": tarefa["tentativa_id"]})
+        except Exception as e:
+            log.warning("   parada da tarefa %s não confirmada no portal: %s", tarefa["id"], type(e).__name__)
+
+    # Registro de entrega (PO-78-31): a coleta termina no banco e a entrega no Drive segue sem ocupar a vaga dela.
+    def _entrega(self, funcao: str, tarefa: dict, **campos) -> bool:
+        return self._r("POST", f"/rest/v1/rpc/xml_entrega_{funcao}", json={
+            "p_tarefa": tarefa["id"], "p_tentativa": tarefa["tentativa_id"], **campos}).json() is True
+
+    def rpc(self, funcao: str, **argumentos):
+        return self._r("POST", f"/rest/v1/rpc/{funcao}", json=argumentos).json()
+
+    def entrega_registrar(self, tarefa: dict, campos: dict, lista: list[dict]) -> bool | None:
+        """True: registrada. False: a tentativa não vale mais. None: o banco ainda não tem o registro de entrega."""
+        try:
+            return self._entrega("registrar", tarefa, p_campos=campos, p_arquivos=lista)
+        except ContratoPortalIndisponivel:
+            return None
+
+    def entrega_rota(self, tarefa: dict) -> str | None:
+        """Por onde sai a entrega: vazio (por tarefa), preparando, nova (pela pasta) ou pausada. None: tentativa encerrada."""
+        try:
+            return self.rpc("xml_entrega_rota", p_tarefa=tarefa["id"], p_tentativa=tarefa["tentativa_id"])
+        except ContratoPortalIndisponivel:
+            return ""
+
+    def entrega_encerrar(self, tarefa: dict, arquivos: dict[str, dict]) -> bool:
+        return self._entrega("encerrar", tarefa, p_arquivos=arquivos)
+
+    def pastas_pendentes(self) -> list[dict]:
+        try:
+            return self.rpc("xml_pastas_pendentes")
+        except ContratoPortalIndisponivel:
+            return []
+
+    def entrega_autorizar(self, tarefa: dict) -> bool:
+        return self._entrega("autorizar", tarefa)
+
+    def entrega_confirmar(self, tarefa: dict, caminho: str, md5: str) -> bool:
+        return self._entrega("confirmar", tarefa, p_caminho=caminho, p_md5=md5)
+
+    def entrega_anotar(self, tarefa: dict, mensagem: str, caminho: str | None = None) -> bool:
+        return self._entrega("anotar", tarefa, p_mensagem=mensagem, p_caminho=caminho)
 
     def avisar_mei(self, ie: str, *, org_id: str | None = None) -> dict:
         """Pede ao portal que confira os limites desse MEI e mande o alerta à equipe (sem esperar o dia seguinte)."""
@@ -1003,19 +1272,61 @@ class Portal:
             raise RuntimeError(f"alertas MEI -> {r.status_code}: {r.text[:200]}")
         return r.json()
 
+    def situacao_escritorios(self) -> tuple[list[str], list[str]]:
+        """PO-78-27/28: (suspensos, ativos), a lista inteira ou erro (regra em suspensos.ler_situacao)."""
+        import suspensos
+
+        def pedir(params):
+            r = self._r("GET", "/rest/v1/organizacoes", headers={"Prefer": "count=exact"}, timeout=PRAZO_SUSPENSOS,
+                        params=params)
+            return r.json(), r.headers.get("Content-Range", "")
+        return suspensos.ler_situacao(pedir)
+
+    def suspensoes_em_processamento(self) -> dict[str, str | None]:
+        """PO-78-28: escritórios suspensos cuja suspensão ainda não foi confirmada, com a marca de cada suspensão."""
+        linhas = self._r("GET", "/rest/v1/organizacoes", timeout=PRAZO_SUSPENSOS, params={
+            "select": "id,suspensa_em", "ativo": "is.false", "suspensao_efetiva_em": "is.null"}).json()
+        if not isinstance(linhas, list):
+            raise RuntimeError("Resposta inesperada ao listar suspensões em processamento.")
+        return {linha["id"]: linha["suspensa_em"] for linha in linhas}
+
+    def confirmar_suspensoes(self, marcas: dict[str, str | None]) -> int:
+        """PO-78-28: marca a suspensão como completa. A marca é a lida antes da conferência: se o escritório foi
+        reativado e suspenso de novo nesse meio tempo, a suspensão nova não é confirmada."""
+        return self._r("POST", "/rest/v1/rpc/xml_confirmar_suspensoes", timeout=PRAZO_SUSPENSOS,
+                       json={"p_orgs": list(marcas), "p_suspensas_em": list(marcas.values())}).json()
+
+    def motivo_recusa(self, tarefa: dict) -> str | None:
+        """Por que a tentativa foi recusada (Spec 01, C-3): tentativa, escritorio_inativo, cancelada, inexistente,
+        entregue (a entrega já terminou)."""
+        return self._r("POST", "/rest/v1/rpc/xml_tarefa_motivo_recusa",
+                       json={"p_tarefa": tarefa["id"], "p_tentativa": tarefa.get("tentativa_id")}).json()
+
     def pegar_monitor(self, robo: str, maximo: int) -> list[dict]:
         """Monitor Fiscal: empresas cuja consulta diária da NF-e venceu, com o certificado A1 cifrado."""
         return self._r("POST", "/rest/v1/rpc/xml_nfe_pegar_monitor", json={"p_robo": robo, "p_max": maximo}).json() or []
 
-    def devolver_monitor(self, mid: str):
-        self._r("PATCH", f"/rest/v1/xml_nfe_monitor?id=eq.{mid}&status=eq.processando",
-                json={"status": "fila", "iniciado_em": None, "robo": None}, headers={"Prefer": "return=minimal"})
+    def confirmar_monitor(self, m: dict) -> bool:
+        """NF-e recebidas: confirma e prorroga a reserva (tentativa vigente e escritório ativo)."""
+        return self._r("POST", "/rest/v1/rpc/xml_nfe_confirmar",
+                       json={"p_id": m["id"], "p_tentativa": m["tentativa_id"]}).json() is True
 
-    def concluir_monitor(self, mid: str, r: dict) -> int:
+    def devolver_monitor(self, m: dict) -> bool:
+        """Devolve à fila só a reserva desta tentativa (nunca a de outra execução)."""
+        return self._r("POST", "/rest/v1/rpc/xml_nfe_devolver",
+                       json={"p_id": m["id"], "p_tentativa": m["tentativa_id"]}).json() is True
+
+    def lacunas_monitor(self, m: dict) -> dict | None:
+        """NF-e recebidas: os NSU que não abriram em rodadas anteriores. None: reserva perdida."""
+        return self._r("POST", "/rest/v1/rpc/xml_nfe_lacunas", json={"p_id": m["id"], "p_tentativa": m["tentativa_id"]}).json()
+
+    def concluir_monitor(self, mid: str, r: dict, tentativa: str | None = None) -> int:
         return self._r("POST", "/rest/v1/rpc/xml_nfe_concluir", json={
             "p_id": mid, "p_ultimo_nsu": r.get("ultimo_nsu") or 0, "p_max_nsu": r.get("max_nsu") or 0,
             "p_notas": r.get("notas") or [], "p_status": r["status"], "p_mensagem": r.get("mensagem", "")[:500],
-            "p_espera_minutos": r.get("espera_minutos") or 0}).json() or 0
+            "p_espera_minutos": r.get("espera_minutos") or 0, "p_tentativa": tentativa,
+            # gravados com as notas e o NSU, na mesma transação; só vão quando o banco já informou o registro
+            **({} if r.get("lacunas") is None else {"p_lacunas": r["lacunas"]})}).json() or 0
 
     def pegar_nfce(self, robo: str, maximo: int) -> list[dict]:
         """Monitor NFC-e: empresas cuja consulta venceu, com o A1 cifrado, as séries e o que falta em cada nota."""
@@ -1101,12 +1412,16 @@ class Robo:
         self.privada = cripto.carregar_privada(cfg["chaves"]["privada"])
         self.nome = p["nome_robo"] or socket.gethostname()
         self.executor = Executor(cfg, p["segundos_assistido"])
+        destino_drive = entrega_drive.destino_configurado()
+        self.entrega_drive = entrega_drive.EntregaDrive(cfg["pastas"]["destino"], destino_drive) if destino_drive else None
+        self.executor.confirmar_entrega_drive = self.entrega_drive is not None
         self.executor.ao_progresso = self._andamento
         self.executor.ao_mei = self._mei
         self.em_curso: dict[int, tuple[dict, dict]] = {}  # trabalho -> (tarefa reservada, detalhes por serviço)
         self.tarefas_atuais: list[dict] = []
         self.aguardando: dict[int, dict] = {}  # trabalho -> tarefa à espera da última leitura das mensagens
         self.ultimo_sinal = 0.0
+        self.partida = agora()
         self.ultimo_saldo = 0.0
         self.chrome_ok = True
         self.parar = False
@@ -1133,9 +1448,14 @@ class Robo:
         log.info("Robô '%s' conectado a %s. XML em: %s", self.nome, self.portal.url, self.cfg["pastas"]["destino"])
         filas = self.cfg["portal"]["filas"]
         log.info("Filas deste robô: %s", ", ".join({"sefaz": "SEFAZ (ATF)", "nfse": "NFS-e (Portal Nacional)"}[f] for f in filas))
+        self._gravar_suspensos()  # antes de tudo: a cópia periódica já parte da lista do banco (27-3)
+        # também antes do histórico MEI, que pode demorar mais do que a lista vale
+        threading.Thread(target=self._vigiar_suspensos, name="escritorios-suspensos", daemon=True).start()
         if "sefaz" in filas:
             self.enviar_historico_mei()
         threading.Thread(target=self._batimento, name="sinal-de-vida", daemon=True).start()
+        if self.entrega_drive is not None:
+            threading.Thread(target=self._enviar_drive, name="entrega-drive", daemon=True).start()
         # NFS-e e Monitor Fiscal não usam o Chrome: cada fila tem a sua linha de trabalho, com várias empresas ao
         # mesmo tempo, enquanto o ATF segue aqui (um login por vez, no Chrome)
         p = self.cfg["portal"]
@@ -1195,6 +1515,38 @@ class Robo:
                     self._finalizar(t, Resultado("erro", FALHA_NO_RETORNO))
             self.tarefas_atuais = []
 
+    def _gravar_suspensos(self):
+        """PO-78-27: lista de escritórios suspensos para a cópia periódica. Se o banco não responder, a lista anterior
+        continua valendo (nunca é trocada por uma vazia)."""
+        import suspensos
+        try:  # tudo aqui dentro: uma exceção que escape derruba a thread do sinal de vida (C12-P2-02)
+            raiz = self.cfg["pastas"]["destino"]
+            inicio = datetime.now(timezone.utc)  # antes de consultar: a rotina de envio grava a mesma lista
+            fora, ativos = self.portal.situacao_escritorios()
+            suspensos.gravar(raiz, fora, agora=inicio, ativos=ativos)
+        except Exception as e:
+            log.warning("Lista de escritórios suspensos não atualizada (vale a anterior): %s", e)
+            return
+        # PO-78-28: "Suspensão em processamento" passa a "Suspenso" quando a suspensão já vale para tudo
+        try:
+            pendentes = self.portal.suspensoes_em_processamento()
+            efetivas = suspensos.confirmar_efetivas(raiz, list(pendentes)) if pendentes else []
+            if efetivas:
+                n = self.portal.confirmar_suspensoes({org: pendentes[org] for org in efetivas})
+                log.info("Suspensão completa de %s escritório(s): nada novo vai ao Drive deles.", n)
+        except Exception as e:
+            log.warning("Suspensão em processamento ainda não confirmada no portal (tenta de novo): %s", e)
+
+    def _vigiar_suspensos(self):
+        """Refaz a lista a cada 30 s. Fica fora do sinal de vida: com o banco lento, as consultas e a espera da trava
+        atrasariam o sinal e o portal mostraria o robô como desligado."""
+        while not self.parar:
+            for _ in range(30):
+                if self.parar:
+                    return
+                time.sleep(1)
+            self._gravar_suspensos()
+
     def _batimento(self):
         """Sinal de vida ao portal a cada 30 s, também no meio de uma rodada: esperando o ATF entregar os XML em
         Minhas Mensagens, a rodada leva muitos minutos e o portal mostraria o robô como desligado."""
@@ -1221,6 +1573,12 @@ class Robo:
                     return
                 time.sleep(1)
 
+    def _enviar_drive(self):
+        while not self.parar:
+            self.entrega_drive.processar(self.portal.atualizar_tarefa_reservada, motivo=self.portal.motivo_recusa,
+                                         banco=self.portal)
+            time.sleep(15)
+
     def _renovar_atf(self):
         tarefas = list(self.tarefas_atuais) + list(getattr(self, "aguardando", {}).values())
         tentativas = list(dict.fromkeys(t["tentativa_id"] for t in tarefas if t.get("tentativa_id")))
@@ -1232,8 +1590,23 @@ class Robo:
             retiradas = list(getattr(self, "em_paralelo", {}))  # cópia de uma vez (sob o GIL)
             paralelas = list(dict.fromkeys(tid for tid, _ in retiradas))
             self.portal.sinal(self.nome, {"chrome": self.chrome_ok,
-                                          "tarefas": [t["id"] for t in list(self.tarefas_atuais)] + paralelas})
+                                          "tarefas": [t["id"] for t in list(self.tarefas_atuais)] + paralelas,
+                                          **self._situacao_do_envio()})
             self.ultimo_sinal = time.time()
+
+    def _situacao_do_envio(self) -> dict:
+        """Só com o Drive instalado: hora da última lista de suspensos (sem uma recente, nada vai ao Drive) e desde
+        quando a rotina de envio não consulta o banco (sem isso, o envio para se o robô desligar, PO-78-30)."""
+        if getattr(self, "entrega_drive", None) is None:
+            return {}
+        import suspensos
+        try:
+            lista, consultou, falhando = suspensos.situacao_do_envio(self.cfg["pastas"]["destino"])
+        except Exception as e:  # informativo: não pode derrubar o sinal de vida
+            log.warning("Situação do envio ao Drive não lida: %s", e)
+            lista, consultou, falhando = None, True, None
+        # sem lista ou sem nenhuma consulta (drive.sh não reaplicado), conta da partida do robô
+        return {"lista_drive_em": lista or self.partida, "consulta_drive_falha_desde": falhando if consultou else self.partida}
 
     def processar(self, lote: list[dict]):
         self.em_curso = {}
@@ -1254,7 +1627,25 @@ class Robo:
                 self._finalizar(tarefa, Resultado("erro", f"Tarefa sem contexto válido: {erro}"))
                 continue
             if not self.portal.atualizar_tarefa_reservada(tarefa, {}):
+                self.portal.confirmar_parada(tarefa)
                 continue
+            publicador = getattr(self, "entrega_drive", None)
+            if publicador:
+                try:
+                    retomada = publicador.retomar(tarefa, contexto)
+                except ArmazenamentoOcupado:
+                    self.portal.devolver_tarefa_reservada(tarefa)
+                    self.tarefas_atuais = [t for t in self.tarefas_atuais if t["id"] != tarefa["id"]]
+                    continue
+                except (OSError, ValueError) as erro:
+                    log.warning("Não foi possível verificar a entrega anterior de %s: %s", tarefa["id"], erro)
+                    mensagem = "A entrega anterior precisa de conferência antes de ser retomada."
+                    detalhes = {tipo: {"situacao": "erro", "mensagem": mensagem} for tipo in arquivos.expandir_tipos(tipos)}
+                    self._finalizar(tarefa, Resultado("erro", mensagem, detalhes=detalhes))
+                    continue
+                if retomada:
+                    self.tarefas_atuais = [t for t in self.tarefas_atuais if t["id"] != tarefa["id"]]
+                    continue
             grupos.setdefault((contexto.contexto_id, login, cifra, inicio, fim), []).append((tarefa, contexto, tipos))
 
         for (_, login, cifra, inicio, fim), grupo in grupos.items():
@@ -1275,11 +1666,18 @@ class Robo:
                 trabalho = Trabalho(
                     contexto.documento, contexto.nome, login, senha, tipos, inicio, fim,
                     tarefa.get("cnpj") or "", contexto.codigo, contexto=contexto,
-                    renovar_reserva=lambda tarefa=tarefa: self.portal.atualizar_tarefa_reservada(tarefa, {}),
+                    renovar_reserva=lambda tarefa=tarefa: self._renovar_reserva(tarefa),
+                    motivo_da_perda=lambda tarefa=tarefa: self.portal.motivo_recusa(tarefa),
                 )
                 trabalhos.append((tarefa, trabalho))
             self._executar_grupo_portal(trabalhos)
         self.chrome_ok = True
+
+    def _renovar_reserva(self, tarefa: dict) -> bool:
+        """Antes de cada consulta ao ATF. O andamento vai junto, porque a rede pode ter falhado ao gravá-lo: sem ele, a
+        pausa acharia que a empresa não começou, e a consulta enviada ficaria sem dono na caixa do login."""
+        andamento = next((d for t, d in list(self.em_curso.values()) if t["tentativa_id"] == tarefa["tentativa_id"]), None)
+        return self.portal.atualizar_tarefa_reservada(tarefa, {"detalhes": andamento} if andamento else {})
 
     def _trava_da_empresa(self, chave: tuple) -> threading.Lock:
         """Serializa o cache da mesma identidade sem bloquear outro escritório."""
@@ -1360,6 +1758,7 @@ class Robo:
             return
         except ReservaTarefaPerdida:
             log.warning("   NFS-e %s: tentativa encerrada após perder a reserva.", t.get("nome"))
+            self.portal.confirmar_parada(t)
             return
         except ContratoPortalIndisponivel as erro:
             log.error("%s", erro)
@@ -1370,6 +1769,7 @@ class Robo:
             r = Resultado("erro", "Falha inesperada ao buscar as NFS-e. Agende de novo; se repetir, fale com a LotiVisse.")
         if not self._finalizar(t, r):
             log.warning("   NFS-e %s: resultado descartado após perder a reserva.", t.get("nome"))
+            self.portal.confirmar_parada(t)
             return
         log.info("   NFS-e %s -> %s: %s", t["nome"], r.status, r.mensagem)
 
@@ -1379,15 +1779,94 @@ class Robo:
             except Exception as e:
                 log.warning("   alerta MEI/NFS-e não pedido ao portal: %s", e)
 
+    def _esperar_trava_cnpj(self, trava: threading.Lock, m: dict, confirmar_reserva) -> str:
+        """Espera a consulta do mesmo CNPJ (outro escritório) terminar, confirmando a reserva a cada
+        nfe.CONFIRMAR_A_CADA_SEGUNDOS. Devolve 'obtida' (trava tomada), 'perdida' (a reserva deixou de ser desta
+        tentativa: nada a devolver) ou 'esgotada' (limite de espera ou robô parando: devolver à fila)."""
+        import nfe
+
+        log.info("   Monitor Fiscal de %s: CNPJ em consulta noutro escritório; aguardando a vez.", m["nome"])
+        inicio = ultima = time.monotonic()
+        while not self.parar:
+            if trava.acquire(timeout=1):
+                return "obtida"
+            agora = time.monotonic()
+            if agora - inicio >= ESPERA_CNPJ_RECEBIDAS_SEGUNDOS:
+                return "esgotada"
+            if agora - ultima >= nfe.CONFIRMAR_A_CADA_SEGUNDOS:
+                ultima = agora
+                try:
+                    vigente = confirmar_reserva()
+                except ContratoPortalIndisponivel as erro:
+                    log.error("%s", erro)
+                    self.parar = True
+                    return "perdida"
+                except Exception as erro:
+                    log.warning("   Monitor Fiscal de %s: portal não confirmou a reserva na espera (%s).",
+                                m["nome"], erro)
+                    return "esgotada"
+                if not vigente:
+                    log.info("   Monitor Fiscal de %s perdeu a reserva enquanto aguardava o CNPJ.", m["nome"])
+                    return "perdida"
+        return "esgotada"
+
     def _um_monitor(self, m: dict):
+        import nfe
+
+        if not m.get("tentativa_id") or not m.get("org_id"):
+            # sem identidade não há pasta por escritório (R26): nada de voltar à árvore antiga por nome
+            log.warning("Monitor Fiscal sem identidade de escritório ou de tentativa. Confira a migração da fila.")
+            return
+        def confirmar_reserva():
+            return not self.parar and self.portal.confirmar_monitor(m)
+
+        trava = _trava_cnpj_recebidas(m["cnpj"])
+        if not trava.acquire(blocking=False):
+            # o mesmo CNPJ já está sendo consultado (outro escritório): duas consultas juntas arriscam o 656.
+            # C10-P2-01: devolver na hora fazia a fila reservar de novo o mesmo monitor sem parar. A linha espera a
+            # vez com a reserva confirmada; só devolve se a espera passar do limite ou o robô for parar.
+            situacao = self._esperar_trava_cnpj(trava, m, confirmar_reserva)
+            if situacao == "perdida":
+                return
+            if situacao != "obtida":
+                try:
+                    self.portal.devolver_monitor(m)
+                except Exception as e:
+                    log.warning("   Monitor Fiscal de %s não devolvido: %s", m["nome"], e)
+                log.info("   Monitor Fiscal de %s: CNPJ ainda em consulta; volta à fila.", m["nome"])
+                return
+
         try:
-            r = executar_monitor(self.cfg, m, self.privada)
+            try:
+                if not confirmar_reserva():
+                    raise nfe.ReservaMonitorPerdida
+                try:
+                    m["lacunas"] = self.portal.lacunas_monitor(m)
+                except Exception as e:  # banco sem o registro: o documento que não abre segura o cursor, como antes
+                    log.warning("   Monitor Fiscal de %s: documentos sem leitura não consultados no portal: %s", m["nome"], e)
+                r = executar_monitor(self.cfg, m, self.privada, confirmar_reserva=confirmar_reserva)
+            finally:
+                trava.release()
+        except nfe.ReservaMonitorPerdida as erro:
+            if isinstance(erro.__cause__, ContratoPortalIndisponivel):
+                log.error("%s", erro.__cause__)
+                self.parar = True
+            elif isinstance(erro, nfe.ConfirmacaoIndisponivel):
+                log.warning("   Monitor Fiscal de %s: portal não confirmou a reserva (%s); nada mais é gravado e o NSU "
+                            "não avança nesta execução.", m["nome"], erro)
+            else:
+                log.info("   Monitor Fiscal de %s perdeu a reserva; nada mais é gravado nesta execução.", m["nome"])
+            return
+        except ContratoPortalIndisponivel as erro:
+            log.error("%s", erro)
+            self.parar = True
+            return
         except Exception:
             log.exception("Erro inesperado no Monitor Fiscal de %s", m["nome"])
             r = {"status": "erro", "mensagem": "Falha inesperada na consulta; o robô tenta de novo em 1 hora.",
                  "ultimo_nsu": m.get("ultimo_nsu") or 0, "notas": [], "espera_minutos": 61}
         try:
-            novas = self.portal.concluir_monitor(m["id"], r)
+            novas = self.portal.concluir_monitor(m["id"], r, m.get("tentativa_id"))
         except Exception as e:  # os arquivos já estão salvos; a próxima consulta continua do NSU antigo
             log.warning("   Monitor Fiscal de %s não gravado no portal: %s", m["nome"], e)
             novas = 0
@@ -1464,19 +1943,6 @@ class Robo:
         log.info("   Monitor NF-e emitidas %s -> %s: %s%s", m["nome"], r["status"], r.get("mensagem", ""),
                  f" ({novas} gravada(s) agora)" if novas else "")
 
-    def processar_nfse(self, lote: list[dict]):
-        """Uma a uma (modo de teste); no robô ligado, a fila da NFS-e roda em paralelo (_fila_paralela)."""
-        for t in lote:
-            if self.parar:
-                break
-            self._uma_nfse(t)
-
-    def processar_monitor(self, lote: list[dict]):
-        for m in lote:
-            if self.parar:
-                break
-            self._um_monitor(m)
-
     def _repescar(self, ler: bool = True):
         """Fila vazia: lê Minhas Mensagens mais uma vez para as tarefas que esperavam XML. Se ainda faltar,
         finaliza com o que chegou e o robô para de vez."""
@@ -1484,8 +1950,10 @@ class Robo:
         for trabalhos, rs in repescados:
             for trabalho, r in zip(trabalhos, rs):
                 t = self.aguardando.pop(id(trabalho), None)
-                if t is not None and self._finalizar(t, r):
+                if t is not None and self._finalizar(t, r, trabalho):
                     log.info("   %s -> %s: %s", t["nome"], r.status, r.mensagem)
+                if t is not None and trabalho.parada_decidida:
+                    self.portal.confirmar_parada(t)
         if ler and not tudo:
             log.error("ERRO: o ATF não entregou todos os XML em Minhas Mensagens, nem na última leitura. "
                       "O robô parou de vez; o que funcionou foi salvo.")
@@ -1498,8 +1966,11 @@ class Robo:
         if em_curso is None or trabalho.reserva_perdida:
             return
         tarefa, detalhes = em_curso
+        if getattr(self, "entrega_drive", None) and tipo in TIPO_TELA and situacao == "concluido":
+            situacao, mensagem = "aguardando_drive", entrega_drive.AGUARDANDO
         detalhes[tipo] = {"situacao": situacao, "mensagem": mensagem[:200]}
-        trabalho.reserva_perdida = not self.portal.atualizar_tarefa_reservada(tarefa, {"detalhes": detalhes})
+        if not self.portal.atualizar_tarefa_reservada(tarefa, {"detalhes": detalhes}):
+            trabalho.perder_reserva()
 
     def _mei(self, trabalho, resumo: dict):
         em_curso = self.em_curso.get(id(trabalho))
@@ -1507,7 +1978,7 @@ class Robo:
             registrados = self.portal.registrar_mei_tarefa(
                 em_curso[0], trabalho.contexto, resumo.get("historico") or {}, resumo.get("inicio_atividade"))
             if registrados is None:
-                trabalho.reserva_perdida = True
+                trabalho.perder_reserva()
                 return
             try:  # alerta de limite na hora (se falhar, sai no agendamento diário do portal)
                 r = self.portal.avisar_mei(trabalho.ie, org_id=trabalho.contexto.contexto_id)
@@ -1518,15 +1989,47 @@ class Robo:
             except Exception as e:
                 log.warning("   alerta MEI não pedido ao portal: %s", e)
 
-    def _finalizar(self, t, r: Resultado) -> bool:
+    def _tem_rota(self, t: dict) -> bool:
+        try:
+            return bool(self.portal.entrega_rota(t))
+        except Exception as erro:  # o pedido fica guardado no disco, e a rota é perguntada de novo ao registrar no portal
+            log.warning("Rota da entrega da tarefa %s não confirmada: %s", t["id"], erro)
+            return True
+
+    def _finalizar(self, t, r: Resultado, trabalho: Trabalho | None = None) -> bool:
         tentativa = t["tentativa_id"]
         andamento = next((d for tarefa, d in list(self.em_curso.values()) if tarefa["tentativa_id"] == tentativa), {})
+        if trabalho is not None and trabalho.reserva_perdida and not trabalho.parada_decidida:
+            trabalho.saber_motivo()  # a pergunta pode ter falhado na hora
+        if trabalho is not None and trabalho.suspenso:
+            # o resultado parcial vale mais que o andamento, que ainda diz "aguardando" para o serviço que já chegou
+            r = so_o_que_terminou(arquivos.expandir_tipos(t.get("tipos") or []), replace(r, gravados=trabalho.gravados),
+                                  {**andamento, **trabalho.parcial})
         detalhes = detalhes_finais(arquivos.expandir_tipos(t.get("tipos") or []), r, andamento)
         campos = {
             "status": r.status, "mensagem": r.mensagem[:500], "qtd_xml": r.qtd_xml,
             "detalhes": detalhes, "pasta": r.pasta,
         }
-        aceito = self.portal.atualizar_tarefa_reservada(t, campos)
+        publicador = getattr(self, "entrega_drive", None)
+        gravados = {servico: a for servico, a in r.gravados.items() if a}
+        # sem serviço concluído, só a entrega pela pasta tem o que levar: documentos e o que veio antes de um erro
+        if publicador and (r.entrega or gravados and self._tem_rota(t)):
+            try:
+                publicador.registrar(t, campos, r.entrega, gravados)
+            except (OSError, ValueError) as erro:
+                log.warning("Não foi possível registrar a entrega da tarefa %s: %s", t["id"], erro)
+                campos.update(status="erro", mensagem="Os arquivos foram coletados, mas a entrega não pôde ser registrada.")
+                for tipo in r.entrega or gravados:
+                    detalhes[tipo].update(situacao="erro", mensagem=campos["mensagem"])
+                aceito = self.portal.atualizar_tarefa_reservada(t, campos)
+            else:
+                aceito = True
+                try:  # já libera a próxima competência, mesmo com o envio de outro pedido em andamento
+                    publicador.levar_ao_banco(f"{tentativa}.json", self.portal)
+                except Exception as erro:
+                    log.warning("Entrega da tarefa %s ainda não registrada no portal (tenta de novo): %s", t["id"], erro)
+        else:  # cancelada pela suspensão e sem nada a entregar: o banco já tem o resultado
+            aceito = r.status != "cancelado" and self.portal.atualizar_tarefa_reservada(t, campos)
         # Uma falha posterior não deve repetir o retorno de uma tentativa encerrada.
         self.tarefas_atuais = [pendente for pendente in getattr(self, "tarefas_atuais", [])
                               if pendente.get("tentativa_id") != tentativa]
@@ -1545,7 +2048,7 @@ class Robo:
             log.info("NFS-e em andamento preservadas para conferência: %s", ", ".join(t["id"] for t in paralelas))
         for m in monitores:  # a consulta interrompida sai de novo na próxima volta do robô
             try:
-                self.portal.devolver_monitor(m["id"])
+                self.portal.devolver_monitor(m)
             except Exception:
                 pass
         with self._trava:  # Monitor NFC-e: a consulta interrompida sai de novo na próxima volta do robô
@@ -1570,19 +2073,40 @@ class Robo:
         trabalhos = [trabalho for _, trabalho in pares]
         self.em_curso.update({id(trabalho): (tarefa, {}) for tarefa, trabalho in pares})
         resultados = self.executor.executar_rodada(trabalhos)
+        falha = None
         for (tarefa, trabalho), resultado in zip(pares, resultados, strict=True):
             trabalho.senha = ""
-            self._registrar_resultado(tarefa, trabalho, resultado)
+            try:
+                self._registrar_resultado(tarefa, trabalho, resultado)
+            except Exception as erro:  # a falha de uma empresa não perde o que as seguintes coletaram
+                falha = falha or erro
+        if falha:
+            raise falha
 
 
     def _registrar_resultado(self, tarefa, trabalho, resultado):
+        if resultado.caixa_ocupada:
+            try:
+                if self.portal.adiar_tarefa(tarefa, "A caixa do ATF está em uso por outra consulta deste login. "
+                                                    "O robô tenta de novo em 10 minutos."):
+                    log.info("   %s: caixa do ATF em uso; volta à fila.", tarefa["nome"])
+                    self.tarefas_atuais = [x for x in self.tarefas_atuais if x.get("tentativa_id") != tarefa["tentativa_id"]]
+                    return
+            except Exception as e:  # nada foi consultado: vencida a reserva, a tarefa volta à fila sozinha
+                log.warning("   %s: não deu para devolver à fila (%s).", tarefa["nome"], type(e).__name__)
+                return
         if resultado.pendente:
             # A caixa continua pendente, inclusive quando o banco recusou a atualização.
             self.aguardando[id(trabalho)] = tarefa
+            trabalho.parcial = resultado.detalhes
             aceito = self.portal.atualizar_tarefa_reservada(
                 tarefa, {"mensagem": resultado.mensagem[:500], "detalhes": resultado.detalhes})
         else:
-            aceito = self._finalizar(tarefa, resultado)
+            aceito = self._finalizar(tarefa, resultado, trabalho)
+        if not aceito and not resultado.pendente:
+            trabalho.perder_reserva()  # a rodada pode ter acabado em erro sem saber do cancelamento
+        if trabalho.parada_decidida:
+            self.portal.confirmar_parada(tarefa)
         if aceito:
             log.info("   %s -> %s: %s", tarefa["nome"], resultado.status, resultado.mensagem)
 
@@ -1705,7 +2229,22 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
                      qtd_xml=total, detalhes=detalhes, pasta=pasta)
 
 
-def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None) -> dict:
+ESPERA_CNPJ_RECEBIDAS_SEGUNDOS = 10 * 60  # espera da vez de um CNPJ consultado noutro escritório
+_TRAVAS_CNPJ_RECEBIDAS: dict[str, threading.Lock] = {}
+_TRAVA_DAS_TRAVAS = threading.Lock()
+
+
+def _trava_cnpj_recebidas(cnpj: str) -> threading.Lock:
+    with _TRAVA_DAS_TRAVAS:
+        return _TRAVAS_CNPJ_RECEBIDAS.setdefault(cnpj, threading.Lock())
+
+
+def contexto_recebidas(m: dict) -> ContextoArmazenamento:
+    return ContextoArmazenamento("portal", m.get("org_id"), "nfe_recebidas", "cnpj", m.get("cnpj"),
+                                 m.get("nome") or "", m.get("codigo") or "", m.get("org_nome") or "")
+
+
+def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None, *, confirmar_reserva=None) -> dict:
     """Uma empresa do Monitor Fiscal: abre o A1 (só na memória), consulta o Ambiente Nacional da NF-e desde o
     último NSU e devolve o que gravar no portal (notas, NSU, situação e quando consultar de novo)."""
     import nfe
@@ -1726,15 +2265,23 @@ def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None) -> dict:
         opc = cfg.get("monitor_nfe") or {}
         with nfse.contexto_tls(pfx, senha) as ctx:
             if sessao_falsa is None:  # a SEFAZ usa certificados da ICP-Brasil, que não vêm no sistema
-                cadeia = nfe.cadeia_icp_brasil(Path(cfg["chaves"]["privada"]).parent)
+                pasta_cadeia = Path(cfg["chaves"]["privada"]).parent
+                cadeia = nfe.cadeia_icp_brasil(pasta_cadeia)
                 if cadeia:
                     ctx.load_verify_locations(str(cadeia))
+                # Erro 9: o Ambiente Nacional não manda a AC intermediária; completa pelo AIA (conferido antes de usar)
+                ambiente = str(opc.get("ambiente", "1"))
+                for host in dict.fromkeys(urlparse(u).hostname for u in (nfe.EVENTO[ambiente], nfe.DISTRIBUICAO[ambiente])):
+                    extra = nfe.cadeia_do_site(host, pasta_cadeia, cadeia)
+                    if extra:
+                        ctx.load_verify_locations(str(extra))
             sessao = sessao_falsa or nfse.sessao_com_certificado(ctx)
             cliente = nfe.ClienteNfe(sessao, m["cnpj"], uf=str(opc.get("uf_autor", "25")), ambiente=str(opc.get("ambiente", "1")),
                                      assinador=nfe.assinador_do_pfx(pfx, senha), dormir=time.sleep)
-            r = nfe.monitorar(cliente, int(m.get("ultimo_nsu") or 0), destino_da_tarefa(cfg, m), m["nome"], m.get("codigo") or "",
+            r = nfe.monitorar(cliente, int(m.get("ultimo_nsu") or 0), cfg["pastas"]["destino"], contexto_recebidas(m),
                               ciencia=bool(m.get("ciencia", True)), pendentes=m.get("pendentes") or [],
-                              pdf=bool(opc.get("pdf", True)))
+                              pdf=bool(opc.get("pdf", True)), confirmar_reserva=confirmar_reserva,
+                              lacunas=m.get("lacunas"))
     except (nfse.ErroADN, nfe.ErroSefaz) as e:
         texto = str(e)
         if "certificado" in texto.lower():
@@ -1749,7 +2296,8 @@ def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None) -> dict:
         partes.append(f"{r.canceladas} cancelada(s)")
     if r.aviso:
         partes.append(r.aviso)
-    return {"status": "ok", "mensagem": ", ".join(partes), "ultimo_nsu": r.ult_nsu, "max_nsu": r.max_nsu,
+    return {"status": "erro" if r.parcial else "ok", "mensagem": ", ".join(partes), "ultimo_nsu": r.ult_nsu, "max_nsu": r.max_nsu,
+            "lacunas": r.lacunas,
             "notas": [n.para_portal() for n in r.notas.values()], "espera_minutos": r.espera_minutos}
 
 

@@ -3411,6 +3411,9 @@ grant execute on function public.xml_nfe_emit_consultar_agora(uuid) to authentic
 grant execute on function public.xml_nfe_emit_pedir_reconsulta(uuid) to authenticated;
 grant execute on function public.xml_nfe_emit_resumo(timestamptz, timestamptz) to authenticated;
 
+-- NOTA: este arquivo repete as migrações, na ordem em que foram aplicadas (os testes de banco exigem o texto igual).
+-- Por isso xml_nfe_emit_pegar_monitor, xml_nfce_pegar_monitor e as funções *_concluir aparecem mais de uma vez: vale a
+-- ÚLTIMA definição de cada uma, que está no fim do arquivo (migrações 20261211130000 e 20261211140000).
 -- Monitor NF-e emitidas: o XML das notas sem arquivo passa a ser pedido em qualquer data.
 -- Antes só se pediam as dos últimos 180 dias, o prazo da consulta completa da SEFAZ. O robô agora busca o XML
 -- pela chave na API do Meu Danfe (robo/meudanfe.py), que acha notas antigas também. Só as autorizadas que ainda
@@ -3543,6 +3546,4001 @@ end $$;
 
 revoke all on function public.xml_api_registrar_saldo(text, numeric, text, integer, text) from public, anon, authenticated;
 grant execute on function public.xml_api_registrar_saldo(text, numeric, text, integer, text) to service_role;
+
+notify pgrst, 'reload schema';
+commit;
+
+-- Troca ou renovação do certificado A1 reativa os monitores parados por "certificado".
+-- O robô marca o monitor como "certificado" quando o A1 está vencido, ilegível ou recusado, e a fila não o escolhe
+-- mais. Antes, enviar o certificado novo não mudava nada: o monitor ficava parado até alguém clicar em "Consultar
+-- agora". Agora, ao gravar um A1 válido, os monitores da mesma organização e da mesma raiz de CNPJ (a matriz atende
+-- as filiais, como na escolha do certificado pela fila) voltam para a fila. Reaplicável, sem apagar dados.
+begin;
+
+create or replace function public.xml_monitores_reativar_certificado()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  -- certificado já vencido não reativa nada: o robô o recusaria de novo
+  if new.validade is not null and new.validade <= now() then
+    return new;
+  end if;
+  update public.xml_nfce_monitor m
+     set status = 'fila', mensagem = '', proxima_consulta = now()
+   where m.org_id = new.org_id and m.ativo and m.status = 'certificado'
+     and left(m.cnpj, 8) = left(new.cnpj, 8);
+  update public.xml_nfe_emit_monitor m
+     set status = 'fila', mensagem = '', proxima_consulta = now()
+   where m.org_id = new.org_id and m.ativo and m.status = 'certificado'
+     and left(m.cnpj, 8) = left(new.cnpj, 8);
+  -- Monitor Fiscal das recebidas: a distribuição do Ambiente Nacional pede 1 hora entre consultas
+  update public.xml_nfe_monitor m
+     set status = 'fila', mensagem = '',
+         proxima_consulta = greatest(now(), coalesce(m.ultima_consulta, now()) + interval '1 hour')
+   where m.org_id = new.org_id and m.ativo and m.status = 'certificado'
+     and left(m.cnpj, 8) = left(new.cnpj, 8);
+  return new;
+end $$;
+
+revoke all on function public.xml_monitores_reativar_certificado() from public, anon, authenticated;
+
+drop trigger if exists xml_monitores_reativar_certificado on public.xml_nfse_certificados;
+create trigger xml_monitores_reativar_certificado
+  after insert or update of pfx_cifrado, senha_cifrada, validade on public.xml_nfse_certificados
+  for each row execute function public.xml_monitores_reativar_certificado();
+
+notify pgrst, 'reload schema';
+commit;
+-- Teto do "Reconsultar" (decisão da PO, PO-78-19): a competência atual e as duas anteriores (em dezembro: dezembro,
+-- novembro e outubro). Antes o teto era de 120 dias corridos, que não coincidia com mês nenhum. Só muda esse filtro
+-- de xml_nfce_pegar_monitor e xml_nfe_emit_pegar_monitor; o resto das funções é o da versão anterior. Reaplicável.
+begin;
+
+drop function if exists public.xml_nfce_pegar_monitor(text, integer);
+create or replace function public.xml_nfce_pegar_monitor(p_robo text, p_max integer default 4)
+returns table (id uuid, cnpj text, nome text, codigo text, uf text, cuf text, danfe boolean, reconsultar boolean,
+               xml_referencia text, org_nome text, certificado_cnpj text, pfx_cifrado text, senha_cifrada text,
+               series jsonb, conhecidos jsonb, documentos jsonb, situacao jsonb, org_id uuid, tentativa_id uuid)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_ids uuid[];
+begin
+  update public.xml_nfce_monitor set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where status = 'processando'
+     and (tentativa_id is null or iniciado_em is null or iniciado_em <= now() - interval '90 minutes');
+
+  update public.xml_nfce_monitor m set status = 'certificado', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Sem certificado A1 desta empresa (nem da matriz). Envie em Certificados.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8));
+
+  update public.xml_nfce_monitor m set status = 'referencia', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Informe uma NFC-e de cada série para o robô começar a busca.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfce_series s where s.monitor_id = m.id);
+
+  select array_agg(x.id) into v_ids from (
+    select m.id from public.xml_nfce_monitor m
+     where m.ativo and m.status not in ('processando', 'certificado', 'referencia') and m.proxima_consulta <= now()
+     order by m.proxima_consulta
+     limit greatest(1, least(p_max, 20))
+     for update of m skip locked) x;
+  if v_ids is null then return; end if;
+
+  update public.xml_nfce_monitor set status = 'processando', iniciado_em = clock_timestamp(), robo = p_robo, tentativa_id = gen_random_uuid()
+   where xml_nfce_monitor.id = any(v_ids);
+
+  return query
+  select m.id, m.cnpj, m.nome, m.codigo, m.uf, m.cuf, m.danfe, m.reconsultar, m.xml_referencia, o.nome,
+         c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+         coalesce((select jsonb_agg(jsonb_build_object('serie', s.serie, 'chave_referencia', s.chave_referencia,
+                                     'maior_numero', s.maior_numero, 'menor_consultado', s.menor_consultado, 'vagos', s.vagos)
+                                     order by s.serie)
+                     from public.xml_nfce_series s where s.monitor_id = m.id), '[]'::jsonb),
+         -- números já encontrados, por série: não são procurados de novo
+         coalesce((select jsonb_object_agg(k.serie, k.numeros) from (
+                     select n.serie, jsonb_agg(n.numero order by n.numero) as numeros
+                       from public.xml_nfce_notas n where n.org_id = m.org_id and n.cnpj = m.cnpj group by n.serie) k), '{}'::jsonb),
+         -- notas autorizadas que ainda esperam o PDF da SEFAZ (ou que o cliente pediu para ler de novo)
+         coalesce((select jsonb_agg(jsonb_build_object('chave', d.chave, 'numero', d.numero, 'serie', d.serie) order by d.reler desc, d.emissao desc)
+                     from (select n.chave, n.numero, n.serie, n.reler, n.emissao from public.xml_nfce_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj and n.situacao = 'autorizada'
+                              and (n.reler or not n.pdf_sefaz or n.xml_importacao is null)
+                            order by n.reler desc, n.emissao desc limit 200) d), '[]'::jsonb),
+         -- Descobertas ainda sem situação confirmada têm prioridade, independentemente da competência.
+         coalesce((select jsonb_agg(jsonb_build_object('chave', s.chave, 'numero', s.numero, 'serie', s.serie,
+                                   'pendente', s.pendente) order by s.pendente desc, s.ultima asc nulls first, s.chave)
+                     from (select n.chave, n.numero, n.serie, n.situacao = 'pendente' as pendente, n.situacao_em as ultima
+                             from public.xml_nfce_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj
+                              and ((n.situacao = 'pendente' and (n.situacao_em is null or n.situacao_em < now() - interval '6 hours'))
+                                   or (n.situacao = 'autorizada'
+                                       and ((m.reconsultar and n.emissao >= (date_trunc('month', now() at time zone 'America/Fortaleza') - interval '2 months') at time zone 'America/Fortaleza')
+                                            or (n.emissao > now() - interval '2 days'
+                                                and coalesce(n.situacao_em, n.encontrada_em) < now() - interval '6 hours'))))
+                            order by pendente desc, ultima asc nulls first, n.chave limit 500) s), '[]'::jsonb),
+         m.org_id, m.tentativa_id
+    from public.xml_nfce_monitor m
+    join public.organizacoes o on o.id = m.org_id
+    cross join lateral (
+      select c.cnpj, c.pfx_cifrado, c.senha_cifrada from public.xml_nfse_certificados c
+       where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8)
+       order by (c.cnpj = m.cnpj) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc
+       limit 1) c
+   where m.id = any(v_ids);
+end $$;
+
+create or replace function public.xml_nfe_emit_pegar_monitor(p_robo text, p_max integer default 4)
+returns table (id uuid, cnpj text, nome text, codigo text, uf text, cuf text, baixar_xml boolean, reconsultar boolean,
+               org_nome text, certificado_cnpj text, pfx_cifrado text, senha_cifrada text,
+               series jsonb, conhecidos jsonb, documentos jsonb, situacao jsonb, org_id uuid, tentativa_id uuid)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_ids uuid[];
+begin
+  update public.xml_nfe_emit_monitor set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where status = 'processando'
+     and (tentativa_id is null or iniciado_em is null or iniciado_em <= now() - interval '90 minutes');
+
+  update public.xml_nfe_emit_monitor m set status = 'certificado', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Sem certificado A1 desta empresa (nem da matriz). Envie em Certificados.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8));
+
+  update public.xml_nfe_emit_monitor m set status = 'referencia', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Falta nota de referência: informe a chave (ou o XML) de uma NF-e emitida de cada série.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfe_emit_series s where s.monitor_id = m.id and s.ativa);
+
+  select array_agg(x.id) into v_ids from (
+    select m.id from public.xml_nfe_emit_monitor m
+     where m.ativo and m.status not in ('processando', 'certificado', 'referencia') and m.proxima_consulta <= now()
+     order by m.proxima_consulta
+     limit greatest(1, least(p_max, 20))
+     for update of m skip locked) x;
+  if v_ids is null then return; end if;
+
+  update public.xml_nfe_emit_monitor set status = 'processando', iniciado_em = clock_timestamp(), robo = p_robo,
+         tentativa_id = gen_random_uuid()
+   where xml_nfe_emit_monitor.id = any(v_ids);
+
+  return query
+  select m.id, m.cnpj, m.nome, m.codigo, m.uf, m.cuf, m.baixar_xml, m.reconsultar, o.nome,
+         c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+         coalesce((select jsonb_agg(jsonb_build_object('serie', s.serie, 'chave_referencia', s.chave_referencia,
+                                     'maior_numero', s.maior_numero, 'menor_consultado', s.menor_consultado, 'vagos', s.vagos)
+                                     order by s.serie)
+                     from public.xml_nfe_emit_series s where s.monitor_id = m.id and s.ativa), '[]'::jsonb),
+         coalesce((select jsonb_object_agg(k.serie, k.numeros) from (
+                     select n.serie, jsonb_agg(n.numero order by n.numero) as numeros
+                       from public.xml_nfe_emit_notas n where n.org_id = m.org_id and n.cnpj = m.cnpj group by n.serie) k), '{}'::jsonb),
+         -- autorizadas que ainda não estão na pasta, de qualquer data: o Meu Danfe busca a nota na Receita mesmo
+         -- depois dos 180 dias da consulta completa da SEFAZ. Primeiro as com XML enviado pelo escritório.
+         coalesce((select jsonb_agg(jsonb_build_object('chave', d.chave, 'numero', d.numero, 'serie', d.serie, 'xml', d.xml)
+                                    order by d.tem_xml desc, d.emissao desc)
+                     from (select n.chave, n.numero, n.serie, n.emissao, n.xml, n.xml is not null as tem_xml
+                             from public.xml_nfe_emit_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj and n.situacao = 'autorizada' and not n.arquivos
+                            order by n.xml is not null desc, n.emissao desc limit 200) d), '[]'::jsonb),
+         coalesce((select jsonb_agg(jsonb_build_object('chave', s.chave, 'numero', s.numero, 'serie', s.serie,
+                                   'pendente', s.pendente) order by s.pendente desc, s.ultima asc nulls first, s.chave)
+                     from (select n.chave, n.numero, n.serie, n.situacao = 'pendente' as pendente, n.situacao_em as ultima
+                             from public.xml_nfe_emit_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj
+                              and ((n.situacao = 'pendente' and (n.situacao_em is null or n.situacao_em < now() - interval '6 hours'))
+                                   or (n.situacao = 'autorizada'
+                                       and ((m.reconsultar and n.emissao >= (date_trunc('month', now() at time zone 'America/Fortaleza') - interval '2 months') at time zone 'America/Fortaleza')
+                                            or (n.emissao > now() - interval '2 days'
+                                                and coalesce(n.situacao_em, n.encontrada_em) < now() - interval '6 hours'))))
+                            order by pendente desc, ultima asc nulls first, n.chave limit 500) s), '[]'::jsonb),
+         m.org_id, m.tentativa_id
+    from public.xml_nfe_emit_monitor m
+    join public.organizacoes o on o.id = m.org_id
+    cross join lateral (
+      select c.cnpj, c.pfx_cifrado, c.senha_cifrada from public.xml_nfse_certificados c
+       where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8)
+       order by (c.cnpj = m.cnpj) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc
+       limit 1) c
+   where m.id = any(v_ids);
+end $$;
+
+revoke all on function public.xml_nfce_pegar_monitor(text, integer) from public, anon, authenticated;
+grant execute on function public.xml_nfce_pegar_monitor(text, integer) to service_role;
+revoke all on function public.xml_nfe_emit_pegar_monitor(text, integer) from public, anon, authenticated;
+grant execute on function public.xml_nfe_emit_pegar_monitor(text, integer) to service_role;
+
+notify pgrst, 'reload schema';
+commit;
+-- Estado por número vago (PO-78-17): para cada número sem nota, o dia em que foi visto e a última reconsulta. O robô
+-- reconsulta no máximo uma vez por dia, até o fim da competência (visto nos dias 29 a 31: até o dia 2 do mês seguinte),
+-- e depois marca o número como encerrado. Coluna nova (json: número -> {visto, ultima, encerrado}); vagos que já
+-- existem ficam sem registro e começam a contar no primeiro dia em que o robô os reconsultar. Reaplicável.
+begin;
+
+alter table public.xml_nfce_series add column if not exists vagos_estado jsonb not null default '{}'::jsonb;
+alter table public.xml_nfe_emit_series add column if not exists vagos_estado jsonb not null default '{}'::jsonb;
+
+drop function if exists public.xml_nfce_pegar_monitor(text, integer);
+create or replace function public.xml_nfce_pegar_monitor(p_robo text, p_max integer default 4)
+returns table (id uuid, cnpj text, nome text, codigo text, uf text, cuf text, danfe boolean, reconsultar boolean,
+               xml_referencia text, org_nome text, certificado_cnpj text, pfx_cifrado text, senha_cifrada text,
+               series jsonb, conhecidos jsonb, documentos jsonb, situacao jsonb, org_id uuid, tentativa_id uuid)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_ids uuid[];
+begin
+  update public.xml_nfce_monitor set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where status = 'processando'
+     and (tentativa_id is null or iniciado_em is null or iniciado_em <= now() - interval '90 minutes');
+
+  update public.xml_nfce_monitor m set status = 'certificado', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Sem certificado A1 desta empresa (nem da matriz). Envie em Certificados.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8));
+
+  update public.xml_nfce_monitor m set status = 'referencia', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Informe uma NFC-e de cada série para o robô começar a busca.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfce_series s where s.monitor_id = m.id);
+
+  select array_agg(x.id) into v_ids from (
+    select m.id from public.xml_nfce_monitor m
+     where m.ativo and m.status not in ('processando', 'certificado', 'referencia') and m.proxima_consulta <= now()
+     order by m.proxima_consulta
+     limit greatest(1, least(p_max, 20))
+     for update of m skip locked) x;
+  if v_ids is null then return; end if;
+
+  update public.xml_nfce_monitor set status = 'processando', iniciado_em = clock_timestamp(), robo = p_robo, tentativa_id = gen_random_uuid()
+   where xml_nfce_monitor.id = any(v_ids);
+
+  return query
+  select m.id, m.cnpj, m.nome, m.codigo, m.uf, m.cuf, m.danfe, m.reconsultar, m.xml_referencia, o.nome,
+         c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+         coalesce((select jsonb_agg(jsonb_build_object('serie', s.serie, 'chave_referencia', s.chave_referencia,
+                                     'maior_numero', s.maior_numero, 'menor_consultado', s.menor_consultado, 'vagos', s.vagos, 'vagos_estado', s.vagos_estado)
+                                     order by s.serie)
+                     from public.xml_nfce_series s where s.monitor_id = m.id), '[]'::jsonb),
+         -- números já encontrados, por série: não são procurados de novo
+         coalesce((select jsonb_object_agg(k.serie, k.numeros) from (
+                     select n.serie, jsonb_agg(n.numero order by n.numero) as numeros
+                       from public.xml_nfce_notas n where n.org_id = m.org_id and n.cnpj = m.cnpj group by n.serie) k), '{}'::jsonb),
+         -- notas autorizadas que ainda esperam o PDF da SEFAZ (ou que o cliente pediu para ler de novo)
+         coalesce((select jsonb_agg(jsonb_build_object('chave', d.chave, 'numero', d.numero, 'serie', d.serie) order by d.reler desc, d.emissao desc)
+                     from (select n.chave, n.numero, n.serie, n.reler, n.emissao from public.xml_nfce_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj and n.situacao = 'autorizada'
+                              and (n.reler or not n.pdf_sefaz or n.xml_importacao is null)
+                            order by n.reler desc, n.emissao desc limit 200) d), '[]'::jsonb),
+         -- Descobertas ainda sem situação confirmada têm prioridade, independentemente da competência.
+         coalesce((select jsonb_agg(jsonb_build_object('chave', s.chave, 'numero', s.numero, 'serie', s.serie,
+                                   'pendente', s.pendente) order by s.pendente desc, s.ultima asc nulls first, s.chave)
+                     from (select n.chave, n.numero, n.serie, n.situacao = 'pendente' as pendente, n.situacao_em as ultima
+                             from public.xml_nfce_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj
+                              and ((n.situacao = 'pendente' and (n.situacao_em is null or n.situacao_em < now() - interval '6 hours'))
+                                   or (n.situacao = 'autorizada'
+                                       and ((m.reconsultar and n.emissao >= (date_trunc('month', now() at time zone 'America/Fortaleza') - interval '2 months') at time zone 'America/Fortaleza')
+                                            or (n.emissao > now() - interval '2 days'
+                                                and coalesce(n.situacao_em, n.encontrada_em) < now() - interval '6 hours'))))
+                            order by pendente desc, ultima asc nulls first, n.chave limit 500) s), '[]'::jsonb),
+         m.org_id, m.tentativa_id
+    from public.xml_nfce_monitor m
+    join public.organizacoes o on o.id = m.org_id
+    cross join lateral (
+      select c.cnpj, c.pfx_cifrado, c.senha_cifrada from public.xml_nfse_certificados c
+       where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8)
+       order by (c.cnpj = m.cnpj) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc
+       limit 1) c
+   where m.id = any(v_ids);
+end $$;
+
+create or replace function public.xml_nfe_emit_pegar_monitor(p_robo text, p_max integer default 4)
+returns table (id uuid, cnpj text, nome text, codigo text, uf text, cuf text, baixar_xml boolean, reconsultar boolean,
+               org_nome text, certificado_cnpj text, pfx_cifrado text, senha_cifrada text,
+               series jsonb, conhecidos jsonb, documentos jsonb, situacao jsonb, org_id uuid, tentativa_id uuid)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_ids uuid[];
+begin
+  update public.xml_nfe_emit_monitor set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where status = 'processando'
+     and (tentativa_id is null or iniciado_em is null or iniciado_em <= now() - interval '90 minutes');
+
+  update public.xml_nfe_emit_monitor m set status = 'certificado', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Sem certificado A1 desta empresa (nem da matriz). Envie em Certificados.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8));
+
+  update public.xml_nfe_emit_monitor m set status = 'referencia', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Falta nota de referência: informe a chave (ou o XML) de uma NF-e emitida de cada série.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfe_emit_series s where s.monitor_id = m.id and s.ativa);
+
+  select array_agg(x.id) into v_ids from (
+    select m.id from public.xml_nfe_emit_monitor m
+     where m.ativo and m.status not in ('processando', 'certificado', 'referencia') and m.proxima_consulta <= now()
+     order by m.proxima_consulta
+     limit greatest(1, least(p_max, 20))
+     for update of m skip locked) x;
+  if v_ids is null then return; end if;
+
+  update public.xml_nfe_emit_monitor set status = 'processando', iniciado_em = clock_timestamp(), robo = p_robo,
+         tentativa_id = gen_random_uuid()
+   where xml_nfe_emit_monitor.id = any(v_ids);
+
+  return query
+  select m.id, m.cnpj, m.nome, m.codigo, m.uf, m.cuf, m.baixar_xml, m.reconsultar, o.nome,
+         c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+         coalesce((select jsonb_agg(jsonb_build_object('serie', s.serie, 'chave_referencia', s.chave_referencia,
+                                     'maior_numero', s.maior_numero, 'menor_consultado', s.menor_consultado, 'vagos', s.vagos, 'vagos_estado', s.vagos_estado)
+                                     order by s.serie)
+                     from public.xml_nfe_emit_series s where s.monitor_id = m.id and s.ativa), '[]'::jsonb),
+         coalesce((select jsonb_object_agg(k.serie, k.numeros) from (
+                     select n.serie, jsonb_agg(n.numero order by n.numero) as numeros
+                       from public.xml_nfe_emit_notas n where n.org_id = m.org_id and n.cnpj = m.cnpj group by n.serie) k), '{}'::jsonb),
+         -- autorizadas que ainda não estão na pasta, de qualquer data: o Meu Danfe busca a nota na Receita mesmo
+         -- depois dos 180 dias da consulta completa da SEFAZ. Primeiro as com XML enviado pelo escritório.
+         coalesce((select jsonb_agg(jsonb_build_object('chave', d.chave, 'numero', d.numero, 'serie', d.serie, 'xml', d.xml)
+                                    order by d.tem_xml desc, d.emissao desc)
+                     from (select n.chave, n.numero, n.serie, n.emissao, n.xml, n.xml is not null as tem_xml
+                             from public.xml_nfe_emit_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj and n.situacao = 'autorizada' and not n.arquivos
+                            order by n.xml is not null desc, n.emissao desc limit 200) d), '[]'::jsonb),
+         coalesce((select jsonb_agg(jsonb_build_object('chave', s.chave, 'numero', s.numero, 'serie', s.serie,
+                                   'pendente', s.pendente) order by s.pendente desc, s.ultima asc nulls first, s.chave)
+                     from (select n.chave, n.numero, n.serie, n.situacao = 'pendente' as pendente, n.situacao_em as ultima
+                             from public.xml_nfe_emit_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj
+                              and ((n.situacao = 'pendente' and (n.situacao_em is null or n.situacao_em < now() - interval '6 hours'))
+                                   or (n.situacao = 'autorizada'
+                                       and ((m.reconsultar and n.emissao >= (date_trunc('month', now() at time zone 'America/Fortaleza') - interval '2 months') at time zone 'America/Fortaleza')
+                                            or (n.emissao > now() - interval '2 days'
+                                                and coalesce(n.situacao_em, n.encontrada_em) < now() - interval '6 hours'))))
+                            order by pendente desc, ultima asc nulls first, n.chave limit 500) s), '[]'::jsonb),
+         m.org_id, m.tentativa_id
+    from public.xml_nfe_emit_monitor m
+    join public.organizacoes o on o.id = m.org_id
+    cross join lateral (
+      select c.cnpj, c.pfx_cifrado, c.senha_cifrada from public.xml_nfse_certificados c
+       where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8)
+       order by (c.cnpj = m.cnpj) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc
+       limit 1) c
+   where m.id = any(v_ids);
+end $$;
+
+create or replace function public.xml_nfce_concluir(p_id uuid, p_tentativa uuid, p_series jsonb, p_notas jsonb, p_status text, p_mensagem text,
+                                                   p_espera_minutos integer default 0, p_reconsultado boolean default false)
+returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  m public.xml_nfce_monitor;
+  v_novas integer := 0;
+begin
+  select * into m from public.xml_nfce_monitor where id = p_id for update;
+  if not found or not m.ativo or m.status <> 'processando' or p_tentativa is null
+      or m.tentativa_id is distinct from p_tentativa or m.iniciado_em is null
+      or m.iniciado_em <= clock_timestamp() - interval '90 minutes' then
+    return null;
+  end if;
+
+  with dados as (
+    select n.* from jsonb_to_recordset(coalesce(p_notas, '[]'::jsonb)) as n(
+      chave text, serie text, numero integer, emissao timestamptz, valor numeric, situacao text, protocolo text,
+      autorizacao timestamptz, consumidor_doc text, consumidor_nome text, pdf_sefaz boolean, danfce boolean,
+      xml_importacao text, conferencia text, documentos boolean, reaproveitada boolean, situacao_consultada boolean)
+     where n.chave ~ '^[0-9]{44}$' and substr(n.chave, 7, 14) = m.cnpj and substr(n.chave, 21, 2) = '65'
+  ), gravadas as (
+    insert into public.xml_nfce_notas as t (org_id, chave, cnpj, serie, numero, emissao, valor, situacao, protocolo, autorizacao,
+                                            consumidor_doc, consumidor_nome, pdf_sefaz, danfce, xml_importacao, conferencia,
+                                            reaproveitada, situacao_em)
+    select m.org_id, d.chave, m.cnpj, coalesce(d.serie, substr(d.chave, 23, 3)), coalesce(d.numero, substr(d.chave, 26, 9)::integer),
+           d.emissao, d.valor,
+           case when d.situacao in ('autorizada', 'cancelada', 'denegada') then d.situacao else 'pendente' end,
+           coalesce(d.protocolo, ''), d.autorizacao, coalesce(d.consumidor_doc, ''), coalesce(d.consumidor_nome, ''),
+           coalesce(d.pdf_sefaz, false), coalesce(d.danfce, false), d.xml_importacao, coalesce(d.conferencia, ''),
+           coalesce(d.reaproveitada, false), case when d.situacao_consultada then now() end
+      from dados d
+    on conflict (org_id, chave) do update set
+      serie        = excluded.serie,
+      numero       = excluded.numero,
+      emissao      = coalesce(excluded.emissao, t.emissao),
+      valor        = coalesce(excluded.valor, t.valor),
+      -- cancelada vale mais que autorizada (o cancelamento pode ser visto antes ou depois)
+      situacao     = case when t.situacao = 'cancelada' or excluded.situacao = 'cancelada' then 'cancelada'
+                          when t.situacao = 'denegada' or excluded.situacao = 'denegada' then 'denegada'
+                          when excluded.situacao = 'autorizada' then 'autorizada' else t.situacao end,
+      protocolo    = coalesce(nullif(excluded.protocolo, ''), t.protocolo),
+      autorizacao  = coalesce(excluded.autorizacao, t.autorizacao),
+      consumidor_doc  = coalesce(nullif(excluded.consumidor_doc, ''), t.consumidor_doc),
+      consumidor_nome = coalesce(nullif(excluded.consumidor_nome, ''), t.consumidor_nome),
+      pdf_sefaz    = t.pdf_sefaz or excluded.pdf_sefaz,
+      danfce       = t.danfce or excluded.danfce,
+      -- os documentos só mudam quando o robô leu o PDF nesta rodada
+      xml_importacao = case when (select d.documentos from dados d where d.chave = excluded.chave)
+                            then excluded.xml_importacao else t.xml_importacao end,
+      conferencia  = case when (select d.documentos from dados d where d.chave = excluded.chave)
+                          then excluded.conferencia else t.conferencia end,
+      reler        = case when (select d.documentos from dados d where d.chave = excluded.chave) then false else t.reler end,
+      reaproveitada = t.reaproveitada or excluded.reaproveitada,
+      situacao_em  = greatest(t.situacao_em, excluded.situacao_em)
+    returning (xmax = 0) as nova
+  )
+  select count(*) filter (where nova) into v_novas from gravadas;
+
+  -- estado de cada série (só das séries que a empresa já tem)
+  update public.xml_nfce_series s set
+    maior_numero = greatest(s.maior_numero, x.maior_numero),
+    menor_consultado = case when x.menor_consultado is null then s.menor_consultado
+                            else least(coalesce(s.menor_consultado, x.menor_consultado), x.menor_consultado) end,
+    vagos = coalesce(x.vagos, s.vagos),
+    vagos_estado = coalesce(x.vagos_estado, s.vagos_estado),
+    atualizado_em = now()
+    from jsonb_to_recordset(coalesce(p_series, '[]'::jsonb)) as x(serie text, maior_numero integer, menor_consultado integer, vagos integer[], vagos_estado jsonb)
+   where s.monitor_id = p_id and s.serie = x.serie;
+
+  update public.xml_nfce_monitor set
+    status = case when p_status in ('ok', 'erro', 'certificado') then p_status else 'ok' end,
+    mensagem = left(coalesce(p_mensagem, ''), 500),
+    ultima_consulta = now(),
+    ultima_nota_em = case when v_novas > 0 then now() else ultima_nota_em end,
+    reconsultar = case when p_reconsultado then false else reconsultar end,
+    proxima_consulta = case when coalesce(p_espera_minutos, 0) > 0 then now() + make_interval(mins => p_espera_minutos)
+                            else public.xml_nfe_proxima(org_id, now()) end,
+    iniciado_em = null, robo = null, tentativa_id = null
+  where id = p_id;
+  return v_novas;
+end $$;
+
+create or replace function public.xml_nfe_emit_concluir(p_id uuid, p_tentativa uuid, p_series jsonb, p_notas jsonb, p_status text,
+                                                       p_mensagem text, p_espera_minutos integer default 0,
+                                                       p_reconsultado boolean default false)
+returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  m public.xml_nfe_emit_monitor;
+  v_novas integer := 0;
+begin
+  select * into m from public.xml_nfe_emit_monitor where id = p_id for update;
+  if not found or not m.ativo or m.status <> 'processando' or p_tentativa is null
+      or m.tentativa_id is distinct from p_tentativa or m.iniciado_em is null
+      or m.iniciado_em <= clock_timestamp() - interval '90 minutes' then
+    return null;
+  end if;
+
+  with dados as (
+    select n.* from jsonb_to_recordset(coalesce(p_notas, '[]'::jsonb)) as n(
+      chave text, serie text, numero integer, emissao timestamptz, valor numeric, situacao text, protocolo text,
+      autorizacao timestamptz, destinatario_doc text, destinatario_nome text, natureza text, xml text, danfe boolean,
+      arquivos boolean, problema_xml text, documentos boolean, reaproveitada boolean, situacao_consultada boolean)
+     where n.chave ~ '^[0-9]{44}$' and substr(n.chave, 7, 14) = m.cnpj and substr(n.chave, 21, 2) = '55'
+  ), gravadas as (
+    insert into public.xml_nfe_emit_notas as t (org_id, chave, cnpj, serie, numero, emissao, valor, situacao, protocolo,
+                                               autorizacao, destinatario_doc, destinatario_nome, natureza, xml, danfe,
+                                               arquivos, problema_xml, reaproveitada, situacao_em)
+    select m.org_id, d.chave, m.cnpj, coalesce(d.serie, substr(d.chave, 23, 3)), coalesce(d.numero, substr(d.chave, 26, 9)::integer),
+           d.emissao, d.valor,
+           case when d.situacao in ('autorizada', 'cancelada', 'denegada') then d.situacao else 'pendente' end,
+           coalesce(d.protocolo, ''), d.autorizacao, coalesce(d.destinatario_doc, ''), coalesce(d.destinatario_nome, ''),
+           coalesce(d.natureza, ''), case when d.documentos then d.xml end, coalesce(d.danfe, false),
+           coalesce(d.arquivos, false), coalesce(d.problema_xml, ''), coalesce(d.reaproveitada, false),
+           case when d.situacao_consultada then now() end
+      from dados d
+    on conflict (org_id, chave) do update set
+      serie        = excluded.serie,
+      numero       = excluded.numero,
+      emissao      = coalesce(excluded.emissao, t.emissao),
+      valor        = coalesce(excluded.valor, t.valor),
+      situacao     = case when t.situacao = 'cancelada' or excluded.situacao = 'cancelada' then 'cancelada'
+                          when t.situacao = 'denegada' or excluded.situacao = 'denegada' then 'denegada'
+                          when excluded.situacao = 'autorizada' then 'autorizada' else t.situacao end,
+      protocolo    = coalesce(nullif(excluded.protocolo, ''), t.protocolo),
+      autorizacao  = coalesce(excluded.autorizacao, t.autorizacao),
+      destinatario_doc  = coalesce(nullif(excluded.destinatario_doc, ''), t.destinatario_doc),
+      destinatario_nome = coalesce(nullif(excluded.destinatario_nome, ''), t.destinatario_nome),
+      natureza     = coalesce(nullif(excluded.natureza, ''), t.natureza),
+      -- o XML só muda quando o robô o leu nesta rodada; nunca apaga o que já havia
+      xml          = coalesce(excluded.xml, t.xml),
+      danfe        = t.danfe or excluded.danfe,
+      arquivos     = t.arquivos or excluded.arquivos,
+      problema_xml = case when t.arquivos or excluded.arquivos then '' else coalesce(nullif(excluded.problema_xml, ''), t.problema_xml) end,
+      reaproveitada = t.reaproveitada or excluded.reaproveitada,
+      situacao_em  = greatest(t.situacao_em, excluded.situacao_em)
+    returning (xmax = 0) as nova
+  )
+  select count(*) filter (where nova) into v_novas from gravadas;
+
+  update public.xml_nfe_emit_series s set
+    maior_numero = greatest(s.maior_numero, x.maior_numero),
+    menor_consultado = case when x.menor_consultado is null then s.menor_consultado
+                            else least(coalesce(s.menor_consultado, x.menor_consultado), x.menor_consultado) end,
+    vagos = coalesce(x.vagos, s.vagos),
+    vagos_estado = coalesce(x.vagos_estado, s.vagos_estado),
+    atualizado_em = now()
+    from jsonb_to_recordset(coalesce(p_series, '[]'::jsonb)) as x(serie text, maior_numero integer, menor_consultado integer, vagos integer[], vagos_estado jsonb)
+   where s.monitor_id = p_id and s.serie = x.serie;
+
+  update public.xml_nfe_emit_monitor set
+    status = case when p_status in ('ok', 'erro', 'certificado') then p_status else 'ok' end,
+    mensagem = left(coalesce(p_mensagem, ''), 500),
+    ultima_consulta = now(),
+    ultima_nota_em = case when v_novas > 0 then now() else ultima_nota_em end,
+    reconsultar = case when p_reconsultado then false else reconsultar end,
+    proxima_consulta = case when coalesce(p_espera_minutos, 0) > 0 then now() + make_interval(mins => p_espera_minutos)
+                            else public.xml_nfe_proxima(org_id, now()) end,
+    iniciado_em = null, robo = null, tentativa_id = null
+  where id = p_id;
+  return v_novas;
+end $$;
+
+revoke all on function public.xml_nfce_pegar_monitor(text, integer) from public, anon, authenticated;
+grant execute on function public.xml_nfce_pegar_monitor(text, integer) to service_role;
+revoke all on function public.xml_nfe_emit_pegar_monitor(text, integer) from public, anon, authenticated;
+grant execute on function public.xml_nfe_emit_pegar_monitor(text, integer) to service_role;
+revoke all on function public.xml_nfce_concluir(uuid, uuid, jsonb, jsonb, text, text, integer, boolean) from public, anon, authenticated;
+grant execute on function public.xml_nfce_concluir(uuid, uuid, jsonb, jsonb, text, text, integer, boolean) to service_role;
+revoke all on function public.xml_nfe_emit_concluir(uuid, uuid, jsonb, jsonb, text, text, integer, boolean) from public, anon, authenticated;
+grant execute on function public.xml_nfe_emit_concluir(uuid, uuid, jsonb, jsonb, text, text, integer, boolean) to service_role;
+
+notify pgrst, 'reload schema';
+commit;
+
+-- R27 (V1.0.0): escritório inativo não reserva monitor. As 3 funções de reserva passam a exigir organizações ativas.
+create or replace function public.xml_nfce_pegar_monitor(p_robo text, p_max integer default 4)
+returns table (id uuid, cnpj text, nome text, codigo text, uf text, cuf text, danfe boolean, reconsultar boolean,
+               xml_referencia text, org_nome text, certificado_cnpj text, pfx_cifrado text, senha_cifrada text,
+               series jsonb, conhecidos jsonb, documentos jsonb, situacao jsonb, org_id uuid, tentativa_id uuid)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_ids uuid[];
+begin
+  update public.xml_nfce_monitor set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where status = 'processando'
+     and (tentativa_id is null or iniciado_em is null or iniciado_em <= now() - interval '90 minutes');
+
+  update public.xml_nfce_monitor m set status = 'certificado', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Sem certificado A1 desta empresa (nem da matriz). Envie em Certificados.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8));
+
+  update public.xml_nfce_monitor m set status = 'referencia', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Informe uma NFC-e de cada série para o robô começar a busca.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfce_series s where s.monitor_id = m.id);
+
+  select array_agg(x.id) into v_ids from (
+    select m.id from public.xml_nfce_monitor m
+     where m.ativo and m.status not in ('processando', 'certificado', 'referencia') and m.proxima_consulta <= now()
+       and exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo)
+     order by m.proxima_consulta
+     limit greatest(1, least(p_max, 20))
+     for update of m skip locked) x;
+  if v_ids is null then return; end if;
+
+  update public.xml_nfce_monitor set status = 'processando', iniciado_em = clock_timestamp(), robo = p_robo, tentativa_id = gen_random_uuid()
+   where xml_nfce_monitor.id = any(v_ids);
+
+  return query
+  select m.id, m.cnpj, m.nome, m.codigo, m.uf, m.cuf, m.danfe, m.reconsultar, m.xml_referencia, o.nome,
+         c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+         coalesce((select jsonb_agg(jsonb_build_object('serie', s.serie, 'chave_referencia', s.chave_referencia,
+                                     'maior_numero', s.maior_numero, 'menor_consultado', s.menor_consultado, 'vagos', s.vagos, 'vagos_estado', s.vagos_estado)
+                                     order by s.serie)
+                     from public.xml_nfce_series s where s.monitor_id = m.id), '[]'::jsonb),
+         -- números já encontrados, por série: não são procurados de novo
+         coalesce((select jsonb_object_agg(k.serie, k.numeros) from (
+                     select n.serie, jsonb_agg(n.numero order by n.numero) as numeros
+                       from public.xml_nfce_notas n where n.org_id = m.org_id and n.cnpj = m.cnpj group by n.serie) k), '{}'::jsonb),
+         -- notas autorizadas que ainda esperam o PDF da SEFAZ (ou que o cliente pediu para ler de novo)
+         coalesce((select jsonb_agg(jsonb_build_object('chave', d.chave, 'numero', d.numero, 'serie', d.serie) order by d.reler desc, d.emissao desc)
+                     from (select n.chave, n.numero, n.serie, n.reler, n.emissao from public.xml_nfce_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj and n.situacao = 'autorizada'
+                              and (n.reler or not n.pdf_sefaz or n.xml_importacao is null)
+                            order by n.reler desc, n.emissao desc limit 200) d), '[]'::jsonb),
+         -- Descobertas ainda sem situação confirmada têm prioridade, independentemente da competência.
+         coalesce((select jsonb_agg(jsonb_build_object('chave', s.chave, 'numero', s.numero, 'serie', s.serie,
+                                   'pendente', s.pendente) order by s.pendente desc, s.ultima asc nulls first, s.chave)
+                     from (select n.chave, n.numero, n.serie, n.situacao = 'pendente' as pendente, n.situacao_em as ultima
+                             from public.xml_nfce_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj
+                              and ((n.situacao = 'pendente' and (n.situacao_em is null or n.situacao_em < now() - interval '6 hours'))
+                                   or (n.situacao = 'autorizada'
+                                       and ((m.reconsultar and n.emissao >= (date_trunc('month', now() at time zone 'America/Fortaleza') - interval '2 months') at time zone 'America/Fortaleza')
+                                            or (n.emissao > now() - interval '2 days'
+                                                and coalesce(n.situacao_em, n.encontrada_em) < now() - interval '6 hours'))))
+                            order by pendente desc, ultima asc nulls first, n.chave limit 500) s), '[]'::jsonb),
+         m.org_id, m.tentativa_id
+    from public.xml_nfce_monitor m
+    join public.organizacoes o on o.id = m.org_id
+    cross join lateral (
+      select c.cnpj, c.pfx_cifrado, c.senha_cifrada from public.xml_nfse_certificados c
+       where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8)
+       order by (c.cnpj = m.cnpj) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc
+       limit 1) c
+   where m.id = any(v_ids);
+end $$;
+create or replace function public.xml_nfe_emit_pegar_monitor(p_robo text, p_max integer default 4)
+returns table (id uuid, cnpj text, nome text, codigo text, uf text, cuf text, baixar_xml boolean, reconsultar boolean,
+               org_nome text, certificado_cnpj text, pfx_cifrado text, senha_cifrada text,
+               series jsonb, conhecidos jsonb, documentos jsonb, situacao jsonb, org_id uuid, tentativa_id uuid)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_ids uuid[];
+begin
+  update public.xml_nfe_emit_monitor set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where status = 'processando'
+     and (tentativa_id is null or iniciado_em is null or iniciado_em <= now() - interval '90 minutes');
+
+  update public.xml_nfe_emit_monitor m set status = 'certificado', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Sem certificado A1 desta empresa (nem da matriz). Envie em Certificados.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8));
+
+  update public.xml_nfe_emit_monitor m set status = 'referencia', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Falta nota de referência: informe a chave (ou o XML) de uma NF-e emitida de cada série.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfe_emit_series s where s.monitor_id = m.id and s.ativa);
+
+  select array_agg(x.id) into v_ids from (
+    select m.id from public.xml_nfe_emit_monitor m
+     where m.ativo and m.status not in ('processando', 'certificado', 'referencia') and m.proxima_consulta <= now()
+       and exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo)
+     order by m.proxima_consulta
+     limit greatest(1, least(p_max, 20))
+     for update of m skip locked) x;
+  if v_ids is null then return; end if;
+
+  update public.xml_nfe_emit_monitor set status = 'processando', iniciado_em = clock_timestamp(), robo = p_robo,
+         tentativa_id = gen_random_uuid()
+   where xml_nfe_emit_monitor.id = any(v_ids);
+
+  return query
+  select m.id, m.cnpj, m.nome, m.codigo, m.uf, m.cuf, m.baixar_xml, m.reconsultar, o.nome,
+         c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+         coalesce((select jsonb_agg(jsonb_build_object('serie', s.serie, 'chave_referencia', s.chave_referencia,
+                                     'maior_numero', s.maior_numero, 'menor_consultado', s.menor_consultado, 'vagos', s.vagos, 'vagos_estado', s.vagos_estado)
+                                     order by s.serie)
+                     from public.xml_nfe_emit_series s where s.monitor_id = m.id and s.ativa), '[]'::jsonb),
+         coalesce((select jsonb_object_agg(k.serie, k.numeros) from (
+                     select n.serie, jsonb_agg(n.numero order by n.numero) as numeros
+                       from public.xml_nfe_emit_notas n where n.org_id = m.org_id and n.cnpj = m.cnpj group by n.serie) k), '{}'::jsonb),
+         -- autorizadas que ainda não estão na pasta, de qualquer data: o Meu Danfe busca a nota na Receita mesmo
+         -- depois dos 180 dias da consulta completa da SEFAZ. Primeiro as com XML enviado pelo escritório.
+         coalesce((select jsonb_agg(jsonb_build_object('chave', d.chave, 'numero', d.numero, 'serie', d.serie, 'xml', d.xml)
+                                    order by d.tem_xml desc, d.emissao desc)
+                     from (select n.chave, n.numero, n.serie, n.emissao, n.xml, n.xml is not null as tem_xml
+                             from public.xml_nfe_emit_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj and n.situacao = 'autorizada' and not n.arquivos
+                            order by n.xml is not null desc, n.emissao desc limit 200) d), '[]'::jsonb),
+         coalesce((select jsonb_agg(jsonb_build_object('chave', s.chave, 'numero', s.numero, 'serie', s.serie,
+                                   'pendente', s.pendente) order by s.pendente desc, s.ultima asc nulls first, s.chave)
+                     from (select n.chave, n.numero, n.serie, n.situacao = 'pendente' as pendente, n.situacao_em as ultima
+                             from public.xml_nfe_emit_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj
+                              and ((n.situacao = 'pendente' and (n.situacao_em is null or n.situacao_em < now() - interval '6 hours'))
+                                   or (n.situacao = 'autorizada'
+                                       and ((m.reconsultar and n.emissao >= (date_trunc('month', now() at time zone 'America/Fortaleza') - interval '2 months') at time zone 'America/Fortaleza')
+                                            or (n.emissao > now() - interval '2 days'
+                                                and coalesce(n.situacao_em, n.encontrada_em) < now() - interval '6 hours'))))
+                            order by pendente desc, ultima asc nulls first, n.chave limit 500) s), '[]'::jsonb),
+         m.org_id, m.tentativa_id
+    from public.xml_nfe_emit_monitor m
+    join public.organizacoes o on o.id = m.org_id
+    cross join lateral (
+      select c.cnpj, c.pfx_cifrado, c.senha_cifrada from public.xml_nfse_certificados c
+       where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8)
+       order by (c.cnpj = m.cnpj) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc
+       limit 1) c
+   where m.id = any(v_ids);
+end $$;
+create or replace function public.xml_nfe_pegar_monitor(p_robo text, p_max integer default 5)
+returns table (id uuid, cnpj text, nome text, codigo text, ciencia boolean, ultimo_nsu bigint, org_nome text,
+               certificado_cnpj text, pfx_cifrado text, senha_cifrada text, pendentes jsonb)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_ids uuid[];
+begin
+  update public.xml_nfe_monitor set status = 'fila', iniciado_em = null, robo = null
+   where status = 'processando' and iniciado_em < now() - interval '90 minutes';
+
+  update public.xml_nfe_monitor m set status = 'certificado', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Sem certificado A1 desta empresa (nem da matriz). Envie em Certificados.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8));
+
+  select array_agg(x.id) into v_ids from (
+    select m.id from public.xml_nfe_monitor m
+     where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+       and exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo)
+     order by m.proxima_consulta
+     limit greatest(1, least(p_max, 20))
+     for update of m skip locked) x;
+  if v_ids is null then return; end if;
+
+  update public.xml_nfe_monitor set status = 'processando', iniciado_em = now(), robo = p_robo where xml_nfe_monitor.id = any(v_ids);
+
+  return query
+  select m.id, m.cnpj, m.nome, m.codigo, m.ciencia, m.ultimo_nsu, o.nome, c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+         coalesce((select jsonb_agg(jsonb_build_object('chave', n.chave, 'manifestada', f.manifestada)
+                                    order by n.xml_consultado_em nulls first, n.encontrada_em desc, n.chave)
+                     from (values (true), (false)) f(manifestada)
+                     cross join lateral (
+                       select n.chave, n.xml_consultado_em, n.encontrada_em from public.xml_nfe_notas n
+                        where n.org_id = m.org_id and n.cnpj = m.cnpj and not n.completa and n.situacao = 'autorizada'
+                          and not n.xml_fora_prazo and (n.manifestada_em is not null) = f.manifestada
+                          and n.encontrada_em > now() - interval '90 days'
+                        order by n.xml_consultado_em nulls first, n.encontrada_em desc, n.chave limit 100
+                     ) n), '[]'::jsonb)
+    from public.xml_nfe_monitor m
+    join public.organizacoes o on o.id = m.org_id
+    cross join lateral (
+      select c.cnpj, c.pfx_cifrado, c.senha_cifrada from public.xml_nfse_certificados c
+       where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8)
+       order by (c.cnpj = m.cnpj) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc
+       limit 1) c
+   where m.id = any(v_ids);
+end $$;
+
+-- R28 (V1.0.0): NF-e recebidas passam a ter tentativa vigente, como NFC-e e NF-e emitidas.
+-- Uma execução vencida (90 min) que devolva o resultado tarde não pode concluir a reserva de outra execução.
+alter table public.xml_nfe_monitor add column if not exists tentativa_id uuid;
+
+drop function if exists public.xml_nfe_pegar_monitor(text, integer);
+create or replace function public.xml_nfe_pegar_monitor(p_robo text, p_max integer default 5)
+returns table (id uuid, cnpj text, nome text, codigo text, ciencia boolean, ultimo_nsu bigint, org_nome text,
+               certificado_cnpj text, pfx_cifrado text, senha_cifrada text, pendentes jsonb, tentativa_id uuid)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_ids uuid[];
+begin
+  update public.xml_nfe_monitor set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where status = 'processando' and iniciado_em < now() - interval '90 minutes';
+
+  update public.xml_nfe_monitor m set status = 'certificado', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Sem certificado A1 desta empresa (nem da matriz). Envie em Certificados.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8));
+
+  select array_agg(x.id) into v_ids from (
+    select m.id from public.xml_nfe_monitor m
+     where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+       and exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo)
+     order by m.proxima_consulta
+     limit greatest(1, least(p_max, 20))
+     for update of m skip locked) x;
+  if v_ids is null then return; end if;
+
+  update public.xml_nfe_monitor set status = 'processando', iniciado_em = now(), robo = p_robo, tentativa_id = gen_random_uuid() where xml_nfe_monitor.id = any(v_ids);
+
+  return query
+  select m.id, m.cnpj, m.nome, m.codigo, m.ciencia, m.ultimo_nsu, o.nome, c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+         coalesce((select jsonb_agg(jsonb_build_object('chave', n.chave, 'manifestada', f.manifestada)
+                                    order by n.xml_consultado_em nulls first, n.encontrada_em desc, n.chave)
+                     from (values (true), (false)) f(manifestada)
+                     cross join lateral (
+                       select n.chave, n.xml_consultado_em, n.encontrada_em from public.xml_nfe_notas n
+                        where n.org_id = m.org_id and n.cnpj = m.cnpj and not n.completa and n.situacao = 'autorizada'
+                          and not n.xml_fora_prazo and (n.manifestada_em is not null) = f.manifestada
+                          and n.encontrada_em > now() - interval '90 days'
+                        order by n.xml_consultado_em nulls first, n.encontrada_em desc, n.chave limit 100
+                     ) n), '[]'::jsonb), m.tentativa_id
+    from public.xml_nfe_monitor m
+    join public.organizacoes o on o.id = m.org_id
+    cross join lateral (
+      select c.cnpj, c.pfx_cifrado, c.senha_cifrada from public.xml_nfse_certificados c
+       where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8)
+       order by (c.cnpj = m.cnpj) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc
+       limit 1) c
+   where m.id = any(v_ids);
+end $$;
+revoke all on function public.xml_nfe_pegar_monitor(text, integer) from public, anon, authenticated;
+grant execute on function public.xml_nfe_pegar_monitor(text, integer) to service_role;
+
+drop function if exists public.xml_nfe_concluir(uuid, bigint, bigint, jsonb, text, text, integer);
+create or replace function public.xml_nfe_concluir(p_id uuid, p_ultimo_nsu bigint, p_max_nsu bigint, p_notas jsonb,
+                                                  p_status text, p_mensagem text, p_espera_minutos integer default 0,
+                                                  p_tentativa uuid default null)
+returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  m public.xml_nfe_monitor;
+  v_novas integer := 0;
+begin
+  select * into m from public.xml_nfe_monitor where id = p_id for update;
+  -- só a tentativa vigente conclui: uma execução vencida não encerra a reserva de outra
+  if not found or not m.ativo or m.status <> 'processando' or p_tentativa is null
+      or m.tentativa_id is distinct from p_tentativa or m.iniciado_em is null
+      or m.iniciado_em <= clock_timestamp() - interval '90 minutes' then
+    return 0;
+  end if;
+
+  with dados as (
+    select n.* from jsonb_to_recordset(coalesce(p_notas, '[]'::jsonb)) as n(
+      chave text, numero text, serie text, emitente_cnpj text, emitente_nome text, emitente_uf text,
+      valor numeric, emissao timestamptz, situacao text, completa boolean, manifestada boolean, pdf boolean,
+      xml_consultado boolean, xml_fora_prazo boolean)
+     where n.chave ~ '^[0-9]{44}$'
+  ), gravadas as (
+    insert into public.xml_nfe_notas as t (org_id, chave, cnpj, numero, serie, emitente_cnpj, emitente_nome, emitente_uf,
+                                           valor, emissao, situacao, completa, manifestada_em, pdf, xml_consultado_em, xml_fora_prazo)
+    select m.org_id, d.chave, m.cnpj, coalesce(d.numero, ''), coalesce(d.serie, ''), coalesce(d.emitente_cnpj, ''),
+           coalesce(d.emitente_nome, ''), coalesce(d.emitente_uf, ''), d.valor, d.emissao,
+           case when d.situacao in ('autorizada', 'cancelada', 'denegada') then d.situacao else 'autorizada' end,
+           coalesce(d.completa, false), case when d.manifestada then now() end, coalesce(d.pdf, false),
+           case when d.xml_consultado then now() end, coalesce(d.xml_fora_prazo, false)
+      from dados d
+    on conflict (org_id, chave) do update set
+      numero        = coalesce(nullif(excluded.numero, ''), t.numero),
+      serie         = coalesce(nullif(excluded.serie, ''), t.serie),
+      emitente_cnpj = coalesce(nullif(excluded.emitente_cnpj, ''), t.emitente_cnpj),
+      emitente_nome = coalesce(nullif(excluded.emitente_nome, ''), t.emitente_nome),
+      emitente_uf   = coalesce(nullif(excluded.emitente_uf, ''), t.emitente_uf),
+      valor         = coalesce(excluded.valor, t.valor),
+      emissao       = coalesce(excluded.emissao, t.emissao),
+      -- cancelada vale mais que autorizada (o evento pode chegar antes ou depois da nota)
+      situacao      = case when t.situacao = 'cancelada' or excluded.situacao = 'cancelada' then 'cancelada'
+                           when excluded.situacao = 'denegada' then 'denegada' else t.situacao end,
+      completa      = t.completa or excluded.completa,
+      manifestada_em = coalesce(t.manifestada_em, excluded.manifestada_em),
+      pdf           = t.pdf or excluded.pdf,
+      xml_consultado_em = greatest(t.xml_consultado_em, excluded.xml_consultado_em),
+      xml_fora_prazo = t.xml_fora_prazo or excluded.xml_fora_prazo
+    returning (xmax = 0) as nova
+  )
+  select count(*) filter (where nova) into v_novas from gravadas;
+
+  update public.xml_nfe_monitor set
+    ultimo_nsu = greatest(ultimo_nsu, coalesce(p_ultimo_nsu, 0)),
+    max_nsu = greatest(max_nsu, coalesce(p_max_nsu, 0)),
+    status = case when p_status in ('ok', 'erro', 'certificado') then p_status else 'ok' end,
+    mensagem = left(coalesce(p_mensagem, ''), 500),
+    ultima_consulta = now(),
+    ultima_nota_em = case when v_novas > 0 then now() else ultima_nota_em end,
+    proxima_consulta = case when coalesce(p_espera_minutos, 0) > 0 then now() + make_interval(mins => p_espera_minutos)
+                            else public.xml_nfe_proxima(org_id, now()) end,
+    iniciado_em = null, robo = null, tentativa_id = null
+  where id = p_id;
+  return v_novas;
+end $$;
+revoke all on function public.xml_nfe_concluir(uuid, bigint, bigint, jsonb, text, text, integer, uuid) from public, anon, authenticated;
+grant execute on function public.xml_nfe_concluir(uuid, bigint, bigint, jsonb, text, text, integer, uuid) to service_role;
+
+-- Spec 02 (V1.0.0): uma tarefa ativa por escritório, pedido repetido bloqueado por 30 min e cancelamento que vale também durante a execução.
+create or replace function public.xml_agendar_periodo(p_org uuid, p_criado_por uuid, p_inicio date, p_fim date,
+  p_executar timestamptz, p_origem text, p_nome text, p_empresas jsonb, p_certificado uuid default null)
+returns uuid[] language plpgsql security invoker set search_path = public as $$
+declare v_mes date; v_ag uuid; v_ids uuid[]:='{}'; v_item record; v_total int; v_inseridas int;
+begin
+  -- duas sessões do mesmo escritório não passam juntas pela checagem de repetição
+  perform pg_advisory_xact_lock(hashtextextended('agendar:' || coalesce(p_org::text, ''), 0));
+  if p_origem is null or p_origem not in ('sefaz','nfse') or p_inicio is null or p_fim is null
+    or extract(day from p_inicio)<>1 or extract(day from p_fim)<>1 or p_inicio>p_fim
+    or p_inicio < (case when p_origem='nfse' then date '2023-01-01' else date '2006-01-01' end)
+    or p_fim>date_trunc('month',now() at time zone 'America/Sao_Paulo')::date then raise exception 'Período inválido'; end if;
+  if not exists(select 1 from public.organizacoes where id=p_org and ativo) then raise exception 'Escritório inativo'; end if;
+  if p_empresas is null or jsonb_typeof(p_empresas)<>'array' or jsonb_array_length(p_empresas)=0 then raise exception 'Escolha as empresas'; end if;
+  v_total:=jsonb_array_length(p_empresas);
+  if (select count(distinct x.id) from jsonb_to_recordset(p_empresas) x(id uuid,tipos text[]))<>v_total then raise exception 'Empresas repetidas'; end if;
+  for v_item in select * from jsonb_to_recordset(p_empresas) x(id uuid,tipos text[]) loop
+    if v_item.id is null or coalesce(cardinality(v_item.tipos),0)=0 or array_position(v_item.tipos,null) is not null then raise exception 'Serviços inválidos'; end if;
+    if p_origem='sefaz' then
+      if not exists(select 1 from public.xml_empresas where id=v_item.id and org_id=p_org)
+        or not(v_item.tipos <@ array['nfe_saida','nfe_entrada','nfce','cte','faturas','extrato','omissao','certidao','cartao','mei']) then raise exception 'Empresa ou serviço SEFAZ inválido'; end if;
+    else
+      if not exists(select 1 from public.xml_nfse_empresas where id=v_item.id and org_id=p_org)
+        or not(v_item.tipos <@ array['nfse_emitidas','nfse_recebidas','nfse_pdf','nfse_retencoes']) then raise exception 'Empresa ou serviço NFS-e inválido'; end if;
+    end if;
+  end loop;
+  if p_certificado is not null and (p_origem<>'nfse' or not exists(select 1 from public.xml_nfse_certificados where id=p_certificado and org_id=p_org)) then raise exception 'Certificado inválido'; end if;
+  for v_mes in select d::date from generate_series(p_inicio,p_fim,interval '1 month') d loop
+    if exists (select 1 from public.xml_agendamentos g
+                where g.org_id = p_org and g.origem = p_origem and g.competencia = v_mes and g.criado_em > now() - interval '30 minutes'
+                  and exists (select 1 from public.xml_tarefas t where t.agendamento_id = g.id and t.status in ('pendente', 'processando'))
+                  and not exists (select 1 from jsonb_to_recordset(p_empresas) x(id uuid, tipos text[])
+                                   where not exists (select 1 from public.xml_tarefas t
+                                                      where t.agendamento_id = g.id and t.status in ('pendente', 'processando')
+                                                        and coalesce(t.empresa_id, t.nfse_empresa_id) = x.id and t.tipos @> x.tipos))) then
+      raise exception 'Pedido repetido: já existe um pedido igual feito há menos de 30 minutos. Cancele o anterior para pedir de novo.';
+    end if;
+    insert into public.xml_agendamentos(org_id,criado_por,competencia,executar_em,total,origem,nome_arquivo,certificado_id)
+      values(p_org,p_criado_por,v_mes,coalesce(p_executar,now()),v_total,p_origem,left(coalesce(p_nome,''),200),p_certificado) returning id into v_ag;
+    if p_origem='sefaz' then
+      insert into public.xml_tarefas(org_id,agendamento_id,empresa_id,ie,nome,codigo,tipos)
+        select p_org,v_ag,e.id,e.ie,e.nome,e.codigo,x.tipos from jsonb_to_recordset(p_empresas) x(id uuid,tipos text[])
+          join public.xml_empresas e on e.id=x.id and e.org_id=p_org;
+    else
+      insert into public.xml_tarefas(org_id,agendamento_id,nfse_empresa_id,ie,nome,codigo,tipos)
+        select p_org,v_ag,e.id,e.cnpj,e.nome,e.codigo,x.tipos from jsonb_to_recordset(p_empresas) x(id uuid,tipos text[])
+          join public.xml_nfse_empresas e on e.id=x.id and e.org_id=p_org;
+    end if;
+    get diagnostics v_inseridas = row_count;
+    if v_inseridas<>v_total then raise exception 'Cadastro de empresas alterado durante o agendamento; tente novamente'; end if;
+    v_ids:=array_append(v_ids,v_ag);
+  end loop;
+  return v_ids;
+end $$;
+create or replace function public.xml_atf_reservar_lote(p_robo text, p_login text default '', p_max integer default 15)
+returns table (id uuid, ie text, cnpj text, nome text, codigo text, tipos text[], data_inicio date, data_fim date,
+               login_atf text, senha_cifrada text, org_id uuid, org_nome text, tentativa_id uuid)
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+#variable_conflict use_column
+begin
+  -- Fila por escritório: quem escolhe tarefas entra um de cada vez, para que duas chamadas simultâneas não reservem o mesmo escritório.
+  perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));
+  update public.xml_tarefas t set status = 'pendente', iniciado_em = null, robo = null, tentativa_id = null, reserva_ate = null
+    from public.xml_agendamentos a, public.organizacoes o
+   where t.agendamento_id = a.id and a.origem = 'sefaz' and o.id = t.org_id and o.ativo
+     and t.status = 'processando' and coalesce(t.reserva_ate, t.iniciado_em + interval '90 minutes') <= statement_timestamp();
+
+  update public.xml_tarefas t set status = 'erro', concluido_em = now(),
+         mensagem = 'Empresa, agendamento ou acesso do ATF incompatível com a organização da tarefa.'
+    from public.xml_agendamentos a, public.organizacoes o
+   where t.agendamento_id = a.id and a.origem = 'sefaz' and o.id = t.org_id and o.ativo
+     and t.status = 'pendente' and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp())
+     and (a.org_id <> t.org_id or t.nfse_empresa_id is not null or not exists (
+       select 1 from public.xml_empresas e
+       join public.xml_acessos c on c.id = e.acesso_id and c.org_id = e.org_id
+       where e.id = t.empresa_id and e.org_id = t.org_id and e.ie = t.ie
+     ));
+
+  perform public.xml_mei_limpar_fila();
+
+  -- Escolhe um acesso e um período exato. SKIP LOCKED pula tarefas já travadas por outra sessão.
+  return query
+  with grupo as (
+    select c.id as acesso_id, a.data_inicio, a.data_fim
+      from public.xml_tarefas t
+      join public.xml_agendamentos a on a.id = t.agendamento_id and a.org_id = t.org_id
+      join public.organizacoes o on o.id = t.org_id and o.ativo
+      join public.xml_empresas e on e.id = t.empresa_id and e.org_id = t.org_id and e.ie = t.ie
+      join public.xml_acessos c on c.id = e.acesso_id and c.org_id = t.org_id
+     where t.status = 'pendente' and a.origem = 'sefaz' and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp())
+       and t.nfse_empresa_id is null
+       and not exists (select 1 from public.xml_tarefas p
+                        where p.org_id = t.org_id and p.status = 'processando'
+                          and coalesce(p.reserva_ate, p.iniciado_em + interval '90 minutes') > statement_timestamp())
+     order by (c.login is not distinct from nullif(p_login, '')) desc, a.executar_em, t.criado_em, t.id
+     limit 1 for update of t skip locked
+  ), lote as (
+    select t.id, t.ie, e.cnpj, t.nome, t.codigo, t.tipos, a.data_inicio, a.data_fim,
+           c.login, c.senha_cifrada, t.org_id, o.nome as org_nome, a.executar_em, t.criado_em
+      from grupo g
+      join public.xml_acessos c on c.id = g.acesso_id
+      join public.xml_empresas e on e.acesso_id = c.id and e.org_id = c.org_id
+      join public.xml_tarefas t on t.empresa_id = e.id and t.org_id = e.org_id and t.ie = e.ie
+      join public.xml_agendamentos a on a.id = t.agendamento_id and a.org_id = t.org_id
+      join public.organizacoes o on o.id = t.org_id and o.ativo
+     where t.status = 'pendente' and a.origem = 'sefaz' and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp())
+       and t.nfse_empresa_id is null and a.data_inicio = g.data_inicio and a.data_fim = g.data_fim
+     order by a.executar_em, t.criado_em, t.id
+     limit greatest(1, least(p_max, 50))
+     for update of t skip locked for share of a, o, e, c
+  ), retiradas as (
+    update public.xml_tarefas t set status = 'processando', iniciado_em = statement_timestamp(), robo = p_robo,
+           tentativa_id = gen_random_uuid(), reserva_ate = statement_timestamp() + interval '90 minutes',
+           tentar_novamente_em = null
+      from lote l where t.id = l.id returning t.id, t.tentativa_id
+  )
+  select l.id, l.ie, l.cnpj, l.nome, l.codigo, l.tipos, l.data_inicio, l.data_fim,
+         l.login, l.senha_cifrada, l.org_id, l.org_nome, r.tentativa_id
+    from lote l join retiradas r on r.id = l.id
+   order by l.executar_em, l.criado_em, l.id;
+end $$;
+create or replace function public.xml_nfse_reservar_lote(p_robo text, p_max integer default 10)
+returns table (id uuid, cnpj text, nome text, codigo text, tipos text[], data_inicio date, data_fim date,
+               certificado_cnpj text, pfx_cifrado text, senha_cifrada text, org_id uuid, org_nome text, procurador boolean, mei boolean, mei_bloqueado boolean,
+               tentativa_id uuid)
+-- Executa com as permissões do proprietário. A concessão ao serviço limita quem pode chamar.
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+#variable_conflict use_column
+begin
+  -- Fila por escritório: quem escolhe tarefas entra um de cada vez, para que duas chamadas simultâneas não reservem o mesmo escritório.
+  perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));
+  update public.xml_tarefas t set status = 'pendente', iniciado_em = null, robo = null, tentativa_id = null, reserva_ate = null
+    from public.xml_agendamentos a, public.organizacoes o
+   where t.agendamento_id = a.id and a.origem = 'nfse' and o.id = t.org_id and o.ativo
+     and t.status = 'processando' and coalesce(t.reserva_ate, t.iniciado_em + interval '90 minutes') <= statement_timestamp();
+
+  update public.xml_tarefas t set status = 'erro', concluido_em = now(),
+         mensagem = 'Empresa ou agendamento da NFS-e incompatível com a organização da tarefa.'
+    from public.xml_agendamentos a, public.organizacoes o
+   where t.agendamento_id = a.id and a.origem = 'nfse' and o.id = t.org_id and o.ativo
+     and t.status = 'pendente' and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp())
+     and (a.org_id <> t.org_id or t.empresa_id is not null or not exists (
+       select 1 from public.xml_nfse_empresas e
+       where e.id = t.nfse_empresa_id and e.org_id = t.org_id and e.cnpj = t.ie
+     ));
+
+  update public.xml_tarefas t set status = 'certificado', concluido_em = now(),
+         mensagem = 'Sem certificado A1 autorizado da empresa, matriz ou procurador nesta organização.'
+    from public.xml_agendamentos a, public.organizacoes o, public.xml_nfse_empresas e
+   where t.agendamento_id = a.id and a.org_id = t.org_id and a.origem = 'nfse' and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp())
+     and o.id = t.org_id and o.ativo and t.empresa_id is null and t.status = 'pendente'
+     and e.id = t.nfse_empresa_id and e.org_id = t.org_id and e.cnpj = t.ie
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = t.org_id and (a.certificado_id is null or c.id = a.certificado_id)
+                        and ((length(c.cnpj) = 14 and left(c.cnpj, 8) = left(e.cnpj, 8)) or c.procurador));
+
+  -- Reserva e credenciais saem das mesmas linhas. Os bloqueios mantêm os vínculos durante a operação.
+  return query
+  with lote as (
+    select t.id, e.cnpj, t.nome, t.codigo, t.tipos, a.data_inicio, a.data_fim, c.cnpj as certificado_cnpj,
+           c.pfx_cifrado, c.senha_cifrada, t.org_id, o.nome as org_nome, c.procurador,
+           a.competencia, a.executar_em, t.criado_em
+      from public.xml_tarefas t
+      join public.xml_agendamentos a on a.id = t.agendamento_id and a.org_id = t.org_id
+      join public.organizacoes o on o.id = t.org_id and o.ativo
+      join public.xml_nfse_empresas e on e.id = t.nfse_empresa_id and e.org_id = t.org_id and e.cnpj = t.ie
+      cross join lateral (
+        select c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+               (c.cnpj <> e.cnpj and not (length(c.cnpj) = 14 and left(c.cnpj, 8) = left(e.cnpj, 8))) as procurador
+          from public.xml_nfse_certificados c
+         where c.org_id = t.org_id and (a.certificado_id is null or c.id = a.certificado_id)
+                        and ((length(c.cnpj) = 14 and left(c.cnpj, 8) = left(e.cnpj, 8)) or c.procurador)
+         order by (c.cnpj = e.cnpj) desc, (length(c.cnpj) = 14 and left(c.cnpj, 8) = left(e.cnpj, 8)) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc, c.id
+         limit 1 for share of c
+      ) c
+     where t.status = 'pendente' and a.origem = 'nfse' and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp()) and t.empresa_id is null
+       and not exists (select 1 from public.xml_tarefas p
+                        where p.org_id = t.org_id and p.status = 'processando'
+                          and coalesce(p.reserva_ate, p.iniciado_em + interval '90 minutes') > statement_timestamp())
+       and a.id = (select a2.id from public.xml_tarefas t2 join public.xml_agendamentos a2 on a2.id = t2.agendamento_id
+                    where t2.org_id = t.org_id and t2.status = 'pendente' and a2.origem = 'nfse' and a2.executar_em <= now()
+                      and (t2.tentar_novamente_em is null or t2.tentar_novamente_em <= statement_timestamp()) and t2.empresa_id is null
+                    order by a2.executar_em, a2.criado_em, a2.id limit 1)
+     order by a.executar_em, t.criado_em, t.id
+     limit greatest(1, least(p_max, 50))
+     for update of t skip locked for share of a, o, e
+  ), retiradas as (
+    update public.xml_tarefas t set status = 'processando', iniciado_em = statement_timestamp(), robo = p_robo,
+           tentativa_id = gen_random_uuid(), reserva_ate = statement_timestamp() + interval '90 minutes',
+           tentar_novamente_em = null
+      from lote l where t.id = l.id returning t.id, t.tentativa_id
+  )
+  select l.id, l.cnpj, l.nome, l.codigo, l.tipos, l.data_inicio, l.data_fim,
+         l.certificado_cnpj, l.pfx_cifrado, l.senha_cifrada, l.org_id, l.org_nome, l.procurador,
+         (exists (select 1 from public.xml_mei_cadastros m
+                   where m.org_id = l.org_id and m.cnpj = l.cnpj and m.ativo
+                     and l.competencia >= m.inicio_mei and (m.fim_mei is null or l.competencia <= m.fim_mei))
+          or (not exists (select 1 from public.xml_mei_cadastros m where m.org_id = l.org_id and m.cnpj = l.cnpj)
+              and exists (select 1 from public.xml_empresas s where s.org_id = l.org_id and s.cnpj = l.cnpj and 'mei' = any(s.tipos)))),
+         not public.xml_mei_pode_consultar(l.org_id, l.cnpj, l.competencia), r.tentativa_id
+    from lote l join retiradas r on r.id = l.id
+   order by l.executar_em, l.criado_em, l.id;
+end $$;
+
+-- Spec 01 (V1.0.0), 01-B e contrato de tentativa: todo efeito de uma tentativa exige tentativa vigente E escritório ativo.
+-- Escritório suspenso depois da reserva não conclui, não renova, não autoriza envio ao Drive e não grava notas ou histórico MEI.
+-- As devoluções (xml_*_devolver, xml_devolver_tarefa_reservada) continuam exigindo só a tentativa: devolver reduz efeito.
+-- Recusa não apaga nada: a reserva vence e a tarefa/monitor volta à fila quando o escritório for reativado
+-- (as devoluções automáticas por prazo já exigem escritório ativo).
+begin;
+
+create or replace function public.xml_atualizar_tarefa_reservada(
+  p_tarefa uuid, p_tentativa uuid, p_campos jsonb default '{}'::jsonb
+) returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  if jsonb_typeof(p_campos) is distinct from 'object' then
+    raise exception 'A atualização da tarefa precisa ser um objeto JSON.' using errcode = '22023';
+  end if;
+  if (p_campos - array['status','mensagem','detalhes','pasta','qtd_xml']) <> '{}'::jsonb
+     or (p_campos ? 'status' and coalesce(p_campos->>'status', '') not in (
+         'concluido', 'sem_notas', 'erro', 'fora_do_ar', 'certificado', 'senha_invalida')) then
+    raise exception 'Campos ou estado inválidos na atualização da reserva.' using errcode = '22023';
+  end if;
+
+  update public.xml_tarefas t
+     set status = coalesce(dados.status, t.status),
+         mensagem = coalesce(dados.mensagem, t.mensagem),
+         detalhes = coalesce(dados.detalhes, t.detalhes),
+         pasta = coalesce(dados.pasta, t.pasta),
+         qtd_xml = coalesce(dados.qtd_xml, t.qtd_xml),
+         concluido_em = case when dados.status is null then t.concluido_em else clock_timestamp() end,
+         tentativa_id = case when dados.status is null then t.tentativa_id end,
+         reserva_ate = case when dados.status is null then clock_timestamp() + interval '90 minutes' end
+    from jsonb_to_record(p_campos) as dados(status text, mensagem text, detalhes jsonb, pasta text, qtd_xml integer)
+   where t.id = p_tarefa and t.status = 'processando' and t.tentativa_id = p_tentativa
+     and t.reserva_ate > clock_timestamp()
+     and exists (select 1 from public.organizacoes o where o.id = t.org_id and o.ativo);
+  return found;
+end $$;
+
+create or replace function public.xml_renovar_reservas_atf(p_tentativas uuid[])
+returns void language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  update public.xml_tarefas t set reserva_ate = clock_timestamp() + interval '90 minutes'
+    from public.xml_agendamentos a
+   where a.id = t.agendamento_id and a.org_id = t.org_id and a.origem = 'sefaz'
+     and t.status = 'processando' and t.tentativa_id = any(p_tentativas)
+     and t.reserva_ate > clock_timestamp()
+     and exists (select 1 from public.organizacoes o where o.id = t.org_id and o.ativo);
+end $$;
+
+create or replace function public.xml_mei_registrar_tarefa_reservada(
+  p_tarefa uuid, p_tentativa uuid, p_org uuid, p_ie text, p_meses jsonb, p_inicio_atividade date default null
+) returns integer language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  perform 1 from public.organizacoes o where o.id = p_org for share;  -- o escritório antes da tarefa, como a suspensão
+  perform 1 from public.xml_tarefas t
+   where t.id = p_tarefa and t.status = 'processando' and t.tentativa_id = p_tentativa
+     and t.reserva_ate > clock_timestamp()
+     and exists (select 1 from public.organizacoes o where o.id = t.org_id and o.ativo)
+   for update of t;
+  if not found then
+    return null;
+  end if;
+  return public.xml_mei_registrar_v2(p_tarefa, p_org, p_ie, p_meses, p_inicio_atividade);
+end $$;
+
+create or replace function public.xml_nfce_confirmar(p_id uuid, p_tentativa uuid)
+returns boolean language plpgsql security invoker set search_path = '' as $$
+begin
+  update public.xml_nfce_monitor
+     set iniciado_em = clock_timestamp()
+   where id = p_id and status = 'processando' and ativo and tentativa_id = p_tentativa
+     and iniciado_em > clock_timestamp() - interval '90 minutes'
+     and exists (select 1 from public.organizacoes o where o.id = public.xml_nfce_monitor.org_id and o.ativo);
+  return found;
+end $$;
+
+create or replace function public.xml_nfe_emit_confirmar(p_id uuid, p_tentativa uuid)
+returns boolean language plpgsql security invoker set search_path = '' as $$
+begin
+  update public.xml_nfe_emit_monitor
+     set iniciado_em = clock_timestamp()
+   where id = p_id and status = 'processando' and ativo and tentativa_id = p_tentativa
+     and iniciado_em > clock_timestamp() - interval '90 minutes'
+     and exists (select 1 from public.organizacoes o where o.id = public.xml_nfe_emit_monitor.org_id and o.ativo);
+  return found;
+end $$;
+
+create or replace function public.xml_nfce_concluir(p_id uuid, p_tentativa uuid, p_series jsonb, p_notas jsonb, p_status text, p_mensagem text,
+                                                   p_espera_minutos integer default 0, p_reconsultado boolean default false)
+returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  m public.xml_nfce_monitor;
+  v_novas integer := 0;
+begin
+  select * into m from public.xml_nfce_monitor where id = p_id for update;
+  if not found or not m.ativo or m.status <> 'processando' or p_tentativa is null
+      or m.tentativa_id is distinct from p_tentativa or m.iniciado_em is null
+      or m.iniciado_em <= clock_timestamp() - interval '90 minutes'
+      or not exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo) then
+    return null;
+  end if;
+
+  with dados as (
+    select n.* from jsonb_to_recordset(coalesce(p_notas, '[]'::jsonb)) as n(
+      chave text, serie text, numero integer, emissao timestamptz, valor numeric, situacao text, protocolo text,
+      autorizacao timestamptz, consumidor_doc text, consumidor_nome text, pdf_sefaz boolean, danfce boolean,
+      xml_importacao text, conferencia text, documentos boolean, reaproveitada boolean, situacao_consultada boolean)
+     where n.chave ~ '^[0-9]{44}$' and substr(n.chave, 7, 14) = m.cnpj and substr(n.chave, 21, 2) = '65'
+  ), gravadas as (
+    insert into public.xml_nfce_notas as t (org_id, chave, cnpj, serie, numero, emissao, valor, situacao, protocolo, autorizacao,
+                                            consumidor_doc, consumidor_nome, pdf_sefaz, danfce, xml_importacao, conferencia,
+                                            reaproveitada, situacao_em)
+    select m.org_id, d.chave, m.cnpj, coalesce(d.serie, substr(d.chave, 23, 3)), coalesce(d.numero, substr(d.chave, 26, 9)::integer),
+           d.emissao, d.valor,
+           case when d.situacao in ('autorizada', 'cancelada', 'denegada') then d.situacao else 'pendente' end,
+           coalesce(d.protocolo, ''), d.autorizacao, coalesce(d.consumidor_doc, ''), coalesce(d.consumidor_nome, ''),
+           coalesce(d.pdf_sefaz, false), coalesce(d.danfce, false), d.xml_importacao, coalesce(d.conferencia, ''),
+           coalesce(d.reaproveitada, false), case when d.situacao_consultada then now() end
+      from dados d
+    on conflict (org_id, chave) do update set
+      serie        = excluded.serie,
+      numero       = excluded.numero,
+      emissao      = coalesce(excluded.emissao, t.emissao),
+      valor        = coalesce(excluded.valor, t.valor),
+      -- cancelada vale mais que autorizada (o cancelamento pode ser visto antes ou depois)
+      situacao     = case when t.situacao = 'cancelada' or excluded.situacao = 'cancelada' then 'cancelada'
+                          when t.situacao = 'denegada' or excluded.situacao = 'denegada' then 'denegada'
+                          when excluded.situacao = 'autorizada' then 'autorizada' else t.situacao end,
+      protocolo    = coalesce(nullif(excluded.protocolo, ''), t.protocolo),
+      autorizacao  = coalesce(excluded.autorizacao, t.autorizacao),
+      consumidor_doc  = coalesce(nullif(excluded.consumidor_doc, ''), t.consumidor_doc),
+      consumidor_nome = coalesce(nullif(excluded.consumidor_nome, ''), t.consumidor_nome),
+      pdf_sefaz    = t.pdf_sefaz or excluded.pdf_sefaz,
+      danfce       = t.danfce or excluded.danfce,
+      -- os documentos só mudam quando o robô leu o PDF nesta rodada
+      xml_importacao = case when (select d.documentos from dados d where d.chave = excluded.chave)
+                            then excluded.xml_importacao else t.xml_importacao end,
+      conferencia  = case when (select d.documentos from dados d where d.chave = excluded.chave)
+                          then excluded.conferencia else t.conferencia end,
+      reler        = case when (select d.documentos from dados d where d.chave = excluded.chave) then false else t.reler end,
+      reaproveitada = t.reaproveitada or excluded.reaproveitada,
+      situacao_em  = greatest(t.situacao_em, excluded.situacao_em)
+    returning (xmax = 0) as nova
+  )
+  select count(*) filter (where nova) into v_novas from gravadas;
+
+  -- estado de cada série (só das séries que a empresa já tem)
+  update public.xml_nfce_series s set
+    maior_numero = greatest(s.maior_numero, x.maior_numero),
+    menor_consultado = case when x.menor_consultado is null then s.menor_consultado
+                            else least(coalesce(s.menor_consultado, x.menor_consultado), x.menor_consultado) end,
+    vagos = coalesce(x.vagos, s.vagos),
+    vagos_estado = coalesce(x.vagos_estado, s.vagos_estado),
+    atualizado_em = now()
+    from jsonb_to_recordset(coalesce(p_series, '[]'::jsonb)) as x(serie text, maior_numero integer, menor_consultado integer, vagos integer[], vagos_estado jsonb)
+   where s.monitor_id = p_id and s.serie = x.serie;
+
+  update public.xml_nfce_monitor set
+    status = case when p_status in ('ok', 'erro', 'certificado') then p_status else 'ok' end,
+    mensagem = left(coalesce(p_mensagem, ''), 500),
+    ultima_consulta = now(),
+    ultima_nota_em = case when v_novas > 0 then now() else ultima_nota_em end,
+    reconsultar = case when p_reconsultado then false else reconsultar end,
+    proxima_consulta = case when coalesce(p_espera_minutos, 0) > 0 then now() + make_interval(mins => p_espera_minutos)
+                            else public.xml_nfe_proxima(org_id, now()) end,
+    iniciado_em = null, robo = null, tentativa_id = null
+  where id = p_id;
+  return v_novas;
+end $$;
+
+create or replace function public.xml_nfe_emit_concluir(p_id uuid, p_tentativa uuid, p_series jsonb, p_notas jsonb, p_status text,
+                                                       p_mensagem text, p_espera_minutos integer default 0,
+                                                       p_reconsultado boolean default false)
+returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  m public.xml_nfe_emit_monitor;
+  v_novas integer := 0;
+begin
+  select * into m from public.xml_nfe_emit_monitor where id = p_id for update;
+  if not found or not m.ativo or m.status <> 'processando' or p_tentativa is null
+      or m.tentativa_id is distinct from p_tentativa or m.iniciado_em is null
+      or m.iniciado_em <= clock_timestamp() - interval '90 minutes'
+      or not exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo) then
+    return null;
+  end if;
+
+  with dados as (
+    select n.* from jsonb_to_recordset(coalesce(p_notas, '[]'::jsonb)) as n(
+      chave text, serie text, numero integer, emissao timestamptz, valor numeric, situacao text, protocolo text,
+      autorizacao timestamptz, destinatario_doc text, destinatario_nome text, natureza text, xml text, danfe boolean,
+      arquivos boolean, problema_xml text, documentos boolean, reaproveitada boolean, situacao_consultada boolean)
+     where n.chave ~ '^[0-9]{44}$' and substr(n.chave, 7, 14) = m.cnpj and substr(n.chave, 21, 2) = '55'
+  ), gravadas as (
+    insert into public.xml_nfe_emit_notas as t (org_id, chave, cnpj, serie, numero, emissao, valor, situacao, protocolo,
+                                               autorizacao, destinatario_doc, destinatario_nome, natureza, xml, danfe,
+                                               arquivos, problema_xml, reaproveitada, situacao_em)
+    select m.org_id, d.chave, m.cnpj, coalesce(d.serie, substr(d.chave, 23, 3)), coalesce(d.numero, substr(d.chave, 26, 9)::integer),
+           d.emissao, d.valor,
+           case when d.situacao in ('autorizada', 'cancelada', 'denegada') then d.situacao else 'pendente' end,
+           coalesce(d.protocolo, ''), d.autorizacao, coalesce(d.destinatario_doc, ''), coalesce(d.destinatario_nome, ''),
+           coalesce(d.natureza, ''), case when d.documentos then d.xml end, coalesce(d.danfe, false),
+           coalesce(d.arquivos, false), coalesce(d.problema_xml, ''), coalesce(d.reaproveitada, false),
+           case when d.situacao_consultada then now() end
+      from dados d
+    on conflict (org_id, chave) do update set
+      serie        = excluded.serie,
+      numero       = excluded.numero,
+      emissao      = coalesce(excluded.emissao, t.emissao),
+      valor        = coalesce(excluded.valor, t.valor),
+      situacao     = case when t.situacao = 'cancelada' or excluded.situacao = 'cancelada' then 'cancelada'
+                          when t.situacao = 'denegada' or excluded.situacao = 'denegada' then 'denegada'
+                          when excluded.situacao = 'autorizada' then 'autorizada' else t.situacao end,
+      protocolo    = coalesce(nullif(excluded.protocolo, ''), t.protocolo),
+      autorizacao  = coalesce(excluded.autorizacao, t.autorizacao),
+      destinatario_doc  = coalesce(nullif(excluded.destinatario_doc, ''), t.destinatario_doc),
+      destinatario_nome = coalesce(nullif(excluded.destinatario_nome, ''), t.destinatario_nome),
+      natureza     = coalesce(nullif(excluded.natureza, ''), t.natureza),
+      -- o XML só muda quando o robô o leu nesta rodada; nunca apaga o que já havia
+      xml          = coalesce(excluded.xml, t.xml),
+      danfe        = t.danfe or excluded.danfe,
+      arquivos     = t.arquivos or excluded.arquivos,
+      problema_xml = case when t.arquivos or excluded.arquivos then '' else coalesce(nullif(excluded.problema_xml, ''), t.problema_xml) end,
+      reaproveitada = t.reaproveitada or excluded.reaproveitada,
+      situacao_em  = greatest(t.situacao_em, excluded.situacao_em)
+    returning (xmax = 0) as nova
+  )
+  select count(*) filter (where nova) into v_novas from gravadas;
+
+  update public.xml_nfe_emit_series s set
+    maior_numero = greatest(s.maior_numero, x.maior_numero),
+    menor_consultado = case when x.menor_consultado is null then s.menor_consultado
+                            else least(coalesce(s.menor_consultado, x.menor_consultado), x.menor_consultado) end,
+    vagos = coalesce(x.vagos, s.vagos),
+    vagos_estado = coalesce(x.vagos_estado, s.vagos_estado),
+    atualizado_em = now()
+    from jsonb_to_recordset(coalesce(p_series, '[]'::jsonb)) as x(serie text, maior_numero integer, menor_consultado integer, vagos integer[], vagos_estado jsonb)
+   where s.monitor_id = p_id and s.serie = x.serie;
+
+  update public.xml_nfe_emit_monitor set
+    status = case when p_status in ('ok', 'erro', 'certificado') then p_status else 'ok' end,
+    mensagem = left(coalesce(p_mensagem, ''), 500),
+    ultima_consulta = now(),
+    ultima_nota_em = case when v_novas > 0 then now() else ultima_nota_em end,
+    reconsultar = case when p_reconsultado then false else reconsultar end,
+    proxima_consulta = case when coalesce(p_espera_minutos, 0) > 0 then now() + make_interval(mins => p_espera_minutos)
+                            else public.xml_nfe_proxima(org_id, now()) end,
+    iniciado_em = null, robo = null, tentativa_id = null
+  where id = p_id;
+  return v_novas;
+end $$;
+
+create or replace function public.xml_nfe_concluir(p_id uuid, p_ultimo_nsu bigint, p_max_nsu bigint, p_notas jsonb,
+                                                  p_status text, p_mensagem text, p_espera_minutos integer default 0,
+                                                  p_tentativa uuid default null)
+returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  m public.xml_nfe_monitor;
+  v_novas integer := 0;
+begin
+  select * into m from public.xml_nfe_monitor where id = p_id for update;
+  -- só a tentativa vigente conclui: uma execução vencida não encerra a reserva de outra
+  if not found or not m.ativo or m.status <> 'processando' or p_tentativa is null
+      or m.tentativa_id is distinct from p_tentativa or m.iniciado_em is null
+      or m.iniciado_em <= clock_timestamp() - interval '90 minutes'
+      or not exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo) then
+    return 0;
+  end if;
+
+  with dados as (
+    select n.* from jsonb_to_recordset(coalesce(p_notas, '[]'::jsonb)) as n(
+      chave text, numero text, serie text, emitente_cnpj text, emitente_nome text, emitente_uf text,
+      valor numeric, emissao timestamptz, situacao text, completa boolean, manifestada boolean, pdf boolean,
+      xml_consultado boolean, xml_fora_prazo boolean)
+     where n.chave ~ '^[0-9]{44}$'
+  ), gravadas as (
+    insert into public.xml_nfe_notas as t (org_id, chave, cnpj, numero, serie, emitente_cnpj, emitente_nome, emitente_uf,
+                                           valor, emissao, situacao, completa, manifestada_em, pdf, xml_consultado_em, xml_fora_prazo)
+    select m.org_id, d.chave, m.cnpj, coalesce(d.numero, ''), coalesce(d.serie, ''), coalesce(d.emitente_cnpj, ''),
+           coalesce(d.emitente_nome, ''), coalesce(d.emitente_uf, ''), d.valor, d.emissao,
+           case when d.situacao in ('autorizada', 'cancelada', 'denegada') then d.situacao else 'autorizada' end,
+           coalesce(d.completa, false), case when d.manifestada then now() end, coalesce(d.pdf, false),
+           case when d.xml_consultado then now() end, coalesce(d.xml_fora_prazo, false)
+      from dados d
+    on conflict (org_id, chave) do update set
+      numero        = coalesce(nullif(excluded.numero, ''), t.numero),
+      serie         = coalesce(nullif(excluded.serie, ''), t.serie),
+      emitente_cnpj = coalesce(nullif(excluded.emitente_cnpj, ''), t.emitente_cnpj),
+      emitente_nome = coalesce(nullif(excluded.emitente_nome, ''), t.emitente_nome),
+      emitente_uf   = coalesce(nullif(excluded.emitente_uf, ''), t.emitente_uf),
+      valor         = coalesce(excluded.valor, t.valor),
+      emissao       = coalesce(excluded.emissao, t.emissao),
+      -- cancelada vale mais que autorizada (o evento pode chegar antes ou depois da nota)
+      situacao      = case when t.situacao = 'cancelada' or excluded.situacao = 'cancelada' then 'cancelada'
+                           when excluded.situacao = 'denegada' then 'denegada' else t.situacao end,
+      completa      = t.completa or excluded.completa,
+      manifestada_em = coalesce(t.manifestada_em, excluded.manifestada_em),
+      pdf           = t.pdf or excluded.pdf,
+      xml_consultado_em = greatest(t.xml_consultado_em, excluded.xml_consultado_em),
+      xml_fora_prazo = t.xml_fora_prazo or excluded.xml_fora_prazo
+    returning (xmax = 0) as nova
+  )
+  select count(*) filter (where nova) into v_novas from gravadas;
+
+  update public.xml_nfe_monitor set
+    ultimo_nsu = greatest(ultimo_nsu, coalesce(p_ultimo_nsu, 0)),
+    max_nsu = greatest(max_nsu, coalesce(p_max_nsu, 0)),
+    status = case when p_status in ('ok', 'erro', 'certificado') then p_status else 'ok' end,
+    mensagem = left(coalesce(p_mensagem, ''), 500),
+    ultima_consulta = now(),
+    ultima_nota_em = case when v_novas > 0 then now() else ultima_nota_em end,
+    proxima_consulta = case when coalesce(p_espera_minutos, 0) > 0 then now() + make_interval(mins => p_espera_minutos)
+                            else public.xml_nfe_proxima(org_id, now()) end,
+    iniciado_em = null, robo = null, tentativa_id = null
+  where id = p_id;
+  return v_novas;
+end $$;
+
+-- NF-e recebidas: confirmar a reserva antes de cada ciência e de cada gravação; devolver só com a tentativa vigente.
+create or replace function public.xml_nfe_confirmar(p_id uuid, p_tentativa uuid)
+returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  update public.xml_nfe_monitor m
+     set iniciado_em = clock_timestamp()
+   where m.id = p_id and m.status = 'processando' and m.ativo and p_tentativa is not null and m.tentativa_id = p_tentativa
+     and m.iniciado_em > clock_timestamp() - interval '90 minutes'
+     and exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo);
+  return found;
+end $$;
+
+create or replace function public.xml_nfe_devolver(p_id uuid, p_tentativa uuid)
+returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  update public.xml_nfe_monitor m
+     set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where m.id = p_id and m.status = 'processando' and p_tentativa is not null and m.tentativa_id = p_tentativa
+     and m.iniciado_em > clock_timestamp() - interval '90 minutes';
+  return found;
+end $$;
+
+-- Motivo de uma recusa, para que a entrega decida entre suspender (retomar depois) e descartar (Specs 02/04).
+-- null = tentativa vigente e escritório ativo.
+create or replace function public.xml_tarefa_motivo_recusa(p_tarefa uuid, p_tentativa uuid)
+returns text language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  return (select case
+           when t.id is null then 'inexistente'
+           when t.status = 'cancelado' then 'cancelada'
+           -- C10-P2-03: o escritório suspenso vem antes da tentativa. A reserva de um suspenso fica vencida até a
+           -- reativação (C-2), e a entrega precisa saber que deve segurar o pedido, não descartá-lo.
+           when not exists (select 1 from public.organizacoes o where o.id = t.org_id and o.ativo) then 'escritorio_inativo'
+           when t.status <> 'processando' or p_tentativa is null or t.tentativa_id is distinct from p_tentativa
+                or t.reserva_ate is null or t.reserva_ate <= clock_timestamp() then 'tentativa'
+         end
+    from (select 1) um left join public.xml_tarefas t on t.id = p_tarefa);
+end $$;
+
+revoke all on function public.xml_nfe_confirmar(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.xml_nfe_confirmar(uuid, uuid) to service_role;
+revoke all on function public.xml_nfe_devolver(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.xml_nfe_devolver(uuid, uuid) to service_role;
+revoke all on function public.xml_tarefa_motivo_recusa(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.xml_tarefa_motivo_recusa(uuid, uuid) to service_role;
+
+notify pgrst, 'reload schema';
+commit;
+
+-- Spec 01 (V1.0.0), R26: NF-e recebidas gravadas pela identidade do escritório (org_id + CNPJ), como NFC-e e emitidas.
+-- O robô deixa de montar a pasta pelo nome do escritório e recusa monitor sem org_id (não volta à árvore antiga).
+begin;
+
+drop function if exists public.xml_nfe_pegar_monitor(text, integer);
+create or replace function public.xml_nfe_pegar_monitor(p_robo text, p_max integer default 5)
+returns table (id uuid, cnpj text, nome text, codigo text, ciencia boolean, ultimo_nsu bigint, org_nome text,
+               certificado_cnpj text, pfx_cifrado text, senha_cifrada text, pendentes jsonb, tentativa_id uuid,
+               org_id uuid)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_ids uuid[];
+begin
+  update public.xml_nfe_monitor set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where status = 'processando' and iniciado_em < now() - interval '90 minutes';
+
+  update public.xml_nfe_monitor m set status = 'certificado', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Sem certificado A1 desta empresa (nem da matriz). Envie em Certificados.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8));
+
+  select array_agg(x.id) into v_ids from (
+    select m.id from public.xml_nfe_monitor m
+     where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+       and exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo)
+     order by m.proxima_consulta
+     limit greatest(1, least(p_max, 20))
+     for update of m skip locked) x;
+  if v_ids is null then return; end if;
+
+  update public.xml_nfe_monitor set status = 'processando', iniciado_em = now(), robo = p_robo, tentativa_id = gen_random_uuid() where xml_nfe_monitor.id = any(v_ids);
+
+  return query
+  select m.id, m.cnpj, m.nome, m.codigo, m.ciencia, m.ultimo_nsu, o.nome, c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+         coalesce((select jsonb_agg(jsonb_build_object('chave', n.chave, 'manifestada', f.manifestada)
+                                    order by n.xml_consultado_em nulls first, n.encontrada_em desc, n.chave)
+                     from (values (true), (false)) f(manifestada)
+                     cross join lateral (
+                       select n.chave, n.xml_consultado_em, n.encontrada_em from public.xml_nfe_notas n
+                        where n.org_id = m.org_id and n.cnpj = m.cnpj and not n.completa and n.situacao = 'autorizada'
+                          and not n.xml_fora_prazo and (n.manifestada_em is not null) = f.manifestada
+                          and n.encontrada_em > now() - interval '90 days'
+                        order by n.xml_consultado_em nulls first, n.encontrada_em desc, n.chave limit 100
+                     ) n), '[]'::jsonb), m.tentativa_id, m.org_id
+    from public.xml_nfe_monitor m
+    join public.organizacoes o on o.id = m.org_id
+    cross join lateral (
+      select c.cnpj, c.pfx_cifrado, c.senha_cifrada from public.xml_nfse_certificados c
+       where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8)
+       order by (c.cnpj = m.cnpj) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc
+       limit 1) c
+   where m.id = any(v_ids);
+end $$;
+revoke all on function public.xml_nfe_pegar_monitor(text, integer) from public, anon, authenticated;
+grant execute on function public.xml_nfe_pegar_monitor(text, integer) to service_role;
+
+notify pgrst, 'reload schema';
+commit;
+
+-- PO-78-28 (21/12/2026): "Suspensão em processamento". Suspender o escritório (ativo = false) bloqueia na hora o
+-- acesso e todo efeito de tarefa no banco; a parte do Drive (cópia periódica na VPS) só fica completa quando o robô
+-- confirma que nenhuma cópia está em curso e que a próxima já exclui o escritório. Até lá o portal mostra
+-- "Suspensão em processamento"; depois, "Suspenso". Reativar ou suspender de novo recomeça a confirmação.
+begin;
+
+alter table public.organizacoes add column if not exists suspensao_efetiva_em timestamptz;
+
+create or replace function public.organizacoes_suspensao_recomeca()
+returns trigger language plpgsql set search_path = pg_catalog, pg_temp as $$
+begin
+  if new.ativo or new.ativo is distinct from old.ativo then
+    new.suspensao_efetiva_em := null;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists organizacoes_suspensao_recomeca on public.organizacoes;
+create trigger organizacoes_suspensao_recomeca before update on public.organizacoes
+  for each row execute function public.organizacoes_suspensao_recomeca();
+
+create or replace function public.xml_confirmar_suspensoes(p_orgs uuid[])
+returns integer language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  v_n integer;
+begin
+  update public.organizacoes o set suspensao_efetiva_em = clock_timestamp()
+   where o.id = any(coalesce(p_orgs, '{}'::uuid[])) and not o.ativo and o.suspensao_efetiva_em is null;
+  get diagnostics v_n = row_count;
+  return v_n;
+end $$;
+revoke all on function public.xml_confirmar_suspensoes(uuid[]) from public, anon, authenticated;
+grant execute on function public.xml_confirmar_suspensoes(uuid[]) to service_role;
+
+notify pgrst, 'reload schema';
+commit;
+
+-- PO-78-28 (22/12/2026, revisor C, P3-A): a confirmação da suspensão vale só para a suspensão que o robô conferiu.
+-- Antes, reativar e suspender de novo entre a conferência e a gravação marcava "Suspenso" uma suspensão que ninguém
+-- conferiu. suspensa_em identifica cada suspensão; o robô a lê antes de conferir e a devolve ao confirmar.
+begin;
+
+alter table public.organizacoes add column if not exists suspensa_em timestamptz;
+
+create or replace function public.organizacoes_suspensao_recomeca()
+returns trigger language plpgsql set search_path = pg_catalog, pg_temp as $$
+begin
+  if new.ativo then
+    new.suspensao_efetiva_em := null;
+    new.suspensa_em := null;
+  elsif new.ativo is distinct from old.ativo then
+    new.suspensao_efetiva_em := null;
+    new.suspensa_em := clock_timestamp();
+  end if;
+  return new;
+end $$;
+
+drop function if exists public.xml_confirmar_suspensoes(uuid[]);
+create or replace function public.xml_confirmar_suspensoes(p_orgs uuid[], p_suspensas_em timestamptz[])
+returns integer language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  v_n integer;
+begin
+  if cardinality(p_orgs) is distinct from cardinality(p_suspensas_em) then
+    raise exception 'Cada escritório precisa da marca da sua suspensão.' using errcode = '22023';
+  end if;
+  -- "is not distinct from": escritório já suspenso antes desta migração não tem suspensa_em
+  update public.organizacoes o set suspensao_efetiva_em = clock_timestamp()
+    from unnest(p_orgs, p_suspensas_em) as c(id, suspensa_em)
+   where o.id = c.id and not o.ativo and o.suspensao_efetiva_em is null
+     and o.suspensa_em is not distinct from c.suspensa_em;
+  get diagnostics v_n = row_count;
+  return v_n;
+end $$;
+revoke all on function public.xml_confirmar_suspensoes(uuid[], timestamptz[]) from public, anon, authenticated;
+grant execute on function public.xml_confirmar_suspensoes(uuid[], timestamptz[]) to service_role;
+
+notify pgrst, 'reload schema';
+commit;
+
+-- >>> 20261223100000 (registro de entrega)
+-- PO-78-26 e PO-78-31 (Spec 02, D2): a entrega no Drive deixa de ocupar a vaga da coleta.
+-- Terminada a coleta, a tarefa passa a 'entregando', que nenhuma função de coleta reconhece: não vence, não volta à
+-- origem e não segura a próxima competência. Cada arquivo tem uma linha em xml_entregas até o Drive confirmar o conteúdo.
+-- Aplicar depois da 20261222100000 e antes do robô e do portal novos. O robô antigo continua no fluxo anterior.
+begin;
+
+alter table public.xml_tarefas drop constraint if exists xml_tarefas_status_check;
+alter table public.xml_tarefas add constraint xml_tarefas_status_check check (status in (
+  'pendente', 'processando', 'entregando', 'concluido', 'sem_notas', 'senha_invalida', 'certificado', 'erro', 'fora_do_ar', 'cancelado'));
+-- Resultado da coleta (situação, mensagem e detalhes) que passa a valer quando a última entrega é resolvida
+alter table public.xml_tarefas add column if not exists entrega_desfecho jsonb;
+-- PO-78-38: cancelada pela suspensão do escritório (20261224190000), e não por uma pessoa: o que já foi coletado é entregue
+alter table public.xml_tarefas add column if not exists suspensa_em timestamptz;
+
+create table if not exists public.xml_entregas (
+  id            uuid primary key default gen_random_uuid(),
+  org_id        uuid not null references public.organizacoes(id) on delete cascade,
+  ie            text not null,                     -- identidade da pasta: vale mesmo se a empresa for apagada e recriada
+  competencia   date not null,
+  servico       text not null,
+  caminho       text not null,                     -- relativo à raiz dos arquivos, igual no Drive
+  md5           text not null check (md5 ~ '^[0-9a-f]{32}$'),  -- o que o Drive informa para conferir os bytes
+  tamanho       bigint check (tamanho >= 0),
+  estado        text not null default 'pendente' check (estado in ('pendente', 'confirmada', 'conflito', 'cancelada')),
+  motivo        text not null default '',
+  md5_observado text,                              -- conteúdo diferente encontrado no Drive
+  criado_em     timestamptz not null default now(),
+  confirmada_em timestamptz,                       -- início da retenção de 60 dias (PO-78-24)
+  unique (org_id, caminho, md5),
+  check ((estado = 'confirmada') = (confirmada_em is not null))
+);
+create unique index if not exists xml_entregas_uma_pendente_idx on public.xml_entregas (org_id, caminho) where estado = 'pendente';
+create index if not exists xml_entregas_pasta_idx on public.xml_entregas (org_id, ie, competencia) where estado = 'pendente';
+
+-- As tarefas que exigem o arquivo: o mesmo arquivo pedido duas vezes é enviado uma vez
+create table if not exists public.xml_entrega_tarefas (
+  entrega_id uuid not null references public.xml_entregas(id) on delete cascade,
+  tarefa_id  uuid not null references public.xml_tarefas(id) on delete cascade,
+  primary key (tarefa_id, entrega_id)
+);
+create index if not exists xml_entrega_tarefas_entrega_idx on public.xml_entrega_tarefas (entrega_id);
+
+alter table public.xml_entregas enable row level security;
+alter table public.xml_entrega_tarefas enable row level security;
+drop policy if exists xml_entregas_ler on public.xml_entregas;
+create policy xml_entregas_ler on public.xml_entregas for select to authenticated
+  using (org_id = (select public.minha_org()) or (select public.sou_admin()));
+drop policy if exists xml_entrega_tarefas_ler on public.xml_entrega_tarefas;
+create policy xml_entrega_tarefas_ler on public.xml_entrega_tarefas for select to authenticated
+  using (exists (select 1 from public.xml_entregas e where e.id = entrega_id));
+-- Só as funções abaixo escrevem
+revoke all on public.xml_entregas, public.xml_entrega_tarefas from public, anon, authenticated, service_role;
+grant select on public.xml_entregas, public.xml_entrega_tarefas to authenticated, service_role;
+
+-- Agendamento ou tarefa apagados: a entrega que nenhuma tarefa em entrega exige não fica pendente para sempre, senão segura
+-- a fila da competência (a tarefa cancelada ou terminada que também a trouxe não vai enviar mais nada)
+create or replace function public.xml_entregas_sem_tarefa() returns trigger
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  update public.xml_entregas e set estado = 'cancelada', motivo = 'sem_tarefa'
+   where e.id in (select r.entrega_id from removidas r) and e.estado in ('pendente', 'conflito')
+     and not exists (select 1 from public.xml_entrega_tarefas v join public.xml_tarefas t on t.id = v.tarefa_id
+                      where v.entrega_id = e.id and t.status = 'entregando');
+  return null;
+end $$;
+drop trigger if exists xml_entregas_sem_tarefa on public.xml_entrega_tarefas;
+create trigger xml_entregas_sem_tarefa after delete on public.xml_entrega_tarefas
+  referencing old table as removidas for each statement execute function public.xml_entregas_sem_tarefa();
+
+-- Interna: escritório ativo e tarefa da tentativa informada, já travados. As funções de entrega de um mesmo escritório
+-- entram uma de cada vez (trava própria, que a fila de coleta nunca toma), e por isso não há espera cruzada entre elas.
+create or replace function public.xml_entrega_travar(p_tarefa uuid, p_tentativa uuid) returns public.xml_tarefas
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_org uuid; v_tarefa public.xml_tarefas;
+begin
+  select t.org_id into v_org from public.xml_tarefas t where t.id = p_tarefa;
+  if v_org is null or p_tentativa is null then return null; end if;
+  perform pg_advisory_xact_lock(hashtextextended('entrega:' || v_org::text, 0));
+  perform 1 from public.organizacoes o where o.id = v_org and o.ativo for share;
+  if not found then return null; end if;
+  select t.* into v_tarefa from public.xml_tarefas t where t.id = p_tarefa and t.tentativa_id = p_tentativa for update;
+  return v_tarefa;
+end $$;
+
+-- Interna: sem arquivo pendente nem em conflito, a tarefa recebe o resultado guardado da coleta.
+create or replace function public.xml_entrega_fechar(p_tarefa uuid) returns void
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  v_superados text[];
+  c_superado constant text := 'Um arquivo desta execução foi substituído por uma coleta mais nova da mesma competência.';
+begin
+  if exists (select 1 from public.xml_entrega_tarefas v join public.xml_entregas e on e.id = v.entrega_id
+              where v.tarefa_id = p_tarefa and e.estado in ('pendente', 'conflito')) then return; end if;
+  select array_agg(distinct e.servico) into v_superados
+    from public.xml_entrega_tarefas v join public.xml_entregas e on e.id = v.entrega_id
+   where v.tarefa_id = p_tarefa and e.estado = 'cancelada';
+  update public.xml_tarefas t
+     set status = case when v_superados is null then t.entrega_desfecho->>'status' else 'erro' end,
+         mensagem = case when v_superados is null then t.entrega_desfecho->>'mensagem' else c_superado end,
+         detalhes = (t.entrega_desfecho->'detalhes') || coalesce((
+           select jsonb_object_agg(s, coalesce(t.entrega_desfecho->'detalhes'->s, '{}'::jsonb)
+                    || jsonb_build_object('situacao', 'superado', 'mensagem', c_superado)) from unnest(v_superados) s), '{}'::jsonb),
+         concluido_em = clock_timestamp()
+   where t.id = p_tarefa and t.status = 'entregando';
+end $$;
+
+-- Fim da coleta: guarda o resultado, cria as entregas e libera a vaga, tudo na mesma transação. Repetir não duplica.
+-- Aceita a tentativa com o prazo vencido se ela ainda for a da tarefa: recusar faria consultar a origem de novo.
+create or replace function public.xml_entrega_registrar(p_tarefa uuid, p_tentativa uuid, p_campos jsonb, p_arquivos jsonb)
+returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_tarefa public.xml_tarefas; v_competencia date; v_detalhes jsonb;
+begin
+  if jsonb_typeof(p_campos) is distinct from 'object' or jsonb_typeof(p_arquivos) is distinct from 'array'
+     or (p_campos - array['status','mensagem','detalhes','pasta','qtd_xml']) <> '{}'::jsonb
+     or coalesce(p_campos->>'status', 'concluido') not in ('concluido', 'sem_notas', 'erro', 'fora_do_ar', 'certificado', 'senha_invalida') then
+    raise exception 'Campos inválidos no registro da entrega.' using errcode = '22023';
+  end if;
+  if exists (select 1 from jsonb_to_recordset(p_arquivos) a(servico text, caminho text, md5 text)
+              where coalesce(a.servico, '') = '' or coalesce(a.caminho, '') = '' or a.md5 is null)
+     or (select count(*) <> count(distinct a.caminho) from jsonb_to_recordset(p_arquivos) a(caminho text)) then
+    raise exception 'Lista de arquivos inválida no registro da entrega.' using errcode = '22023';
+  end if;
+
+  v_tarefa := public.xml_entrega_travar(p_tarefa, p_tentativa);
+  -- já registrada e só a resposta se perdeu: vale mesmo com o escritório suspenso nesse meio tempo (nada é enviado aqui)
+  if exists (select 1 from public.xml_tarefas t where t.id = p_tarefa and t.tentativa_id = p_tentativa
+                and t.entrega_desfecho is not null and t.status not in ('processando', 'cancelado')) then return true; end if;
+  if v_tarefa.id is null then return false; end if;
+  if v_tarefa.status <> 'processando' then return false; end if;
+  select a.data_inicio into v_competencia from public.xml_agendamentos a where a.id = v_tarefa.agendamento_id;
+
+  -- conteúdo novo no mesmo caminho: o anterior que ainda não chegou ao Drive não vai mais
+  update public.xml_entregas e set estado = 'cancelada', motivo = 'substituida'
+    from jsonb_to_recordset(p_arquivos) a(caminho text, md5 text)
+   where e.org_id = v_tarefa.org_id and e.caminho = a.caminho and e.md5 <> a.md5 and e.estado in ('pendente', 'conflito');
+
+  insert into public.xml_entregas as e (org_id, ie, competencia, servico, caminho, md5, tamanho)
+  select v_tarefa.org_id, v_tarefa.ie, v_competencia, a.servico, a.caminho, a.md5, a.tamanho
+    from jsonb_to_recordset(p_arquivos) a(servico text, caminho text, md5 text, tamanho bigint) order by a.caminho
+  on conflict (org_id, caminho, md5) do update
+     -- a confirmação do Drive vale por 1 hora: depois disso o arquivo pode ter sido apagado lá, e é conferido de novo
+     set estado = case when e.confirmada_em > clock_timestamp() - interval '1 hour' then 'confirmada' else 'pendente' end,
+         confirmada_em = case when e.confirmada_em > clock_timestamp() - interval '1 hour' then e.confirmada_em end,
+         ie = excluded.ie, competencia = excluded.competencia, servico = excluded.servico,
+         tamanho = excluded.tamanho, motivo = '', md5_observado = null;
+
+  insert into public.xml_entrega_tarefas (entrega_id, tarefa_id)
+  select e.id, p_tarefa from public.xml_entregas e join jsonb_to_recordset(p_arquivos) a(caminho text, md5 text)
+      on e.org_id = v_tarefa.org_id and e.caminho = a.caminho and e.md5 = a.md5
+  on conflict do nothing;
+
+  v_detalhes := coalesce(p_campos->'detalhes', '{}'::jsonb);
+  update public.xml_tarefas t
+     set status = 'entregando', reserva_ate = null, concluido_em = null,
+         entrega_desfecho = jsonb_build_object('status', coalesce(p_campos->>'status', 'concluido'),
+           'mensagem', coalesce(p_campos->>'mensagem', ''), 'detalhes', v_detalhes),
+         mensagem = coalesce(p_campos->>'mensagem', ''), pasta = coalesce(p_campos->>'pasta', t.pasta),
+         qtd_xml = coalesce((p_campos->>'qtd_xml')::integer, t.qtd_xml),
+         detalhes = v_detalhes || coalesce((
+           select jsonb_object_agg(s.servico, coalesce(v_detalhes->s.servico, '{}'::jsonb)
+                    || '{"situacao": "aguardando_drive", "mensagem": ""}'::jsonb)
+             from (select distinct a.servico from jsonb_to_recordset(p_arquivos) a(servico text)) s), '{}'::jsonb)
+   where t.id = p_tarefa;
+  perform public.xml_entrega_fechar(p_tarefa); -- nada a enviar, ou tudo confirmado há pouco
+  return true;
+end $$;
+
+-- Pergunta feita antes de cada arquivo: escritório ativo e tarefa ainda em entrega. Sem "true", nada é publicado.
+create or replace function public.xml_entrega_autorizar(p_tarefa uuid, p_tentativa uuid)
+returns boolean language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  return exists (select 1 from public.xml_tarefas t join public.organizacoes o on o.id = t.org_id and o.ativo
+                  where t.id = p_tarefa and t.tentativa_id = p_tentativa and t.status = 'entregando');
+end $$;
+
+-- O que o Drive informou para o arquivo. Conteúdo igual confirma; diferente vira conflito, sem sobrescrever. Resolvido
+-- o último arquivo, fecha todas as tarefas que o exigiam. Devolve true só com o conteúdo confirmado.
+create or replace function public.xml_entrega_confirmar(p_tarefa uuid, p_tentativa uuid, p_caminho text, p_md5 text)
+returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_tarefa public.xml_tarefas; v_entrega public.xml_entregas; v_outra record;
+begin
+  v_tarefa := public.xml_entrega_travar(p_tarefa, p_tentativa);
+  if v_tarefa.id is null then return false; end if;
+  select e.* into v_entrega from public.xml_entrega_tarefas v join public.xml_entregas e on e.id = v.entrega_id
+   where v.tarefa_id = p_tarefa and e.caminho = p_caminho for update of e;
+  if v_entrega.id is null then return false; end if;
+  if v_tarefa.status = 'entregando' and v_entrega.estado = 'cancelada' then
+    perform public.xml_entrega_fechar(p_tarefa); -- substituído por coleta mais nova
+    return false;
+  end if;
+  if v_tarefa.status <> 'entregando' then
+    return v_entrega.estado = 'confirmada' and v_entrega.md5 = p_md5; -- resposta anterior perdida
+  end if;
+  if v_entrega.md5 is distinct from p_md5 then
+    update public.xml_entregas e set estado = 'conflito', confirmada_em = null, motivo = 'conteudo_diferente_no_drive',
+           md5_observado = p_md5 where e.id = v_entrega.id;
+    return false;
+  end if;
+  update public.xml_entregas e set estado = 'confirmada', confirmada_em = coalesce(e.confirmada_em, clock_timestamp()),
+         motivo = '', md5_observado = null where e.id = v_entrega.id;
+  for v_outra in select t.id from public.xml_entrega_tarefas v join public.xml_tarefas t on t.id = v.tarefa_id
+                  where v.entrega_id = v_entrega.id and t.status = 'entregando' order by t.id for update of t loop
+    -- o serviço que terminou já aparece com o resultado da coleta, sem esperar os outros
+    update public.xml_tarefas t set detalhes = jsonb_set(t.detalhes, array[v_entrega.servico],
+             coalesce(t.entrega_desfecho->'detalhes'->v_entrega.servico, '{}'::jsonb))
+     where t.id = v_outra.id and not exists (
+       select 1 from public.xml_entrega_tarefas v join public.xml_entregas e on e.id = v.entrega_id
+        where v.tarefa_id = t.id and e.servico = v_entrega.servico and e.estado in ('pendente', 'conflito', 'cancelada'));
+    perform public.xml_entrega_fechar(v_outra.id);
+  end loop;
+  return true;
+end $$;
+
+-- Aviso que a equipe vê enquanto a entrega não termina. Com o caminho, o arquivo local não serve mais (ausente ou
+-- alterado): fica em conflito e nunca é dado como entregue.
+create or replace function public.xml_entrega_anotar(p_tarefa uuid, p_tentativa uuid, p_mensagem text, p_caminho text default null)
+returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_tarefa public.xml_tarefas; v_detalhes jsonb;
+begin
+  v_tarefa := public.xml_entrega_travar(p_tarefa, p_tentativa);
+  if v_tarefa.id is null or v_tarefa.status <> 'entregando' then return false; end if;
+  update public.xml_entregas e set estado = 'conflito', motivo = 'arquivo_local_indisponivel'
+    from public.xml_entrega_tarefas v
+   where v.tarefa_id = p_tarefa and e.id = v.entrega_id and e.caminho = p_caminho and e.estado = 'pendente';
+  select v_tarefa.detalhes || coalesce(jsonb_object_agg(s.servico,
+           coalesce(v_tarefa.detalhes->s.servico, '{}'::jsonb) || jsonb_build_object('mensagem', left(p_mensagem, 500))), '{}'::jsonb)
+    into v_detalhes
+    from (select distinct e.servico from public.xml_entrega_tarefas v join public.xml_entregas e on e.id = v.entrega_id
+           where v.tarefa_id = p_tarefa and e.estado in ('pendente', 'conflito')
+             and (p_caminho is null or e.caminho = p_caminho)) s;
+  update public.xml_tarefas t set mensagem = left(p_mensagem, 500), detalhes = v_detalhes
+   where t.id = p_tarefa and (t.mensagem, t.detalhes) is distinct from (left(p_mensagem, 500), v_detalhes);
+  perform public.xml_entrega_fechar(p_tarefa); -- substituído por coleta mais nova: nada mais a esperar
+  return true;
+end $$;
+
+-- Cancelar alcança também o que está sendo entregue. O que o Drive já confirmou não é apagado.
+create or replace function public.xml_cancelar_agendamento(p_id uuid) returns integer
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare n integer; v_org uuid;
+begin
+  select a.org_id into v_org from public.xml_agendamentos a
+   where a.id = p_id and (a.org_id = (select public.minha_org()) or public.sou_admin());
+  if v_org is null then return 0; end if;
+  perform pg_advisory_xact_lock(hashtextextended('entrega:' || v_org::text, 0));
+  update public.xml_tarefas t set status = 'cancelado', concluido_em = now(), mensagem = 'Cancelado pelo usuário.'
+   where t.agendamento_id = p_id and t.org_id = v_org and t.status in ('pendente', 'entregando');
+  get diagnostics n = row_count;
+  update public.xml_entregas e set estado = 'cancelada', motivo = 'pedido_cancelado'
+   where e.estado in ('pendente', 'conflito')
+     and exists (select 1 from public.xml_entrega_tarefas v join public.xml_tarefas t on t.id = v.tarefa_id
+                  where v.entrega_id = e.id and t.agendamento_id = p_id)
+     and not exists (select 1 from public.xml_entrega_tarefas v join public.xml_tarefas t on t.id = v.tarefa_id
+                      where v.entrega_id = e.id and t.status = 'entregando');
+  return n;
+end $$;
+
+-- Coleta nova da mesma empresa, serviço e competência espera os arquivos anteriores chegarem ao Drive.
+create or replace function public.xml_atf_reservar_lote(p_robo text, p_login text default '', p_max integer default 15)
+returns table (id uuid, ie text, cnpj text, nome text, codigo text, tipos text[], data_inicio date, data_fim date,
+               login_atf text, senha_cifrada text, org_id uuid, org_nome text, tentativa_id uuid)
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+#variable_conflict use_column
+begin
+  -- Fila por escritório: quem escolhe tarefas entra um de cada vez, para que duas chamadas simultâneas não reservem o mesmo escritório.
+  perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));
+  update public.xml_tarefas t set status = 'pendente', iniciado_em = null, robo = null, tentativa_id = null, reserva_ate = null
+    from public.xml_agendamentos a, public.organizacoes o
+   where t.agendamento_id = a.id and a.origem = 'sefaz' and o.id = t.org_id and o.ativo
+     and t.status = 'processando' and coalesce(t.reserva_ate, t.iniciado_em + interval '90 minutes') <= statement_timestamp();
+
+  update public.xml_tarefas t set status = 'erro', concluido_em = now(),
+         mensagem = 'Empresa, agendamento ou acesso do ATF incompatível com a organização da tarefa.'
+    from public.xml_agendamentos a, public.organizacoes o
+   where t.agendamento_id = a.id and a.origem = 'sefaz' and o.id = t.org_id and o.ativo
+     and t.status = 'pendente' and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp())
+     and (a.org_id <> t.org_id or t.nfse_empresa_id is not null or not exists (
+       select 1 from public.xml_empresas e
+       join public.xml_acessos c on c.id = e.acesso_id and c.org_id = e.org_id
+       where e.id = t.empresa_id and e.org_id = t.org_id and e.ie = t.ie
+     ));
+
+  perform public.xml_mei_limpar_fila();
+
+  -- Escolhe um acesso e um período exato. SKIP LOCKED pula tarefas já travadas por outra sessão.
+  return query
+  with grupo as (
+    select c.id as acesso_id, a.data_inicio, a.data_fim
+      from public.xml_tarefas t
+      join public.xml_agendamentos a on a.id = t.agendamento_id and a.org_id = t.org_id
+      join public.organizacoes o on o.id = t.org_id and o.ativo
+      join public.xml_empresas e on e.id = t.empresa_id and e.org_id = t.org_id and e.ie = t.ie
+      join public.xml_acessos c on c.id = e.acesso_id and c.org_id = t.org_id
+     where t.status = 'pendente' and a.origem = 'sefaz' and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp())
+       and t.nfse_empresa_id is null
+       -- a pasta desta empresa, serviço e competência ainda tem arquivo a caminho do Drive: a coleta nova espera
+       and not exists (select 1 from public.xml_entregas x
+                        where x.org_id = t.org_id and x.ie = t.ie and x.competencia = a.data_inicio
+                          and x.estado = 'pendente'
+                          and (x.servico = any(t.tipos) or ('cte' = any(t.tipos) and x.servico in ('cte_rem', 'cte_dest'))))
+       and not exists (select 1 from public.xml_tarefas p
+                        where p.org_id = t.org_id and p.status = 'processando'
+                          and coalesce(p.reserva_ate, p.iniciado_em + interval '90 minutes') > statement_timestamp())
+     order by (c.login is not distinct from nullif(p_login, '')) desc, a.executar_em, t.criado_em, t.id
+     limit 1 for update of t skip locked
+  ), lote as (
+    select t.id, t.ie, e.cnpj, t.nome, t.codigo, t.tipos, a.data_inicio, a.data_fim,
+           c.login, c.senha_cifrada, t.org_id, o.nome as org_nome, a.executar_em, t.criado_em
+      from grupo g
+      join public.xml_acessos c on c.id = g.acesso_id
+      join public.xml_empresas e on e.acesso_id = c.id and e.org_id = c.org_id
+      join public.xml_tarefas t on t.empresa_id = e.id and t.org_id = e.org_id and t.ie = e.ie
+      join public.xml_agendamentos a on a.id = t.agendamento_id and a.org_id = t.org_id
+      join public.organizacoes o on o.id = t.org_id and o.ativo
+     where t.status = 'pendente' and a.origem = 'sefaz' and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp())
+       and t.nfse_empresa_id is null and a.data_inicio = g.data_inicio and a.data_fim = g.data_fim
+       -- a pasta desta empresa, serviço e competência ainda tem arquivo a caminho do Drive: a coleta nova espera
+       and not exists (select 1 from public.xml_entregas x
+                        where x.org_id = t.org_id and x.ie = t.ie and x.competencia = a.data_inicio
+                          and x.estado = 'pendente'
+                          and (x.servico = any(t.tipos) or ('cte' = any(t.tipos) and x.servico in ('cte_rem', 'cte_dest'))))
+     order by a.executar_em, t.criado_em, t.id
+     limit greatest(1, least(p_max, 50))
+     for update of t skip locked for share of a, o, e, c
+  ), retiradas as (
+    update public.xml_tarefas t set status = 'processando', iniciado_em = statement_timestamp(), robo = p_robo,
+           tentativa_id = gen_random_uuid(), reserva_ate = statement_timestamp() + interval '90 minutes',
+           tentar_novamente_em = null
+      from lote l where t.id = l.id returning t.id, t.tentativa_id
+  )
+  select l.id, l.ie, l.cnpj, l.nome, l.codigo, l.tipos, l.data_inicio, l.data_fim,
+         l.login, l.senha_cifrada, l.org_id, l.org_nome, r.tentativa_id
+    from lote l join retiradas r on r.id = l.id
+   order by l.executar_em, l.criado_em, l.id;
+end $$;
+
+-- Pedido em entrega também conta como repetido nos 30 minutos.
+create or replace function public.xml_agendar_periodo(p_org uuid, p_criado_por uuid, p_inicio date, p_fim date,
+  p_executar timestamptz, p_origem text, p_nome text, p_empresas jsonb, p_certificado uuid default null)
+returns uuid[] language plpgsql security invoker set search_path = public as $$
+declare v_mes date; v_ag uuid; v_ids uuid[]:='{}'; v_item record; v_total int; v_inseridas int;
+begin
+  -- duas sessões do mesmo escritório não passam juntas pela checagem de repetição
+  perform pg_advisory_xact_lock(hashtextextended('agendar:' || coalesce(p_org::text, ''), 0));
+  if p_origem is null or p_origem not in ('sefaz','nfse') or p_inicio is null or p_fim is null
+    or extract(day from p_inicio)<>1 or extract(day from p_fim)<>1 or p_inicio>p_fim
+    or p_inicio < (case when p_origem='nfse' then date '2023-01-01' else date '2006-01-01' end)
+    or p_fim>date_trunc('month',now() at time zone 'America/Sao_Paulo')::date then raise exception 'Período inválido'; end if;
+  if not exists(select 1 from public.organizacoes where id=p_org and ativo) then raise exception 'Escritório inativo'; end if;
+  if p_empresas is null or jsonb_typeof(p_empresas)<>'array' or jsonb_array_length(p_empresas)=0 then raise exception 'Escolha as empresas'; end if;
+  v_total:=jsonb_array_length(p_empresas);
+  if (select count(distinct x.id) from jsonb_to_recordset(p_empresas) x(id uuid,tipos text[]))<>v_total then raise exception 'Empresas repetidas'; end if;
+  for v_item in select * from jsonb_to_recordset(p_empresas) x(id uuid,tipos text[]) loop
+    if v_item.id is null or coalesce(cardinality(v_item.tipos),0)=0 or array_position(v_item.tipos,null) is not null then raise exception 'Serviços inválidos'; end if;
+    if p_origem='sefaz' then
+      if not exists(select 1 from public.xml_empresas where id=v_item.id and org_id=p_org)
+        or not(v_item.tipos <@ array['nfe_saida','nfe_entrada','nfce','cte','faturas','extrato','omissao','certidao','cartao','mei']) then raise exception 'Empresa ou serviço SEFAZ inválido'; end if;
+    else
+      if not exists(select 1 from public.xml_nfse_empresas where id=v_item.id and org_id=p_org)
+        or not(v_item.tipos <@ array['nfse_emitidas','nfse_recebidas','nfse_pdf','nfse_retencoes']) then raise exception 'Empresa ou serviço NFS-e inválido'; end if;
+    end if;
+  end loop;
+  if p_certificado is not null and (p_origem<>'nfse' or not exists(select 1 from public.xml_nfse_certificados where id=p_certificado and org_id=p_org)) then raise exception 'Certificado inválido'; end if;
+  for v_mes in select d::date from generate_series(p_inicio,p_fim,interval '1 month') d loop
+    if exists (select 1 from public.xml_agendamentos g
+                where g.org_id = p_org and g.origem = p_origem and g.competencia = v_mes and g.criado_em > now() - interval '30 minutes'
+                  and exists (select 1 from public.xml_tarefas t where t.agendamento_id = g.id and t.status in ('pendente', 'processando', 'entregando'))
+                  and not exists (select 1 from jsonb_to_recordset(p_empresas) x(id uuid, tipos text[])
+                                   where not exists (select 1 from public.xml_tarefas t
+                                                      where t.agendamento_id = g.id and t.status in ('pendente', 'processando', 'entregando')
+                                                        and coalesce(t.empresa_id, t.nfse_empresa_id) = x.id and t.tipos @> x.tipos))) then
+      raise exception 'Pedido repetido: já existe um pedido igual feito há menos de 30 minutos. Cancele o anterior para pedir de novo.';
+    end if;
+    insert into public.xml_agendamentos(org_id,criado_por,competencia,executar_em,total,origem,nome_arquivo,certificado_id)
+      values(p_org,p_criado_por,v_mes,coalesce(p_executar,now()),v_total,p_origem,left(coalesce(p_nome,''),200),p_certificado) returning id into v_ag;
+    if p_origem='sefaz' then
+      insert into public.xml_tarefas(org_id,agendamento_id,empresa_id,ie,nome,codigo,tipos)
+        select p_org,v_ag,e.id,e.ie,e.nome,e.codigo,x.tipos from jsonb_to_recordset(p_empresas) x(id uuid,tipos text[])
+          join public.xml_empresas e on e.id=x.id and e.org_id=p_org;
+    else
+      insert into public.xml_tarefas(org_id,agendamento_id,nfse_empresa_id,ie,nome,codigo,tipos)
+        select p_org,v_ag,e.id,e.cnpj,e.nome,e.codigo,x.tipos from jsonb_to_recordset(p_empresas) x(id uuid,tipos text[])
+          join public.xml_nfse_empresas e on e.id=x.id and e.org_id=p_org;
+    end if;
+    get diagnostics v_inseridas = row_count;
+    if v_inseridas<>v_total then raise exception 'Cadastro de empresas alterado durante o agendamento; tente novamente'; end if;
+    v_ids:=array_append(v_ids,v_ag);
+  end loop;
+  return v_ids;
+end $$;
+
+-- 'entregue': a entrega terminou e só a resposta se perdeu; o robô pode apagar o pedido local.
+-- 'suspensa': a suspensão cancelou a coleta e o escritório já foi liberado. O robô não coleta mais, mas ainda pode registrar o
+-- que esta tentativa, ou a que venceu antes da suspensão, já tinha terminado.
+create or replace function public.xml_tarefa_motivo_recusa(p_tarefa uuid, p_tentativa uuid)
+returns text language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  return (select case
+           when t.id is null then 'inexistente'
+           when t.status = 'cancelado' and t.suspensa_em is not null then case
+             when t.tentativa_id is not null and t.tentativa_id is distinct from p_tentativa then 'tentativa'
+             when t.entrega_desfecho is not null then 'entregue'
+             when exists (select 1 from public.organizacoes o where o.id = t.org_id and o.ativo) then 'suspensa'
+             else 'escritorio_inativo' end
+           when t.status = 'cancelado' then 'cancelada'
+           -- C10-P2-03: o escritório suspenso vem antes da tentativa. A reserva de um suspenso fica vencida até a
+           -- reativação (C-2), e a entrega precisa saber que deve segurar o pedido, não descartá-lo.
+           when not exists (select 1 from public.organizacoes o where o.id = t.org_id and o.ativo) then 'escritorio_inativo'
+           when t.status = 'entregando' and t.tentativa_id = p_tentativa then null
+           when t.entrega_desfecho is not null and t.tentativa_id = p_tentativa then 'entregue'
+           when t.status <> 'processando' or p_tentativa is null or t.tentativa_id is distinct from p_tentativa
+                or t.reserva_ate is null or t.reserva_ate <= clock_timestamp() then 'tentativa'
+         end
+    from (select 1) um left join public.xml_tarefas t on t.id = p_tarefa);
+end $$;
+
+-- O faturamento e a indicação de MEI valem quando a coleta termina, sem esperar o Drive, e uma vez só.
+create or replace function public.xml_mei_nfse_da_tarefa() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_cnpj text; v_comp date; v_mes jsonb; v_data date; v_inicio timestamptz;
+begin
+  if new.nfse_empresa_id is null or new.status not in ('entregando', 'concluido', 'sem_notas')
+     or old.status = 'entregando' -- já gravado no registro da entrega: a hora é a da consulta, não a do Drive
+    
+     or not (new.detalhes ? 'mei_nfse') then return new; end if;
+  select e.cnpj, a.competencia into v_cnpj, v_comp
+    from public.xml_nfse_empresas e join public.xml_agendamentos a on a.id = new.agendamento_id
+    where e.id = new.nfse_empresa_id and e.org_id = new.org_id and a.org_id = new.org_id and a.origem = 'nfse';
+  if v_cnpj is null then raise exception 'Vínculo NFS-e inválido'; end if;
+  -- Dados são guardados mesmo antes da marcação manual; só entram na carteira quando o CNPJ é acompanhado.
+  v_inicio := coalesce(new.iniciado_em, new.criado_em);
+  for v_mes in select value from jsonb_array_elements(new.detalhes->'mei_nfse'->'meses') loop
+    v_data := (v_mes->>'competencia')::date;
+    if extract(day from v_data) <> 1 or extract(year from v_data) <> extract(year from v_comp) or v_data > v_comp then
+      raise exception 'Competência NFS-e fora do agendamento';
+    end if;
+    insert into public.xml_mei_nfse_meses as m (org_id, cnpj, competencia, valor, quantidade, tarefa_id, iniciado_em, consultado_em)
+    values (new.org_id, v_cnpj, v_data, (v_mes->>'valor')::numeric, (v_mes->>'quantidade')::integer,
+            new.id, v_inicio, coalesce(new.concluido_em, now()))
+    on conflict (org_id, cnpj, competencia) do update set
+      valor = excluded.valor, quantidade = excluded.quantidade, tarefa_id = excluded.tarefa_id,
+      iniciado_em = excluded.iniciado_em, consultado_em = excluded.consultado_em
+    where excluded.iniciado_em >= m.iniciado_em; -- retorno atrasado não sobrescreve uma consulta mais nova
+  end loop;
+  return new;
+end $$;
+
+create or replace function public.xml_mei_indicacao_xml() returns trigger
+language plpgsql security invoker set search_path=public as $$
+begin
+  if new.status in ('entregando','concluido','sem_notas') and new.detalhes @> '{"mei_nfse":{"detectado_no_xml":true}}'::jsonb
+    and not coalesce(old.detalhes @> '{"mei_nfse":{"detectado_no_xml":true}}'::jsonb,false)
+    and new.ie ~ '^[0-9]{14}$' then perform public.xml_mei_enfileirar(new.org_id,new.ie,'indicacao'); end if;
+  return new;
+end $$;
+
+revoke all on function public.xml_entregas_sem_tarefa() from public, anon, authenticated, service_role;
+revoke all on function public.xml_entrega_travar(uuid, uuid) from public, anon, authenticated, service_role;
+revoke all on function public.xml_entrega_fechar(uuid) from public, anon, authenticated, service_role;
+revoke all on function public.xml_entrega_registrar(uuid, uuid, jsonb, jsonb) from public, anon, authenticated;
+revoke all on function public.xml_entrega_autorizar(uuid, uuid) from public, anon, authenticated;
+revoke all on function public.xml_entrega_confirmar(uuid, uuid, text, text) from public, anon, authenticated;
+revoke all on function public.xml_entrega_anotar(uuid, uuid, text, text) from public, anon, authenticated;
+grant execute on function public.xml_entrega_registrar(uuid, uuid, jsonb, jsonb) to service_role;
+grant execute on function public.xml_entrega_autorizar(uuid, uuid) to service_role;
+grant execute on function public.xml_entrega_confirmar(uuid, uuid, text, text) to service_role;
+grant execute on function public.xml_entrega_anotar(uuid, uuid, text, text) to service_role;
+
+notify pgrst, 'reload schema';
+commit;
+
+-- >>> 20261224100000 (fila, pausa e repetição)
+-- Spec 02, D1, D3, D4 e D5: uma reserva por pedido, pedido repetido, pausar/cancelar em coleta e repetição automática.
+-- Desenho: docs/engineering/V1.0.0-SPEC02-DESENHO.md. Aplicar depois da 20261223100000, na ordem banco, robô, portal.
+-- O robô antigo não conhece a pausa nas funções antigas de reserva: só libere o portal com o robô novo ligado.
+begin;
+
+alter table public.xml_agendamentos add column if not exists pausado_em timestamptz;
+-- Só pedidos feitos depois desta migração se repetem sozinhos. Os que estiverem em curso não, nem com 15 erros ou mais:
+-- neles, "Reprocessar erros" continua valendo
+alter table public.xml_agendamentos add column if not exists repete_erros boolean not null default false;
+alter table public.xml_agendamentos alter column repete_erros set default true;
+
+-- Tentativa cancelada que o robô ainda não confirmou ter largado: a tela mostra "Cancelando" até lá ou até o prazo
+alter table public.xml_tarefas add column if not exists parada_tentativa uuid;
+alter table public.xml_tarefas add column if not exists parada_ate timestamptz;
+-- Primeira vez que a caixa do ATF estava ocupada para esta tarefa: limita a espera
+alter table public.xml_tarefas add column if not exists adiada_desde timestamptz;
+
+create or replace function public.xml_atf_reservar_lote(p_robo text, p_login text default '', p_max integer default 15)
+returns table (id uuid, ie text, cnpj text, nome text, codigo text, tipos text[], data_inicio date, data_fim date,
+               login_atf text, senha_cifrada text, org_id uuid, org_nome text, tentativa_id uuid)
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+#variable_conflict use_column
+begin
+  -- Fila por escritório: quem escolhe tarefas entra um de cada vez, para que duas chamadas simultâneas não reservem o mesmo escritório.
+  perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));
+  update public.xml_tarefas t set status = 'pendente', iniciado_em = null, robo = null, tentativa_id = null, reserva_ate = null
+    from public.xml_agendamentos a, public.organizacoes o
+   where t.agendamento_id = a.id and a.origem = 'sefaz' and o.id = t.org_id and o.ativo
+     and t.status = 'processando' and coalesce(t.reserva_ate, t.iniciado_em + interval '90 minutes') <= statement_timestamp();
+
+  update public.xml_tarefas t set status = 'erro', concluido_em = now(),
+         mensagem = 'Empresa, agendamento ou acesso do ATF incompatível com a organização da tarefa.'
+    from public.xml_agendamentos a, public.organizacoes o
+   where t.agendamento_id = a.id and a.origem = 'sefaz' and o.id = t.org_id and o.ativo
+     and t.status = 'pendente' and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp())
+     and (a.org_id <> t.org_id or t.nfse_empresa_id is not null or not exists (
+       select 1 from public.xml_empresas e
+       join public.xml_acessos c on c.id = e.acesso_id and c.org_id = e.org_id
+       where e.id = t.empresa_id and e.org_id = t.org_id and e.ie = t.ie
+     ));
+
+  perform public.xml_mei_limpar_fila();
+
+  -- Escolhe um acesso e um pedido (Spec 02, D1): dois pedidos juntos repetiriam a mesma empresa na rodada. SKIP LOCKED pula tarefas já travadas por outra sessão.
+  return query
+  with grupo as (
+    select c.id as acesso_id, a.id as agendamento_id
+      from public.xml_tarefas t
+      join public.xml_agendamentos a on a.id = t.agendamento_id and a.org_id = t.org_id
+      join public.organizacoes o on o.id = t.org_id and o.ativo
+      join public.xml_empresas e on e.id = t.empresa_id and e.org_id = t.org_id and e.ie = t.ie
+      join public.xml_acessos c on c.id = e.acesso_id and c.org_id = t.org_id
+     where t.status = 'pendente' and a.origem = 'sefaz' and a.pausado_em is null and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp())
+       and t.nfse_empresa_id is null
+       -- a pasta desta empresa, serviço e competência ainda tem arquivo a caminho do Drive: a coleta nova espera
+       and not exists (select 1 from public.xml_entregas x
+                        where x.org_id = t.org_id and x.ie = t.ie and x.competencia = a.data_inicio
+                          and x.estado = 'pendente'
+                          and (x.servico = any(t.tipos) or ('cte' = any(t.tipos) and x.servico in ('cte_rem', 'cte_dest'))))
+       and not exists (select 1 from public.xml_tarefas p
+                        where p.org_id = t.org_id and p.status = 'processando'
+                          and coalesce(p.reserva_ate, p.iniciado_em + interval '90 minutes') > statement_timestamp())
+     order by (c.login is not distinct from nullif(p_login, '')) desc, a.executar_em, t.criado_em, t.id
+     limit 1 for update of t skip locked
+  ), lote as (
+    select t.id, t.ie, e.cnpj, t.nome, t.codigo, t.tipos, a.data_inicio, a.data_fim,
+           c.login, c.senha_cifrada, t.org_id, o.nome as org_nome, a.executar_em, t.criado_em
+      from grupo g
+      join public.xml_acessos c on c.id = g.acesso_id
+      join public.xml_empresas e on e.acesso_id = c.id and e.org_id = c.org_id
+      join public.xml_tarefas t on t.empresa_id = e.id and t.org_id = e.org_id and t.ie = e.ie
+      join public.xml_agendamentos a on a.id = t.agendamento_id and a.org_id = t.org_id
+      join public.organizacoes o on o.id = t.org_id and o.ativo
+     where t.status = 'pendente' and a.origem = 'sefaz' and a.pausado_em is null and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp())
+       and t.nfse_empresa_id is null and a.id = g.agendamento_id
+       -- a pasta desta empresa, serviço e competência ainda tem arquivo a caminho do Drive: a coleta nova espera
+       and not exists (select 1 from public.xml_entregas x
+                        where x.org_id = t.org_id and x.ie = t.ie and x.competencia = a.data_inicio
+                          and x.estado = 'pendente'
+                          and (x.servico = any(t.tipos) or ('cte' = any(t.tipos) and x.servico in ('cte_rem', 'cte_dest'))))
+     order by a.executar_em, t.criado_em, t.id
+     limit greatest(1, least(p_max, 50))
+     for update of t skip locked for share of a, o, e, c
+  ), retiradas as (
+    update public.xml_tarefas t set status = 'processando', iniciado_em = statement_timestamp(), robo = p_robo,
+           tentativa_id = gen_random_uuid(), reserva_ate = statement_timestamp() + interval '90 minutes',
+           tentar_novamente_em = null, detalhes = '{}'::jsonb
+      from lote l where t.id = l.id returning t.id, t.tentativa_id
+  )
+  select l.id, l.ie, l.cnpj, l.nome, l.codigo, l.tipos, l.data_inicio, l.data_fim,
+         l.login, l.senha_cifrada, l.org_id, l.org_nome, r.tentativa_id
+    from lote l join retiradas r on r.id = l.id
+   order by l.executar_em, l.criado_em, l.id;
+end $$;
+
+create or replace function public.xml_nfse_reservar_lote(p_robo text, p_max integer default 10)
+returns table (id uuid, cnpj text, nome text, codigo text, tipos text[], data_inicio date, data_fim date,
+               certificado_cnpj text, pfx_cifrado text, senha_cifrada text, org_id uuid, org_nome text, procurador boolean, mei boolean, mei_bloqueado boolean,
+               tentativa_id uuid)
+-- Executa com as permissões do proprietário. A concessão ao serviço limita quem pode chamar.
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+#variable_conflict use_column
+begin
+  -- Fila por escritório: quem escolhe tarefas entra um de cada vez, para que duas chamadas simultâneas não reservem o mesmo escritório.
+  perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));
+  update public.xml_tarefas t set status = 'pendente', iniciado_em = null, robo = null, tentativa_id = null, reserva_ate = null
+    from public.xml_agendamentos a, public.organizacoes o
+   where t.agendamento_id = a.id and a.origem = 'nfse' and o.id = t.org_id and o.ativo
+     and t.status = 'processando' and coalesce(t.reserva_ate, t.iniciado_em + interval '90 minutes') <= statement_timestamp();
+
+  update public.xml_tarefas t set status = 'erro', concluido_em = now(),
+         mensagem = 'Empresa ou agendamento da NFS-e incompatível com a organização da tarefa.'
+    from public.xml_agendamentos a, public.organizacoes o
+   where t.agendamento_id = a.id and a.origem = 'nfse' and o.id = t.org_id and o.ativo
+     and t.status = 'pendente' and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp())
+     and (a.org_id <> t.org_id or t.empresa_id is not null or not exists (
+       select 1 from public.xml_nfse_empresas e
+       where e.id = t.nfse_empresa_id and e.org_id = t.org_id and e.cnpj = t.ie
+     ));
+
+  update public.xml_tarefas t set status = 'certificado', concluido_em = now(),
+         mensagem = 'Sem certificado A1 autorizado da empresa, matriz ou procurador nesta organização.'
+    from public.xml_agendamentos a, public.organizacoes o, public.xml_nfse_empresas e
+   where t.agendamento_id = a.id and a.org_id = t.org_id and a.origem = 'nfse' and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp())
+     and o.id = t.org_id and o.ativo and t.empresa_id is null and t.status = 'pendente'
+     and e.id = t.nfse_empresa_id and e.org_id = t.org_id and e.cnpj = t.ie
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = t.org_id and (a.certificado_id is null or c.id = a.certificado_id)
+                        and ((length(c.cnpj) = 14 and left(c.cnpj, 8) = left(e.cnpj, 8)) or c.procurador));
+
+  -- Reserva e credenciais saem das mesmas linhas. Os bloqueios mantêm os vínculos durante a operação.
+  return query
+  with lote as (
+    select t.id, e.cnpj, t.nome, t.codigo, t.tipos, a.data_inicio, a.data_fim, c.cnpj as certificado_cnpj,
+           c.pfx_cifrado, c.senha_cifrada, t.org_id, o.nome as org_nome, c.procurador,
+           a.competencia, a.executar_em, t.criado_em
+      from public.xml_tarefas t
+      join public.xml_agendamentos a on a.id = t.agendamento_id and a.org_id = t.org_id
+      join public.organizacoes o on o.id = t.org_id and o.ativo
+      join public.xml_nfse_empresas e on e.id = t.nfse_empresa_id and e.org_id = t.org_id and e.cnpj = t.ie
+      cross join lateral (
+        select c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+               (c.cnpj <> e.cnpj and not (length(c.cnpj) = 14 and left(c.cnpj, 8) = left(e.cnpj, 8))) as procurador
+          from public.xml_nfse_certificados c
+         where c.org_id = t.org_id and (a.certificado_id is null or c.id = a.certificado_id)
+                        and ((length(c.cnpj) = 14 and left(c.cnpj, 8) = left(e.cnpj, 8)) or c.procurador)
+         order by (c.cnpj = e.cnpj) desc, (length(c.cnpj) = 14 and left(c.cnpj, 8) = left(e.cnpj, 8)) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc, c.id
+         limit 1 for share of c
+      ) c
+     where t.status = 'pendente' and a.origem = 'nfse' and a.pausado_em is null and a.executar_em <= now()
+     and (t.tentar_novamente_em is null or t.tentar_novamente_em <= statement_timestamp()) and t.empresa_id is null
+       and not exists (select 1 from public.xml_tarefas p
+                        where p.org_id = t.org_id and p.status = 'processando'
+                          and coalesce(p.reserva_ate, p.iniciado_em + interval '90 minutes') > statement_timestamp())
+       and a.id = (select a2.id from public.xml_tarefas t2 join public.xml_agendamentos a2 on a2.id = t2.agendamento_id
+                    where t2.org_id = t.org_id and t2.status = 'pendente' and a2.origem = 'nfse' and a2.pausado_em is null and a2.executar_em <= now()
+                      and (t2.tentar_novamente_em is null or t2.tentar_novamente_em <= statement_timestamp()) and t2.empresa_id is null
+                    order by a2.executar_em, a2.criado_em, a2.id limit 1)
+     order by a.executar_em, t.criado_em, t.id
+     limit greatest(1, least(p_max, 50))
+     for update of t skip locked for share of a, o, e
+  ), retiradas as (
+    update public.xml_tarefas t set status = 'processando', iniciado_em = statement_timestamp(), robo = p_robo,
+           tentativa_id = gen_random_uuid(), reserva_ate = statement_timestamp() + interval '90 minutes',
+           tentar_novamente_em = null, detalhes = '{}'::jsonb
+      from lote l where t.id = l.id returning t.id, t.tentativa_id
+  )
+  select l.id, l.cnpj, l.nome, l.codigo, l.tipos, l.data_inicio, l.data_fim,
+         l.certificado_cnpj, l.pfx_cifrado, l.senha_cifrada, l.org_id, l.org_nome, l.procurador,
+         (exists (select 1 from public.xml_mei_cadastros m
+                   where m.org_id = l.org_id and m.cnpj = l.cnpj and m.ativo
+                     and l.competencia >= m.inicio_mei and (m.fim_mei is null or l.competencia <= m.fim_mei))
+          or (not exists (select 1 from public.xml_mei_cadastros m where m.org_id = l.org_id and m.cnpj = l.cnpj)
+              and exists (select 1 from public.xml_empresas s where s.org_id = l.org_id and s.cnpj = l.cnpj and 'mei' = any(s.tipos)))),
+         not public.xml_mei_pode_consultar(l.org_id, l.cnpj, l.competencia), r.tentativa_id
+    from lote l join retiradas r on r.id = l.id
+   order by l.executar_em, l.criado_em, l.id;
+end $$;
+
+-- Pausa a coleta do pedido. A empresa que já começou termina; as reservadas que ainda não começaram voltam à fila.
+-- "Começou" = o robô já registrou algum andamento da tentativa (ele registra antes de cada consulta, e a reserva
+-- limpa o andamento da tentativa anterior). As entregas seguem: não consultam a origem.
+create or replace function public.xml_pedido_pausar(p_id uuid, p_org uuid) returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  -- a mesma trava de quem reserva: depois de "Pausado", nenhuma empresa sai
+  perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));
+  update public.xml_agendamentos a set pausado_em = now()
+   where a.id = p_id and a.org_id = p_org and a.pausado_em is null
+     and exists (select 1 from public.xml_tarefas t where t.agendamento_id = p_id and t.status in ('pendente', 'processando'));
+  if not found then return false; end if;
+  update public.xml_tarefas t set status = 'pendente', iniciado_em = null, robo = null, tentativa_id = null, reserva_ate = null
+   where t.agendamento_id = p_id and t.status = 'processando' and t.detalhes = '{}'::jsonb;
+  return true;
+end $$;
+
+create or replace function public.xml_pausar_agendamento(p_id uuid, p_pausar boolean) returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_org uuid;
+begin
+  select a.org_id into v_org from public.xml_agendamentos a
+   where a.id = p_id and (a.org_id = (select public.minha_org()) or public.sou_admin());
+  if v_org is null or p_pausar is null then return false; end if;
+  if p_pausar then return public.xml_pedido_pausar(p_id, v_org); end if;
+  update public.xml_agendamentos a set pausado_em = null where a.id = p_id and a.pausado_em is not null;
+  if not found then return false; end if;
+  -- a espera pela caixa do ATF recomeça: o tempo parado não conta
+  update public.xml_tarefas t set adiada_desde = null where t.agendamento_id = p_id and t.status = 'pendente';
+  return true;
+end $$;
+
+-- Cancela o que ainda não terminou, inclusive em coleta, e a repetição automática que não começou. Entrega confirmada fica.
+create or replace function public.xml_pedido_cancelar(p_id uuid, p_org uuid) returns integer
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare n integer; v_pedidos uuid[];
+begin
+  perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));  -- antes de qualquer tarefa, como a reserva e a suspensão
+  perform pg_advisory_xact_lock(hashtextextended('entrega:' || p_org::text, 0));
+  select array_agg(a.id) into v_pedidos from public.xml_agendamentos a
+   where a.org_id = p_org and (a.id = p_id
+      or (a.reprocessamento_de = p_id and a.reprocessamento_automatico
+          and not exists (select 1 from public.xml_tarefas t where t.agendamento_id = a.id and t.status not in ('pendente', 'cancelado'))));
+  -- cancelada antes pela suspensão: agora foi uma pessoa, e o que tinha sido coletado não é mais entregue
+  update public.xml_tarefas t set suspensa_em = null, mensagem = 'Cancelado pelo usuário.'
+   where t.agendamento_id = any(v_pedidos) and t.org_id = p_org and t.suspensa_em is not null and t.entrega_desfecho is null;
+  update public.xml_tarefas t set status = 'cancelado', concluido_em = now(), mensagem = 'Cancelado pelo usuário.', suspensa_em = null,
+         parada_tentativa = case when t.status = 'processando' then t.tentativa_id end,
+         parada_ate = case when t.status = 'processando' then t.reserva_ate end,
+         tentativa_id = case when t.status = 'processando' then null else t.tentativa_id end,
+         reserva_ate = null
+   where t.agendamento_id = any(v_pedidos) and t.org_id = p_org and t.status in ('pendente', 'processando', 'entregando');
+  get diagnostics n = row_count;
+  update public.xml_entregas e set estado = 'cancelada', motivo = 'pedido_cancelado'
+   where e.estado in ('pendente', 'conflito')
+     and exists (select 1 from public.xml_entrega_tarefas v join public.xml_tarefas t on t.id = v.tarefa_id
+                  where v.entrega_id = e.id and t.agendamento_id = any(v_pedidos))
+     and not exists (select 1 from public.xml_entrega_tarefas v join public.xml_tarefas t on t.id = v.tarefa_id
+                      where v.entrega_id = e.id and t.status = 'entregando');
+  return n;
+end $$;
+
+create or replace function public.xml_cancelar_agendamento(p_id uuid) returns integer
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_org uuid;
+begin
+  select a.org_id into v_org from public.xml_agendamentos a
+   where a.id = p_id and (a.org_id = (select public.minha_org()) or public.sou_admin());
+  if v_org is null then return 0; end if;
+  return public.xml_pedido_cancelar(p_id, v_org);
+end $$;
+
+-- O robô avisa que largou a tentativa cancelada.
+create or replace function public.xml_tarefa_confirmar_parada(p_tarefa uuid, p_tentativa uuid) returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  update public.xml_tarefas t set parada_tentativa = null, parada_ate = null
+   where t.id = p_tarefa and t.parada_tentativa = p_tentativa;
+  return found;
+end $$;
+
+-- Caixa do ATF em uso por outra consulta do mesmo login: a tarefa volta à fila e tenta de novo em 10 minutos, por até
+-- 2 horas seguidas. Depois disso devolve false e o robô termina em erro: a caixa pode precisar de conferência, e a
+-- releitura dela só acontece com a fila vazia. Fora esse caso, a repetição automática tenta de novo às 22h.
+create or replace function public.xml_tarefa_adiar(p_tarefa uuid, p_tentativa uuid, p_mensagem text) returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  update public.xml_tarefas t
+     set status = 'pendente', iniciado_em = null, robo = null, tentativa_id = null, reserva_ate = null, detalhes = '{}'::jsonb,
+         mensagem = left(coalesce(p_mensagem, ''), 500), adiada_desde = coalesce(t.adiada_desde, clock_timestamp()),
+         tentar_novamente_em = clock_timestamp() + interval '10 minutes'
+   where t.id = p_tarefa and t.status = 'processando' and t.tentativa_id = p_tentativa
+     and (t.adiada_desde is null or t.adiada_desde > clock_timestamp() - interval '2 hours');
+  return found;
+end $$;
+
+create or replace function public.xml_tipos_expandidos(p_tipos text[]) returns text[]
+language sql immutable set search_path = pg_catalog, pg_temp as $$
+  select coalesce(array_agg(s.v order by u.o, s.o), '{}') from unnest(p_tipos) with ordinality u(v, o)
+    cross join lateral unnest(case when u.v = 'cte' then array['cte_rem', 'cte_dest'] else array[u.v] end) with ordinality s(v, o)
+$$;
+revoke all on function public.xml_tipos_expandidos(text[]) from public, anon, authenticated;
+grant execute on function public.xml_tipos_expandidos(text[]) to service_role;
+
+-- Complemento NFS-e do MEI: as mesmas regras; só a trava do CNPJ deixa de ser tomada à toa.
+create or replace function public.xml_mei_agendar_nfse_atf() returns trigger
+language plpgsql security invoker set search_path = public as $$
+declare
+  v_empresa record; v_ag record; v_nfse uuid; v_novo uuid;
+begin
+  if new.empresa_id is null or new.status <> 'pendente' then return new; end if;
+  select * into v_ag from public.xml_agendamentos where id = new.agendamento_id and org_id = new.org_id and origem = 'sefaz';
+  if not found then return new; end if;
+  select * into v_empresa from public.xml_empresas where id = new.empresa_id and org_id = new.org_id;
+  if not found or v_empresa.cnpj !~ '^[0-9]{14}$' then return new; end if;
+  if not public.xml_mei_pode_consultar(new.org_id,v_empresa.cnpj,v_ag.competencia) then return new; end if;
+  if not ('mei' = any(new.tipos) or exists (
+    select 1 from public.xml_mei_cadastros m where m.org_id = new.org_id and m.cnpj = v_empresa.cnpj
+      and m.ativo and v_ag.competencia >= m.inicio_mei and (m.fim_mei is null or v_ag.competencia <= m.fim_mei)
+  )) then return new; end if;
+
+  -- Nada a criar: sai sem a trava do CNPJ, que quem agenda segura até o fim enquanto o robô grava resultados
+  if not exists (
+    select 1 from generate_series(date_trunc('year', v_ag.competencia), v_ag.competencia, interval '1 month') d
+    where not exists (select 1 from public.xml_mei_nfse_meses m
+      where m.org_id = new.org_id and m.cnpj = v_empresa.cnpj and m.competencia = d::date)
+  ) then return new; end if;
+  select id into v_nfse from public.xml_nfse_empresas where org_id = new.org_id and cnpj = v_empresa.cnpj;
+  if v_nfse is not null and public.xml_mei_nfse_pendente(new.org_id, v_nfse, v_ag.competencia, v_ag.executar_em) is not null then return new; end if;
+
+  -- Serializa pedidos concorrentes do mesmo CNPJ dentro da organização.
+  perform pg_advisory_xact_lock(hashtextextended(new.org_id::text || ':' || v_empresa.cnpj, 0));
+  if not exists (
+    select 1 from generate_series(date_trunc('year', v_ag.competencia), v_ag.competencia, interval '1 month') d
+    where not exists (select 1 from public.xml_mei_nfse_meses m
+      where m.org_id = new.org_id and m.cnpj = v_empresa.cnpj and m.competencia = d::date)
+  ) then return new; end if;
+
+  insert into public.xml_nfse_empresas(org_id, cnpj, nome, codigo, tipos)
+    values (new.org_id, v_empresa.cnpj, v_empresa.nome, v_empresa.codigo, array['nfse_emitidas'])
+    on conflict (org_id, cnpj) do nothing;
+  select id into v_nfse from public.xml_nfse_empresas where org_id = new.org_id and cnpj = v_empresa.cnpj;
+  if public.xml_mei_nfse_pendente(new.org_id, v_nfse, v_ag.competencia, v_ag.executar_em) is not null then return new; end if;
+
+  insert into public.xml_agendamentos(org_id, criado_por, competencia, executar_em, total, origem, nome_arquivo)
+    values (new.org_id, v_ag.criado_por, v_ag.competencia, v_ag.executar_em, 1, 'nfse', 'Complemento NFS-e do MEI (ATF)') returning id into v_novo;
+  insert into public.xml_tarefas(org_id, agendamento_id, nfse_empresa_id, ie, nome, codigo, tipos)
+    values (new.org_id, v_novo, v_nfse, v_empresa.cnpj, v_empresa.nome, v_empresa.codigo, array['nfse_emitidas']);
+  return new;
+end $$;
+
+-- Nome próprio, e não um parâmetro a mais em xml_agendar_periodo: duas versões da mesma função deixariam a chamada
+-- ambígua. O portal antigo continua na de sempre, que passa a seguir estas regras sem a confirmação.
+create or replace function public.xml_agendar_pedido(p_org uuid, p_criado_por uuid, p_inicio date, p_fim date,
+  p_executar timestamptz, p_origem text, p_nome text, p_empresas jsonb, p_certificado uuid,
+  p_nova_captura boolean, p_atuais uuid[] default null, p_acao text default null)
+returns uuid[] language plpgsql security invoker set search_path = public as $$
+declare v_mes date; v_ag uuid; v_ids uuid[]:='{}'; v_item record; v_total int; v_inseridas int; v_quando timestamptz; v_fim timestamptz; v_pedido jsonb;
+  v_antecipar uuid[]:='{}'; v_novos date[]:='{}'; v_cancelar uuid[] := case when p_acao = 'cancelar' then coalesce(p_atuais, '{}') else '{}' end;
+begin
+  -- duas sessões do mesmo escritório não passam juntas pela checagem de repetição
+  perform pg_advisory_xact_lock(hashtextextended('agendar:' || coalesce(p_org::text, ''), 0));
+  if p_origem is null or p_origem not in ('sefaz','nfse') or p_inicio is null or p_fim is null
+    or extract(day from p_inicio)<>1 or extract(day from p_fim)<>1 or p_inicio>p_fim
+    or p_inicio < (case when p_origem='nfse' then date '2023-01-01' else date '2006-01-01' end)
+    or p_fim>date_trunc('month',now() at time zone 'America/Sao_Paulo')::date then raise exception 'Período inválido'; end if;
+  if not exists(select 1 from public.organizacoes where id=p_org and ativo) then raise exception 'Escritório inativo'; end if;
+  if p_empresas is null or jsonb_typeof(p_empresas)<>'array' or jsonb_array_length(p_empresas)=0 then raise exception 'Escolha as empresas'; end if;
+  v_total:=jsonb_array_length(p_empresas);
+  if (select count(distinct x.id) from jsonb_to_recordset(p_empresas) x(id uuid,tipos text[]))<>v_total then raise exception 'Empresas repetidas'; end if;
+  for v_item in select * from jsonb_to_recordset(p_empresas) x(id uuid,tipos text[]) loop
+    if v_item.id is null or coalesce(cardinality(v_item.tipos),0)=0 or array_position(v_item.tipos,null) is not null then raise exception 'Serviços inválidos'; end if;
+    if p_origem='sefaz' then
+      if not exists(select 1 from public.xml_empresas where id=v_item.id and org_id=p_org)
+        or not(v_item.tipos <@ array['nfe_saida','nfe_entrada','nfce','cte','faturas','extrato','omissao','certidao','cartao','mei']) then raise exception 'Empresa ou serviço SEFAZ inválido'; end if;
+    else
+      if not exists(select 1 from public.xml_nfse_empresas where id=v_item.id and org_id=p_org)
+        or not(v_item.tipos <@ array['nfse_emitidas','nfse_recebidas','nfse_pdf','nfse_retencoes']) then raise exception 'Empresa ou serviço NFS-e inválido'; end if;
+    end if;
+  end loop;
+  if p_certificado is not null and (p_origem<>'nfse' or not exists(select 1 from public.xml_nfse_certificados where id=p_certificado and org_id=p_org)) then raise exception 'Certificado inválido'; end if;
+  -- a repetição guarda CT-e em dois serviços; o pedido pode trazer um só: compara sempre pelos dois
+  select jsonb_agg(jsonb_build_object('id', x.id, 'tipos', public.xml_tipos_expandidos(x.tipos))) into v_pedido
+    from jsonb_to_recordset(p_empresas) x(id uuid, tipos text[]);
+  if p_acao is not null and p_acao not in ('pausar','cancelar') then raise exception 'Ação inválida'; end if;
+  -- As consultas NFS-e que a pessoa mandou cancelar saem já: senão o gatilho do MEI acharia o complemento antigo ainda na
+  -- fila, não criaria o do pedido novo, e o antigo seria cancelado no fim.
+  perform public.xml_pedido_cancelar(a.id, p_org) from public.xml_agendamentos a
+    where a.id = any (v_cancelar) and a.org_id = p_org and a.origem = 'nfse';
+  for v_mes in select d::date from generate_series(p_inicio,p_fim,interval '1 month') d loop
+    -- Repetição automática dos erros ainda não iniciada: igual ao pedido novo, ela mesma é antecipada. Senão, o que o
+    -- pedido novo vai coletar antes dela sai dela (no fim). Assim a mesma consulta não vai duas vezes à origem.
+    v_quando := coalesce(p_executar, now()); v_ag := null;
+    select g.id into v_ag from public.xml_agendamentos g
+     where g.org_id = p_org and g.origem = p_origem and g.competencia = v_mes and g.reprocessamento_automatico
+       and g.executar_em > now() and g.executar_em >= v_quando
+       and g.id <> all (v_cancelar) and not coalesce(g.reprocessamento_de = any (v_cancelar), false)
+       and v_total = (select count(*) from public.xml_tarefas t where t.agendamento_id = g.id and t.status <> 'cancelado')
+       and not exists (select 1 from jsonb_to_recordset(v_pedido) x(id uuid, tipos text[])
+                        where not exists (select 1 from public.xml_tarefas t where t.agendamento_id = g.id and t.status = 'pendente'
+                                             and t.empresa_id = x.id and t.tipos @> x.tipos and x.tipos @> t.tipos))
+     order by g.executar_em limit 1;
+    if v_ag is not null then
+      v_antecipar := array_append(v_antecipar, v_ag); v_ids := array_append(v_ids, v_ag);
+      continue;
+    end if;
+    v_novos := array_append(v_novos, v_mes);
+    -- Basta uma empresa com tudo o que se pede dela ainda em andamento para o pedido ser repetido (F02-N1).
+    -- A repetição automática que não começou não é um pedido em andamento.
+    if exists (select 1 from public.xml_agendamentos g
+                 join public.xml_tarefas t on t.agendamento_id = g.id and t.status in ('pendente', 'processando', 'entregando')
+                 join jsonb_to_recordset(v_pedido) x(id uuid, tipos text[]) on x.id = coalesce(t.empresa_id, t.nfse_empresa_id) and public.xml_tipos_expandidos(t.tipos) @> x.tipos
+                where g.org_id = p_org and g.origem = p_origem and g.competencia = v_mes and g.criado_em > now() - interval '30 minutes' and g.id <> all (v_cancelar)
+                  and not (g.reprocessamento_automatico and g.executar_em > now() and t.status = 'pendente')) then
+      raise exception 'Pedido repetido: já existe um pedido igual feito há menos de 30 minutos. Cancele o anterior para pedir de novo.';
+    end if;
+    -- PO-78-29: o mesmo pedido, concluído por inteiro com sucesso há menos de 30 minutos, só com confirmação de quem pede
+    if not coalesce(p_nova_captura, false) then
+      select max(c.fim) into v_fim from (
+        select g.id, coalesce(max(t.concluido_em), g.criado_em) as fim from public.xml_agendamentos g
+          join public.xml_tarefas t on t.agendamento_id = g.id and t.status in ('concluido', 'sem_notas')
+          join jsonb_to_recordset(v_pedido) x(id uuid, tipos text[]) on x.id = coalesce(t.empresa_id, t.nfse_empresa_id) and public.xml_tipos_expandidos(t.tipos) @> x.tipos
+         where g.org_id = p_org and g.origem = p_origem and g.competencia = v_mes
+           and not exists (select 1 from jsonb_each(t.detalhes) d where jsonb_typeof(d.value) = 'object' and d.value->>'situacao' = 'erro')
+         group by g.id having count(distinct x.id) = v_total) c where c.fim > now() - interval '30 minutes';
+      if v_fim is not null then
+        raise exception 'Pedido repetido: este pedido já foi concluído há pouco. Confirme para consultar de novo.'
+          using errcode = 'PT409', detail = to_char(v_fim at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+      end if;
+    end if;
+    insert into public.xml_agendamentos(org_id,criado_por,competencia,executar_em,total,origem,nome_arquivo,certificado_id)
+      values(p_org,p_criado_por,v_mes,coalesce(p_executar,now()),v_total,p_origem,left(coalesce(p_nome,''),200),p_certificado) returning id into v_ag;
+    if p_origem='sefaz' then
+      insert into public.xml_tarefas(org_id,agendamento_id,empresa_id,ie,nome,codigo,tipos)
+        select p_org,v_ag,e.id,e.ie,e.nome,e.codigo,x.tipos from jsonb_to_recordset(p_empresas) x(id uuid,tipos text[])
+          join public.xml_empresas e on e.id=x.id and e.org_id=p_org;
+    else
+      insert into public.xml_tarefas(org_id,agendamento_id,nfse_empresa_id,ie,nome,codigo,tipos)
+        select p_org,v_ag,e.id,e.cnpj,e.nome,e.codigo,x.tipos from jsonb_to_recordset(p_empresas) x(id uuid,tipos text[])
+          join public.xml_nfse_empresas e on e.id=x.id and e.org_id=p_org;
+    end if;
+    get diagnostics v_inseridas = row_count;
+    if v_inseridas<>v_total then raise exception 'Cadastro de empresas alterado durante o agendamento; tente novamente'; end if;
+    v_ids:=array_append(v_ids,v_ag);
+  end loop;
+  -- Só aqui os pedidos que já existem mudam, com a trava da fila tomada antes de qualquer linha deles: quem reserva
+  -- segue a mesma ordem, e ninguém trava ninguém. No fim, porque a fila é de todos os escritórios e não pode esperar
+  -- as inclusões. Recusado o pedido novo, nada muda nos outros.
+  perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));
+  for v_item in select u.id from unnest(p_atuais) u(id) where p_acao is not null order by u.id loop
+    if p_acao = 'pausar' then perform public.xml_pedido_pausar(v_item.id, p_org); else perform public.xml_pedido_cancelar(v_item.id, p_org); end if;
+  end loop;
+  -- alguém cancelou, durante as inclusões, a automática que ia ser antecipada: refeito do começo, vira pedido novo
+  if exists (select 1 from unnest(v_antecipar) u(id) where not exists (
+       select 1 from public.xml_tarefas t where t.agendamento_id = u.id and t.status <> 'cancelado')) then
+    raise exception 'Pedido alterado por outra pessoa durante o agendamento' using errcode = 'serialization_failure';
+  end if;
+  -- criado_em também: a janela de repetição conta do pedido de agora
+  update public.xml_agendamentos set executar_em = v_quando, criado_em = now(), pausado_em = null where id = any(v_antecipar);
+  update public.xml_tarefas t
+     set tipos = case when t.tipos <@ x.tipos then t.tipos else array(select u.v from unnest(t.tipos) with ordinality u(v, o) where u.v <> all (x.tipos) order by u.o) end,
+         status = case when t.tipos <@ x.tipos then 'cancelado' else t.status end,
+         concluido_em = case when t.tipos <@ x.tipos then now() end,
+         mensagem = case when t.tipos <@ x.tipos then 'Substituída por um pedido novo.' else t.mensagem end
+    from public.xml_agendamentos g, jsonb_to_recordset(v_pedido) x(id uuid, tipos text[])
+   where t.agendamento_id = g.id and t.status = 'pendente' and t.empresa_id = x.id and t.tipos && x.tipos
+     and g.org_id = p_org and g.origem = p_origem and g.competencia = any(v_novos) and g.reprocessamento_automatico
+     and g.executar_em > now() and g.executar_em >= v_quando;
+  update public.xml_agendamentos g set total = c.n
+    from (select t.agendamento_id, count(*) n from public.xml_tarefas t where t.org_id = p_org and t.status <> 'cancelado' group by 1) c
+   where c.agendamento_id = g.id and g.total <> c.n and g.org_id = p_org and g.origem = p_origem and g.competencia = any(v_novos)
+     and g.reprocessamento_automatico and g.executar_em > now();
+  return v_ids;
+end $$;
+
+create or replace function public.xml_agendar_periodo(p_org uuid, p_criado_por uuid, p_inicio date, p_fim date,
+  p_executar timestamptz, p_origem text, p_nome text, p_empresas jsonb, p_certificado uuid default null)
+returns uuid[] language sql security invoker set search_path = public as $$
+  select public.xml_agendar_pedido(p_org, p_criado_por, p_inicio, p_fim, p_executar, p_origem, p_nome, p_empresas, p_certificado, false);
+$$;
+
+create or replace function public.xml_criar_reprocessamento_sefaz(p_id uuid, p_automatico boolean)
+returns uuid language plpgsql security invoker set search_path = public as $$
+declare v_ag record; v_filho record; v_id uuid; v_erros jsonb;
+begin
+  -- a pessoa pode clicar enquanto alguém agenda a mesma empresa ou a automática sai da fila: as mesmas travas, na mesma ordem
+  if not p_automatico then
+    perform pg_advisory_xact_lock(hashtextextended('agendar:' || a.org_id::text, 0)) from public.xml_agendamentos a where a.id = p_id;
+    perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('reprocessar-sefaz:' || p_id::text,0));
+  select * into v_ag from public.xml_agendamentos where id=p_id and origem='sefaz';
+  if not found then return null; end if;
+  select * into v_filho from public.xml_agendamentos where reprocessamento_de=p_id;
+  if found then
+    v_id := v_filho.id;
+    -- a pessoa não espera as 22h: a automática que não começou passa a valer agora, com todos os erros do pedido
+    if p_automatico or not v_filho.reprocessamento_automatico
+       or exists (select 1 from public.xml_tarefas t where t.agendamento_id=v_id and t.status not in ('pendente','cancelado')) then return v_id; end if;
+  elsif p_automatico and (v_ag.reprocessamento_de is not null or v_ag.reprocessamento_automatico or not v_ag.repete_erros) then return null;
+  end if;
+  if exists(select 1 from public.xml_tarefas where agendamento_id=p_id and status in ('pendente','processando')) then return v_id; end if;
+
+  -- Sozinho, o sistema não repete o que depende de alguém corrigir: senha, certificado, login sem acesso à empresa e
+  -- cadastro que não confere mais. Por pedido da pessoa, repete tudo o que falhou. O que já está em andamento noutro
+  -- pedido fica de fora nos dois casos: a mesma empresa nunca fica ativa em dois (F02-N1).
+  select jsonb_agg(jsonb_build_object('empresa_id',t.empresa_id,'ie',t.ie,'nome',t.nome,'codigo',t.codigo,'tipos',f.tipos) order by t.criado_em,t.id)
+    into v_erros from public.xml_tarefas t
+      cross join lateral (select array_agg(u.x order by u.o) as tipos
+        from unnest(public.xml_tipos_com_erro(t.status,t.tipos,t.detalhes)) with ordinality u(x,o)
+       where (not p_automatico or coalesce(t.detalhes->u.x->>'motivo','')<>'sem_acesso')
+         and not exists (select 1 from public.xml_tarefas o join public.xml_agendamentos g on g.id=o.agendamento_id
+                          where g.org_id=v_ag.org_id and g.origem='sefaz' and g.competencia=v_ag.competencia and g.executar_em<=now()
+                            and g.id<>p_id and g.id is distinct from v_id and o.empresa_id=t.empresa_id
+                            and o.status in ('pendente','processando','entregando') and u.x=any(public.xml_tipos_expandidos(o.tipos)))) f
+     where t.agendamento_id=p_id and t.org_id=v_ag.org_id and t.empresa_id is not null and cardinality(f.tipos)>0
+       and (not p_automatico or (t.status not in ('senha_invalida','certificado')
+         and not (t.status in ('concluido','sem_notas') and t.detalhes='{}'::jsonb) -- sem detalhe não há indício de erro
+         and exists (select 1 from public.xml_empresas e join public.xml_acessos c on c.id=e.acesso_id and c.org_id=e.org_id
+                      where e.id=t.empresa_id and e.org_id=t.org_id and e.ie=t.ie)));
+  if v_erros is null then return case when p_automatico then v_id end; end if;  -- a pessoa é avisada de que não há o que repetir
+
+  if v_id is null then
+    insert into public.xml_agendamentos(org_id,criado_por,competencia,executar_em,total,origem,nome_arquivo,reprocessamento_de,reprocessamento_automatico)
+      values(v_ag.org_id,v_ag.criado_por,v_ag.competencia,case when p_automatico then public.xml_proxima_22h(now()) else now() end,jsonb_array_length(v_erros),'sefaz',
+        case when p_automatico then 'Reprocessamento automático de erros' else 'Reprocessamento de erros' end,p_id,p_automatico) returning id into v_id;
+  else
+    update public.xml_agendamentos set executar_em=least(executar_em,now()), criado_em=now(), pausado_em=null, total=jsonb_array_length(v_erros) where id=v_id;
+    delete from public.xml_tarefas where agendamento_id=v_id;  -- nenhuma começou
+  end if;
+  insert into public.xml_tarefas(org_id,agendamento_id,empresa_id,ie,nome,codigo,tipos)
+    select v_ag.org_id,v_id,r.empresa_id,r.ie,r.nome,r.codigo,r.tipos
+      from jsonb_to_recordset(v_erros) r(empresa_id uuid,ie text,nome text,codigo text,tipos text[]);
+  return v_id;
+end $$;
+
+create or replace function public.xml_reprocessar_sefaz_automatico() returns trigger
+language plpgsql security invoker set search_path = public as $$
+begin
+  -- só quando a coleta termina: corrigir uma tarefa antiga não cria repetição, e cancelar também não
+  if old.status in ('pendente','processando') and new.status not in ('pendente','processando','cancelado') then
+    perform public.xml_criar_reprocessamento_sefaz(new.agendamento_id,true);
+  end if;
+  return new;
+end $$;
+
+revoke all on function public.xml_agendar_pedido(uuid,uuid,date,date,timestamptz,text,text,jsonb,uuid,boolean,uuid[],text) from public, anon, authenticated;
+grant execute on function public.xml_agendar_pedido(uuid,uuid,date,date,timestamptz,text,text,jsonb,uuid,boolean,uuid[],text) to service_role;
+-- Pedidos do escritório na fila ou em coleta agora: sem os pausados e sem os marcados para depois.
+-- Roda com a permissão de quem chama (a RLS das tabelas decide o que a pessoa vê).
+create or replace function public.xml_pedidos_atuais(p_org uuid) returns jsonb
+language sql stable set search_path = pg_catalog, pg_temp as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'competencia', p.competencia, 'origem', p.origem, 'faltam', p.faltam)
+                            order by p.executar_em, p.criado_em, p.id), '[]'::jsonb)
+    from (select a.id, a.competencia, a.origem, a.executar_em, a.criado_em, count(*) faltam
+            from public.xml_agendamentos a join public.xml_tarefas t on t.agendamento_id = a.id
+           where a.org_id = p_org and a.pausado_em is null and a.executar_em <= now() and t.status in ('pendente', 'processando')
+           group by a.id) p
+$$;
+revoke all on function public.xml_pedidos_atuais(uuid) from public, anon;
+grant execute on function public.xml_pedidos_atuais(uuid) to authenticated, service_role;
+
+revoke all on function public.xml_pedido_pausar(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.xml_pedido_pausar(uuid, uuid) to service_role;
+revoke all on function public.xml_pedido_cancelar(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.xml_pedido_cancelar(uuid, uuid) to service_role;
+revoke all on function public.xml_pausar_agendamento(uuid, boolean) from public, anon;
+grant execute on function public.xml_pausar_agendamento(uuid, boolean) to authenticated;
+revoke all on function public.xml_tarefa_confirmar_parada(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.xml_tarefa_confirmar_parada(uuid, uuid) to service_role;
+revoke all on function public.xml_tarefa_adiar(uuid, uuid, text) from public, anon, authenticated;
+grant execute on function public.xml_tarefa_adiar(uuid, uuid, text) to service_role;
+
+notify pgrst, 'reload schema';
+commit;
+
+-- Spec 05. Mesma assinatura e privilégios das reservas. Uma oferta não equivale a download.
+-- O documento continua elegível até que a conclusão confirme o resultado.
+alter table public.xml_nfce_notas add column if not exists oferta_em timestamptz;
+alter table public.xml_nfe_emit_notas add column if not exists oferta_em timestamptz;
+
+create or replace function public.xml_nfce_pegar_monitor(p_robo text, p_max integer default 4)
+returns table (id uuid, cnpj text, nome text, codigo text, uf text, cuf text, danfe boolean, reconsultar boolean,
+               xml_referencia text, org_nome text, certificado_cnpj text, pfx_cifrado text, senha_cifrada text,
+               series jsonb, conhecidos jsonb, documentos jsonb, situacao jsonb, org_id uuid, tentativa_id uuid)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_ids uuid[];
+begin
+  update public.xml_nfce_monitor set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where status = 'processando'
+     and (tentativa_id is null or iniciado_em is null or iniciado_em <= now() - interval '90 minutes');
+
+  update public.xml_nfce_monitor m set status = 'certificado', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Sem certificado A1 vigente desta empresa ou da mesma raiz. Envie em Certificados.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8) and (c.validade is null or c.validade > now()));
+
+  update public.xml_nfce_monitor m set status = 'referencia', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Informe uma NFC-e de cada série para o robô começar a busca.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfce_series s where s.monitor_id = m.id);
+
+  select array_agg(x.id) into v_ids from (
+    select m.id from public.xml_nfce_monitor m
+     where m.ativo and m.status not in ('processando', 'certificado', 'referencia') and m.proxima_consulta <= now()
+       and exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo)
+     order by m.proxima_consulta
+     limit greatest(1, least(p_max, 20))
+     for update of m skip locked) x;
+  if v_ids is null then return; end if;
+
+  update public.xml_nfce_monitor set status = 'processando', iniciado_em = clock_timestamp(), robo = p_robo, tentativa_id = gen_random_uuid()
+   where xml_nfce_monitor.id = any(v_ids);
+
+  -- Selecionar antes de montar o JSON evita que as mesmas 200 falhas
+  -- escondam o restante da fila. Cada empresa tem sua própria cota.
+  update public.xml_nfce_notas a set oferta_em = x.iniciado_em
+    from (select m.org_id, m.iniciado_em, fila.chave
+            from public.xml_nfce_monitor m
+            cross join lateral (
+              select n.chave from public.xml_nfce_notas n
+               where n.org_id = m.org_id and n.cnpj = m.cnpj and n.situacao = 'autorizada' and (n.reler or not n.pdf_sefaz or n.xml_importacao is null)
+               order by n.oferta_em asc nulls first, n.reler desc, n.emissao asc nulls last, n.chave
+               limit 30
+            ) fila where m.id = any(v_ids)) x
+   where a.org_id = x.org_id and a.chave = x.chave;
+
+  return query
+  select m.id, m.cnpj, m.nome, m.codigo, m.uf, m.cuf, m.danfe, m.reconsultar, m.xml_referencia, o.nome,
+         c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+         coalesce((select jsonb_agg(jsonb_build_object('serie', s.serie, 'chave_referencia', s.chave_referencia,
+                                     'maior_numero', s.maior_numero, 'menor_consultado', s.menor_consultado, 'vagos', s.vagos, 'vagos_estado', s.vagos_estado,
+                                     'mes_anterior', exists (select 1 from public.xml_nfce_notas h
+                                       where h.org_id = m.org_id and h.cnpj = m.cnpj and h.serie = s.serie
+                                         and h.numero <= substring(s.chave_referencia, 26, 9)::int
+                                         and substring(h.chave, 3, 4) < substring(s.chave_referencia, 3, 4)))
+                                     order by s.serie)
+                     from public.xml_nfce_series s where s.monitor_id = m.id), '[]'::jsonb),
+         -- números já encontrados, por série: não são procurados de novo
+         coalesce((select jsonb_object_agg(k.serie, k.numeros) from (
+                     select n.serie, jsonb_agg(n.numero order by n.numero) as numeros
+                       from public.xml_nfce_notas n where n.org_id = m.org_id and n.cnpj = m.cnpj group by n.serie) k), '{}'::jsonb),
+         -- notas autorizadas que ainda esperam o PDF da SEFAZ (ou que o cliente pediu para ler de novo)
+         coalesce((select jsonb_agg(jsonb_build_object('chave', d.chave, 'numero', d.numero, 'serie', d.serie) order by d.reler desc, d.emissao desc)
+                     from (select n.chave, n.numero, n.serie, n.reler, n.emissao from public.xml_nfce_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj and n.situacao = 'autorizada'
+                              and (n.reler or not n.pdf_sefaz or n.xml_importacao is null)
+                            and n.oferta_em = m.iniciado_em) d), '[]'::jsonb),
+         -- Descobertas ainda sem situação confirmada têm prioridade, independentemente da competência.
+         coalesce((select jsonb_agg(jsonb_build_object('chave', s.chave, 'numero', s.numero, 'serie', s.serie,
+                                   'pendente', s.pendente) order by s.pendente desc, s.ultima asc nulls first, s.chave)
+                     from (select n.chave, n.numero, n.serie, n.situacao = 'pendente' as pendente, n.situacao_em as ultima
+                             from public.xml_nfce_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj
+                              and ((n.situacao = 'pendente' and (n.situacao_em is null or n.situacao_em < now() - interval '6 hours'))
+                                   or (n.situacao = 'autorizada'
+                                       and ((m.reconsultar and coalesce(to_char(n.emissao at time zone 'America/Fortaleza', 'YYMM'), substring(n.chave, 3, 4))
+                                             between to_char((now() at time zone 'America/Fortaleza') - interval '2 months', 'YYMM')
+                                                 and to_char(now() at time zone 'America/Fortaleza', 'YYMM'))
+                                            or (coalesce(n.autorizacao, n.emissao) >= now() - interval '48 hours'
+                                                and coalesce(n.situacao_em, n.encontrada_em) < now() - interval '6 hours'))))
+                            order by pendente desc, ultima asc nulls first, n.chave limit 500) s), '[]'::jsonb),
+         m.org_id, m.tentativa_id
+    from public.xml_nfce_monitor m
+    join public.organizacoes o on o.id = m.org_id
+    cross join lateral (
+      select c.cnpj, c.pfx_cifrado, c.senha_cifrada from public.xml_nfse_certificados c
+       where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8) and (c.validade is null or c.validade > now())
+       order by (c.validade is not null) desc, (c.cnpj = m.cnpj) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc
+       limit 1) c
+   where m.id = any(v_ids);
+end $$;
+
+create or replace function public.xml_nfe_emit_pegar_monitor(p_robo text, p_max integer default 4)
+returns table (id uuid, cnpj text, nome text, codigo text, uf text, cuf text, baixar_xml boolean, reconsultar boolean,
+               org_nome text, certificado_cnpj text, pfx_cifrado text, senha_cifrada text,
+               series jsonb, conhecidos jsonb, documentos jsonb, situacao jsonb, org_id uuid, tentativa_id uuid)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_ids uuid[];
+begin
+  update public.xml_nfe_emit_monitor set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where status = 'processando'
+     and (tentativa_id is null or iniciado_em is null or iniciado_em <= now() - interval '90 minutes');
+
+  update public.xml_nfe_emit_monitor m set status = 'certificado', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Sem certificado A1 vigente desta empresa ou da mesma raiz. Envie em Certificados.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8) and (c.validade is null or c.validade > now()));
+
+  update public.xml_nfe_emit_monitor m set status = 'referencia', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Falta nota de referência: informe a chave (ou o XML) de uma NF-e emitida de cada série.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfe_emit_series s where s.monitor_id = m.id and s.ativa);
+
+  select array_agg(x.id) into v_ids from (
+    select m.id from public.xml_nfe_emit_monitor m
+     where m.ativo and m.status not in ('processando', 'certificado', 'referencia') and m.proxima_consulta <= now()
+       and exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo)
+     order by m.proxima_consulta
+     limit greatest(1, least(p_max, 20))
+     for update of m skip locked) x;
+  if v_ids is null then return; end if;
+
+  update public.xml_nfe_emit_monitor set status = 'processando', iniciado_em = clock_timestamp(), robo = p_robo,
+         tentativa_id = gen_random_uuid()
+   where xml_nfe_emit_monitor.id = any(v_ids);
+
+  -- Selecionar antes de montar o JSON evita que as mesmas 200 falhas
+  -- escondam o restante da fila. Cada empresa tem sua própria cota.
+  update public.xml_nfe_emit_notas a set oferta_em = x.iniciado_em
+    from (select m.org_id, m.iniciado_em, fila.chave
+            from public.xml_nfe_emit_monitor m
+            cross join lateral (
+              select n.chave from public.xml_nfe_emit_notas n
+               where n.org_id = m.org_id and n.cnpj = m.cnpj and n.situacao = 'autorizada' and not n.arquivos
+               order by n.oferta_em asc nulls first, (n.xml is not null) desc, n.emissao asc nulls last, n.chave
+               limit 30
+            ) fila where m.id = any(v_ids)) x
+   where a.org_id = x.org_id and a.chave = x.chave;
+
+  return query
+  select m.id, m.cnpj, m.nome, m.codigo, m.uf, m.cuf, m.baixar_xml, m.reconsultar, o.nome,
+         c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+         coalesce((select jsonb_agg(jsonb_build_object('serie', s.serie, 'chave_referencia', s.chave_referencia,
+                                     'maior_numero', s.maior_numero, 'menor_consultado', s.menor_consultado, 'vagos', s.vagos, 'vagos_estado', s.vagos_estado,
+                                     'mes_anterior', exists (select 1 from public.xml_nfe_emit_notas h
+                                       where h.org_id = m.org_id and h.cnpj = m.cnpj and h.serie = s.serie
+                                         and h.numero <= substring(s.chave_referencia, 26, 9)::int
+                                         and substring(h.chave, 3, 4) < substring(s.chave_referencia, 3, 4)))
+                                     order by s.serie)
+                     from public.xml_nfe_emit_series s where s.monitor_id = m.id and s.ativa), '[]'::jsonb),
+         coalesce((select jsonb_object_agg(k.serie, k.numeros) from (
+                     select n.serie, jsonb_agg(n.numero order by n.numero) as numeros
+                       from public.xml_nfe_emit_notas n where n.org_id = m.org_id and n.cnpj = m.cnpj group by n.serie) k), '{}'::jsonb),
+         -- autorizadas que ainda não estão na pasta, de qualquer data: o Meu Danfe busca a nota na Receita mesmo
+         -- depois dos 180 dias da consulta completa da SEFAZ. Primeiro as com XML enviado pelo escritório.
+         coalesce((select jsonb_agg(jsonb_build_object('chave', d.chave, 'numero', d.numero, 'serie', d.serie, 'xml', d.xml)
+                                    order by d.tem_xml desc, d.emissao desc)
+                     from (select n.chave, n.numero, n.serie, n.emissao, n.xml, n.xml is not null as tem_xml
+                             from public.xml_nfe_emit_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj and n.situacao = 'autorizada' and not n.arquivos
+                            and n.oferta_em = m.iniciado_em) d), '[]'::jsonb),
+         coalesce((select jsonb_agg(jsonb_build_object('chave', s.chave, 'numero', s.numero, 'serie', s.serie,
+                                   'pendente', s.pendente) order by s.pendente desc, s.ultima asc nulls first, s.chave)
+                     from (select n.chave, n.numero, n.serie, n.situacao = 'pendente' as pendente, n.situacao_em as ultima
+                             from public.xml_nfe_emit_notas n
+                            where n.org_id = m.org_id and n.cnpj = m.cnpj
+                              and ((n.situacao = 'pendente' and (n.situacao_em is null or n.situacao_em < now() - interval '6 hours'))
+                                   or (n.situacao = 'autorizada'
+                                       and ((m.reconsultar and coalesce(to_char(n.emissao at time zone 'America/Fortaleza', 'YYMM'), substring(n.chave, 3, 4))
+                                             between to_char((now() at time zone 'America/Fortaleza') - interval '2 months', 'YYMM')
+                                                 and to_char(now() at time zone 'America/Fortaleza', 'YYMM'))
+                                            or (coalesce(n.autorizacao, n.emissao) >= now() - interval '48 hours'
+                                                and coalesce(n.situacao_em, n.encontrada_em) < now() - interval '6 hours'))))
+                            order by pendente desc, ultima asc nulls first, n.chave limit 500) s), '[]'::jsonb),
+         m.org_id, m.tentativa_id
+    from public.xml_nfe_emit_monitor m
+    join public.organizacoes o on o.id = m.org_id
+    cross join lateral (
+      select c.cnpj, c.pfx_cifrado, c.senha_cifrada from public.xml_nfse_certificados c
+       where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8) and (c.validade is null or c.validade > now())
+       order by (c.validade is not null) desc, (c.cnpj = m.cnpj) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc
+       limit 1) c
+   where m.id = any(v_ids);
+end $$;
+
+create or replace function public.xml_nfe_pegar_monitor(p_robo text, p_max integer default 5)
+returns table (id uuid, cnpj text, nome text, codigo text, ciencia boolean, ultimo_nsu bigint, org_nome text,
+               certificado_cnpj text, pfx_cifrado text, senha_cifrada text, pendentes jsonb, tentativa_id uuid,
+               org_id uuid)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_ids uuid[];
+begin
+  update public.xml_nfe_monitor set status = 'fila', iniciado_em = null, robo = null, tentativa_id = null
+   where status = 'processando' and iniciado_em < now() - interval '90 minutes';
+
+  update public.xml_nfe_monitor m set status = 'certificado', proxima_consulta = public.xml_nfe_proxima(m.org_id, m.ultima_consulta),
+         mensagem = 'Sem certificado A1 vigente desta empresa ou da mesma raiz. Envie em Certificados.'
+   where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+     and not exists (select 1 from public.xml_nfse_certificados c
+                      where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8) and (c.validade is null or c.validade > now()));
+
+  select array_agg(x.id) into v_ids from (
+    select m.id from public.xml_nfe_monitor m
+     where m.ativo and m.status <> 'processando' and m.proxima_consulta <= now()
+       and exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo)
+     order by m.proxima_consulta
+     limit greatest(1, least(p_max, 20))
+     for update of m skip locked) x;
+  if v_ids is null then return; end if;
+
+  update public.xml_nfe_monitor set status = 'processando', iniciado_em = now(), robo = p_robo, tentativa_id = gen_random_uuid() where xml_nfe_monitor.id = any(v_ids);
+
+  return query
+  select m.id, m.cnpj, m.nome, m.codigo, m.ciencia, m.ultimo_nsu, o.nome, c.cnpj, c.pfx_cifrado, c.senha_cifrada,
+         coalesce((select jsonb_agg(jsonb_build_object('chave', n.chave, 'manifestada', f.manifestada)
+                                    order by n.xml_consultado_em nulls first, n.encontrada_em desc, n.chave)
+                     from (values (true), (false)) f(manifestada)
+                     cross join lateral (
+                       select n.chave, n.xml_consultado_em, n.encontrada_em from public.xml_nfe_notas n
+                        where n.org_id = m.org_id and n.cnpj = m.cnpj and not n.completa and n.situacao = 'autorizada'
+                          and not n.xml_fora_prazo and (n.manifestada_em is not null) = f.manifestada
+                          and n.encontrada_em > now() - interval '90 days'
+                        order by n.xml_consultado_em nulls first, n.encontrada_em desc, n.chave limit 100
+                     ) n), '[]'::jsonb), m.tentativa_id, m.org_id
+    from public.xml_nfe_monitor m
+    join public.organizacoes o on o.id = m.org_id
+    cross join lateral (
+      select c.cnpj, c.pfx_cifrado, c.senha_cifrada from public.xml_nfse_certificados c
+       where c.org_id = m.org_id and length(c.cnpj) = 14 and left(c.cnpj, 8) = left(m.cnpj, 8) and (c.validade is null or c.validade > now())
+       order by (c.validade is not null) desc, (c.cnpj = m.cnpj) desc, (substr(c.cnpj, 9, 4) = '0001') desc, c.atualizado_em desc
+       limit 1) c
+   where m.id = any(v_ids);
+end $$;
+
+-- Spec 05. (1) A nota achada só pela consulta de situação ainda não tem a data do documento: sem data, sumia do mês no portal.
+-- Recebe uma data estimada, sempre dentro do mês da chave, até o XML ou o PDF trazer a verdadeira.
+-- (2) Documento do Ambiente Nacional que não abre: o robô registra o NSU, tenta de novo e segue sem prender os seguintes.
+alter table public.xml_nfce_notas add column if not exists emissao_estimada boolean not null default false;
+alter table public.xml_nfe_emit_notas add column if not exists emissao_estimada boolean not null default false;
+-- As telas leem por coluna: sem isto, a consulta inteira é recusada.
+grant select (emissao_estimada) on public.xml_nfce_notas to authenticated;
+grant select (emissao_estimada) on public.xml_nfe_emit_notas to authenticated;
+alter table public.xml_nfe_monitor add column if not exists lacunas jsonb not null default '{}'::jsonb;
+
+-- A autorização, se for do mês da chave. Depois dele (nota emitida no fim do mês), o último dia; sem ela, o primeiro.
+create or replace function public.xml_emissao_estimada(p_chave text, p_autorizacao timestamptz)
+returns timestamptz language plpgsql stable set search_path = pg_catalog, pg_temp as $$
+declare
+  v_inicio timestamp;
+begin
+  if substr(p_chave, 5, 2) !~ '^(0[1-9]|1[0-2])$' then return p_autorizacao; end if;
+  v_inicio := make_timestamp(2000 + substr(p_chave, 3, 2)::int, substr(p_chave, 5, 2)::int, 1, 12, 0, 0);
+  if p_autorizacao is null or (p_autorizacao at time zone 'America/Fortaleza') < date_trunc('month', v_inicio) then
+    return v_inicio at time zone 'America/Fortaleza';
+  end if;
+  if (p_autorizacao at time zone 'America/Fortaleza') < date_trunc('month', v_inicio) + interval '1 month' then
+    return p_autorizacao;
+  end if;
+  return (v_inicio + interval '1 month' - interval '1 day') at time zone 'America/Fortaleza';
+end $$;
+revoke all on function public.xml_emissao_estimada(text, timestamptz) from public, anon, authenticated;
+grant execute on function public.xml_emissao_estimada(text, timestamptz) to service_role;
+
+-- As antigas sem documento guardavam a própria autorização como emissão: também eram estimadas.
+update public.xml_nfce_notas set emissao = public.xml_emissao_estimada(chave, autorizacao), emissao_estimada = true where emissao is null
+    or (emissao = autorizacao and not pdf_sefaz);
+update public.xml_nfe_emit_notas set emissao = public.xml_emissao_estimada(chave, autorizacao), emissao_estimada = true where emissao is null
+    or (emissao = autorizacao and not arquivos and xml is null);
+
+create or replace function public.xml_nfce_concluir(p_id uuid, p_tentativa uuid, p_series jsonb, p_notas jsonb, p_status text, p_mensagem text,
+                                                   p_espera_minutos integer default 0, p_reconsultado boolean default false)
+returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  m public.xml_nfce_monitor;
+  v_novas integer := 0;
+begin
+  select * into m from public.xml_nfce_monitor where id = p_id for update;
+  if not found or not m.ativo or m.status <> 'processando' or p_tentativa is null
+      or m.tentativa_id is distinct from p_tentativa or m.iniciado_em is null
+      or m.iniciado_em <= clock_timestamp() - interval '90 minutes'
+      or not exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo) then
+    return null;
+  end if;
+
+  with dados as (
+    select n.* from jsonb_to_recordset(coalesce(p_notas, '[]'::jsonb)) as n(
+      chave text, serie text, numero integer, emissao timestamptz, valor numeric, situacao text, protocolo text,
+      autorizacao timestamptz, consumidor_doc text, consumidor_nome text, pdf_sefaz boolean, danfce boolean,
+      xml_importacao text, conferencia text, documentos boolean, reaproveitada boolean, situacao_consultada boolean)
+     where n.chave ~ '^[0-9]{44}$' and substr(n.chave, 7, 14) = m.cnpj and substr(n.chave, 21, 2) = '65'
+  ), gravadas as (
+    insert into public.xml_nfce_notas as t (org_id, chave, cnpj, serie, numero, emissao, valor, situacao, protocolo, autorizacao,
+                                            consumidor_doc, consumidor_nome, pdf_sefaz, danfce, xml_importacao, conferencia,
+                                            reaproveitada, situacao_em, emissao_estimada)
+    select m.org_id, d.chave, m.cnpj, coalesce(d.serie, substr(d.chave, 23, 3)), coalesce(d.numero, substr(d.chave, 26, 9)::integer),
+           coalesce(d.emissao, public.xml_emissao_estimada(d.chave, d.autorizacao)), d.valor,
+           case when d.situacao in ('autorizada', 'cancelada', 'denegada') then d.situacao else 'pendente' end,
+           coalesce(d.protocolo, ''), d.autorizacao, coalesce(d.consumidor_doc, ''), coalesce(d.consumidor_nome, ''),
+           coalesce(d.pdf_sefaz, false), coalesce(d.danfce, false), d.xml_importacao, coalesce(d.conferencia, ''),
+           coalesce(d.reaproveitada, false), case when d.situacao_consultada then now() end, d.emissao is null
+      from dados d
+    on conflict (org_id, chave) do update set
+      serie        = excluded.serie,
+      numero       = excluded.numero,
+      -- a data do documento sempre vale; a estimada só melhora outra estimada (nunca troca a real)
+      emissao      = case when not excluded.emissao_estimada then excluded.emissao
+                          when t.emissao is null or t.emissao_estimada
+                            then public.xml_emissao_estimada(t.chave, coalesce(excluded.autorizacao, t.autorizacao))
+                          else t.emissao end,
+      emissao_estimada = excluded.emissao_estimada and (t.emissao is null or t.emissao_estimada),
+      valor        = coalesce(excluded.valor, t.valor),
+      -- cancelada vale mais que autorizada (o cancelamento pode ser visto antes ou depois)
+      situacao     = case when t.situacao = 'cancelada' or excluded.situacao = 'cancelada' then 'cancelada'
+                          when t.situacao = 'denegada' or excluded.situacao = 'denegada' then 'denegada'
+                          when excluded.situacao = 'autorizada' then 'autorizada' else t.situacao end,
+      protocolo    = coalesce(nullif(excluded.protocolo, ''), t.protocolo),
+      autorizacao  = coalesce(excluded.autorizacao, t.autorizacao),
+      consumidor_doc  = coalesce(nullif(excluded.consumidor_doc, ''), t.consumidor_doc),
+      consumidor_nome = coalesce(nullif(excluded.consumidor_nome, ''), t.consumidor_nome),
+      pdf_sefaz    = t.pdf_sefaz or excluded.pdf_sefaz,
+      danfce       = t.danfce or excluded.danfce,
+      -- os documentos só mudam quando o robô leu o PDF nesta rodada
+      xml_importacao = case when (select d.documentos from dados d where d.chave = excluded.chave)
+                            then excluded.xml_importacao else t.xml_importacao end,
+      conferencia  = case when (select d.documentos from dados d where d.chave = excluded.chave)
+                          then excluded.conferencia else t.conferencia end,
+      reler        = case when (select d.documentos from dados d where d.chave = excluded.chave) then false else t.reler end,
+      reaproveitada = t.reaproveitada or excluded.reaproveitada,
+      situacao_em  = greatest(t.situacao_em, excluded.situacao_em)
+    returning (xmax = 0) as nova
+  )
+  select count(*) filter (where nova) into v_novas from gravadas;
+
+  -- estado de cada série (só das séries que a empresa já tem)
+  update public.xml_nfce_series s set
+    maior_numero = greatest(s.maior_numero, x.maior_numero),
+    menor_consultado = case when x.menor_consultado is null then s.menor_consultado
+                            else least(coalesce(s.menor_consultado, x.menor_consultado), x.menor_consultado) end,
+    vagos = coalesce(x.vagos, s.vagos),
+    vagos_estado = coalesce(x.vagos_estado, s.vagos_estado),
+    atualizado_em = now()
+    from jsonb_to_recordset(coalesce(p_series, '[]'::jsonb)) as x(serie text, maior_numero integer, menor_consultado integer, vagos integer[], vagos_estado jsonb)
+   where s.monitor_id = p_id and s.serie = x.serie;
+
+  update public.xml_nfce_monitor set
+    status = case when p_status in ('ok', 'erro', 'certificado') then p_status else 'ok' end,
+    mensagem = left(coalesce(p_mensagem, ''), 500),
+    ultima_consulta = now(),
+    ultima_nota_em = case when v_novas > 0 then now() else ultima_nota_em end,
+    reconsultar = case when p_reconsultado then false else reconsultar end,
+    proxima_consulta = case when coalesce(p_espera_minutos, 0) > 0 then now() + make_interval(mins => p_espera_minutos)
+                            else public.xml_nfe_proxima(org_id, now()) end,
+    iniciado_em = null, robo = null, tentativa_id = null
+  where id = p_id;
+  return v_novas;
+end $$;
+
+create or replace function public.xml_nfe_emit_concluir(p_id uuid, p_tentativa uuid, p_series jsonb, p_notas jsonb, p_status text,
+                                                       p_mensagem text, p_espera_minutos integer default 0,
+                                                       p_reconsultado boolean default false)
+returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  m public.xml_nfe_emit_monitor;
+  v_novas integer := 0;
+begin
+  select * into m from public.xml_nfe_emit_monitor where id = p_id for update;
+  if not found or not m.ativo or m.status <> 'processando' or p_tentativa is null
+      or m.tentativa_id is distinct from p_tentativa or m.iniciado_em is null
+      or m.iniciado_em <= clock_timestamp() - interval '90 minutes'
+      or not exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo) then
+    return null;
+  end if;
+
+  with dados as (
+    select n.* from jsonb_to_recordset(coalesce(p_notas, '[]'::jsonb)) as n(
+      chave text, serie text, numero integer, emissao timestamptz, valor numeric, situacao text, protocolo text,
+      autorizacao timestamptz, destinatario_doc text, destinatario_nome text, natureza text, xml text, danfe boolean,
+      arquivos boolean, problema_xml text, documentos boolean, reaproveitada boolean, situacao_consultada boolean)
+     where n.chave ~ '^[0-9]{44}$' and substr(n.chave, 7, 14) = m.cnpj and substr(n.chave, 21, 2) = '55'
+  ), gravadas as (
+    insert into public.xml_nfe_emit_notas as t (org_id, chave, cnpj, serie, numero, emissao, valor, situacao, protocolo,
+                                               autorizacao, destinatario_doc, destinatario_nome, natureza, xml, danfe,
+                                               arquivos, problema_xml, reaproveitada, situacao_em, emissao_estimada)
+    select m.org_id, d.chave, m.cnpj, coalesce(d.serie, substr(d.chave, 23, 3)), coalesce(d.numero, substr(d.chave, 26, 9)::integer),
+           coalesce(d.emissao, public.xml_emissao_estimada(d.chave, d.autorizacao)), d.valor,
+           case when d.situacao in ('autorizada', 'cancelada', 'denegada') then d.situacao else 'pendente' end,
+           coalesce(d.protocolo, ''), d.autorizacao, coalesce(d.destinatario_doc, ''), coalesce(d.destinatario_nome, ''),
+           coalesce(d.natureza, ''), case when d.documentos then d.xml end, coalesce(d.danfe, false),
+           coalesce(d.arquivos, false), coalesce(d.problema_xml, ''), coalesce(d.reaproveitada, false),
+           case when d.situacao_consultada then now() end, d.emissao is null
+      from dados d
+    on conflict (org_id, chave) do update set
+      serie        = excluded.serie,
+      numero       = excluded.numero,
+      -- a data do documento sempre vale; a estimada só melhora outra estimada (nunca troca a real)
+      emissao      = case when not excluded.emissao_estimada then excluded.emissao
+                          when t.emissao is null or t.emissao_estimada
+                            then public.xml_emissao_estimada(t.chave, coalesce(excluded.autorizacao, t.autorizacao))
+                          else t.emissao end,
+      emissao_estimada = excluded.emissao_estimada and (t.emissao is null or t.emissao_estimada),
+      valor        = coalesce(excluded.valor, t.valor),
+      situacao     = case when t.situacao = 'cancelada' or excluded.situacao = 'cancelada' then 'cancelada'
+                          when t.situacao = 'denegada' or excluded.situacao = 'denegada' then 'denegada'
+                          when excluded.situacao = 'autorizada' then 'autorizada' else t.situacao end,
+      protocolo    = coalesce(nullif(excluded.protocolo, ''), t.protocolo),
+      autorizacao  = coalesce(excluded.autorizacao, t.autorizacao),
+      destinatario_doc  = coalesce(nullif(excluded.destinatario_doc, ''), t.destinatario_doc),
+      destinatario_nome = coalesce(nullif(excluded.destinatario_nome, ''), t.destinatario_nome),
+      natureza     = coalesce(nullif(excluded.natureza, ''), t.natureza),
+      -- o XML só muda quando o robô o leu nesta rodada; nunca apaga o que já havia
+      xml          = coalesce(excluded.xml, t.xml),
+      danfe        = t.danfe or excluded.danfe,
+      arquivos     = t.arquivos or excluded.arquivos,
+      problema_xml = case when t.arquivos or excluded.arquivos then '' else coalesce(nullif(excluded.problema_xml, ''), t.problema_xml) end,
+      reaproveitada = t.reaproveitada or excluded.reaproveitada,
+      situacao_em  = greatest(t.situacao_em, excluded.situacao_em)
+    returning (xmax = 0) as nova
+  )
+  select count(*) filter (where nova) into v_novas from gravadas;
+
+  update public.xml_nfe_emit_series s set
+    maior_numero = greatest(s.maior_numero, x.maior_numero),
+    menor_consultado = case when x.menor_consultado is null then s.menor_consultado
+                            else least(coalesce(s.menor_consultado, x.menor_consultado), x.menor_consultado) end,
+    vagos = coalesce(x.vagos, s.vagos),
+    vagos_estado = coalesce(x.vagos_estado, s.vagos_estado),
+    atualizado_em = now()
+    from jsonb_to_recordset(coalesce(p_series, '[]'::jsonb)) as x(serie text, maior_numero integer, menor_consultado integer, vagos integer[], vagos_estado jsonb)
+   where s.monitor_id = p_id and s.serie = x.serie;
+
+  update public.xml_nfe_emit_monitor set
+    status = case when p_status in ('ok', 'erro', 'certificado') then p_status else 'ok' end,
+    mensagem = left(coalesce(p_mensagem, ''), 500),
+    ultima_consulta = now(),
+    ultima_nota_em = case when v_novas > 0 then now() else ultima_nota_em end,
+    reconsultar = case when p_reconsultado then false else reconsultar end,
+    proxima_consulta = case when coalesce(p_espera_minutos, 0) > 0 then now() + make_interval(mins => p_espera_minutos)
+                            else public.xml_nfe_proxima(org_id, now()) end,
+    iniciado_em = null, robo = null, tentativa_id = null
+  where id = p_id;
+  return v_novas;
+end $$;
+
+-- NF-e recebidas: os NSU sem leitura são gravados com as notas e o cursor, na mesma transação.
+drop function if exists public.xml_nfe_concluir(uuid, bigint, bigint, jsonb, text, text, integer, uuid);
+create or replace function public.xml_nfe_concluir(p_id uuid, p_ultimo_nsu bigint, p_max_nsu bigint, p_notas jsonb,
+                                                  p_status text, p_mensagem text, p_espera_minutos integer default 0,
+                                                  p_tentativa uuid default null, p_lacunas jsonb default null)
+returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  m public.xml_nfe_monitor;
+  v_novas integer := 0;
+begin
+  select * into m from public.xml_nfe_monitor where id = p_id for update;
+  -- só a tentativa vigente conclui: uma execução vencida não encerra a reserva de outra
+  if not found or not m.ativo or m.status <> 'processando' or p_tentativa is null
+      or m.tentativa_id is distinct from p_tentativa or m.iniciado_em is null
+      or m.iniciado_em <= clock_timestamp() - interval '90 minutes'
+      or not exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo) then
+    return 0;
+  end if;
+
+  with dados as (
+    select n.* from jsonb_to_recordset(coalesce(p_notas, '[]'::jsonb)) as n(
+      chave text, numero text, serie text, emitente_cnpj text, emitente_nome text, emitente_uf text,
+      valor numeric, emissao timestamptz, situacao text, completa boolean, manifestada boolean, pdf boolean,
+      xml_consultado boolean, xml_fora_prazo boolean)
+     where n.chave ~ '^[0-9]{44}$'
+  ), gravadas as (
+    insert into public.xml_nfe_notas as t (org_id, chave, cnpj, numero, serie, emitente_cnpj, emitente_nome, emitente_uf,
+                                           valor, emissao, situacao, completa, manifestada_em, pdf, xml_consultado_em, xml_fora_prazo)
+    select m.org_id, d.chave, m.cnpj, coalesce(d.numero, ''), coalesce(d.serie, ''), coalesce(d.emitente_cnpj, ''),
+           coalesce(d.emitente_nome, ''), coalesce(d.emitente_uf, ''), d.valor, d.emissao,
+           case when d.situacao in ('autorizada', 'cancelada', 'denegada') then d.situacao else 'autorizada' end,
+           coalesce(d.completa, false), case when d.manifestada then now() end, coalesce(d.pdf, false),
+           case when d.xml_consultado then now() end, coalesce(d.xml_fora_prazo, false)
+      from dados d
+    on conflict (org_id, chave) do update set
+      numero        = coalesce(nullif(excluded.numero, ''), t.numero),
+      serie         = coalesce(nullif(excluded.serie, ''), t.serie),
+      emitente_cnpj = coalesce(nullif(excluded.emitente_cnpj, ''), t.emitente_cnpj),
+      emitente_nome = coalesce(nullif(excluded.emitente_nome, ''), t.emitente_nome),
+      emitente_uf   = coalesce(nullif(excluded.emitente_uf, ''), t.emitente_uf),
+      valor         = coalesce(excluded.valor, t.valor),
+      emissao       = coalesce(excluded.emissao, t.emissao),
+      -- cancelada vale mais que autorizada (o evento pode chegar antes ou depois da nota)
+      situacao      = case when t.situacao = 'cancelada' or excluded.situacao = 'cancelada' then 'cancelada'
+                           when excluded.situacao = 'denegada' then 'denegada' else t.situacao end,
+      completa      = t.completa or excluded.completa,
+      manifestada_em = coalesce(t.manifestada_em, excluded.manifestada_em),
+      pdf           = t.pdf or excluded.pdf,
+      xml_consultado_em = greatest(t.xml_consultado_em, excluded.xml_consultado_em),
+      xml_fora_prazo = t.xml_fora_prazo or excluded.xml_fora_prazo
+    returning (xmax = 0) as nova
+  )
+  select count(*) filter (where nova) into v_novas from gravadas;
+
+  update public.xml_nfe_monitor set
+    ultimo_nsu = greatest(ultimo_nsu, coalesce(p_ultimo_nsu, 0)),
+    max_nsu = greatest(max_nsu, coalesce(p_max_nsu, 0)),
+    lacunas = case when jsonb_typeof(p_lacunas) = 'object' then p_lacunas else lacunas end,
+    status = case when p_status in ('ok', 'erro', 'certificado') then p_status else 'ok' end,
+    mensagem = left(coalesce(p_mensagem, ''), 500),
+    ultima_consulta = now(),
+    ultima_nota_em = case when v_novas > 0 then now() else ultima_nota_em end,
+    proxima_consulta = case when coalesce(p_espera_minutos, 0) > 0 then now() + make_interval(mins => p_espera_minutos)
+                            else public.xml_nfe_proxima(org_id, now()) end,
+    iniciado_em = null, robo = null, tentativa_id = null
+  where id = p_id;
+  return v_novas;
+end $$;
+revoke all on function public.xml_nfe_concluir(uuid, bigint, bigint, jsonb, text, text, integer, uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.xml_nfe_concluir(uuid, bigint, bigint, jsonb, text, text, integer, uuid, jsonb) to service_role;
+
+-- Os NSU sem leitura das rodadas anteriores. Só a tentativa vigente, com o escritório ativo.
+drop function if exists public.xml_nfe_lacunas(uuid, uuid, jsonb);
+create or replace function public.xml_nfe_lacunas(p_id uuid, p_tentativa uuid)
+returns jsonb language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select m.lacunas from public.xml_nfe_monitor m
+   where m.id = p_id and m.status = 'processando' and m.ativo and p_tentativa is not null and m.tentativa_id = p_tentativa
+     and m.iniciado_em > clock_timestamp() - interval '90 minutes'
+     and exists (select 1 from public.organizacoes o where o.id = m.org_id and o.ativo)
+$$;
+revoke all on function public.xml_nfe_lacunas(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.xml_nfe_lacunas(uuid, uuid) to service_role;
+
+-- PO-78-32: a suspensão para as coletas sem cancelar. Desfaz a versão que cancelava, onde ela chegou a ser aplicada.
+drop trigger if exists xml_suspender_coletas on public.organizacoes;
+drop function if exists public.xml_suspender_coletas();
+drop trigger if exists xml_conferir_fila_ativa on public.xml_tarefas;
+drop function if exists public.xml_conferir_fila_ativa();
+
+-- PO-78-37: número pulado em um salto da numeração (NFC-e e NF-e emitidas) é consultado uma vez só. O portal avisa, e um
+-- usuário do escritório confirma que está ciente do salto. A confirmação fica guardada com o nome e a hora.
+create table if not exists public.xml_saltos_ciencia (
+  id          uuid primary key default gen_random_uuid(),
+  org_id      uuid not null references public.organizacoes(id) on delete cascade,
+  modelo      text not null check (modelo in ('55', '65')),
+  cnpj        text not null check (cnpj ~ '^[0-9]{14}$'),
+  serie       text not null check (serie ~ '^[0-9]{3}$'),
+  de          integer not null,
+  ate         integer not null,
+  ciente_por  uuid references auth.users(id) on delete set null,
+  ciente_nome text not null,                             -- o nome na hora da confirmação: continua se o usuário for removido
+  ciente_em   timestamptz not null default now(),
+  check (de between 1 and ate),
+  unique (org_id, modelo, cnpj, serie, de, ate)
+);
+alter table public.xml_saltos_ciencia enable row level security;
+drop policy if exists xml_saltos_ciencia_ler on public.xml_saltos_ciencia;
+create policy xml_saltos_ciencia_ler on public.xml_saltos_ciencia for select to authenticated
+  using ((select public.sou_admin()) or org_id = (select public.minha_org()));
+-- Só a função xml_salto_ciente escreve
+revoke all on public.xml_saltos_ciencia from public, anon, authenticated, service_role;
+grant select on public.xml_saltos_ciencia to authenticated, service_role;
+
+-- Saltos de cada série e quem já confirmou a ciência, sob as regras de acesso de quem consulta. O robô marca o número com
+-- "salto" depois da consulta; com algum número do trecho ainda por consultar ("novo"), o salto não aparece. A ciência de um
+-- trecho vale para os menores dentro dele (nota encontrada depois no meio); se o salto crescer, é pedida de novo.
+create or replace function public.xml_saltos_numeracao(p_monitor uuid default null)
+returns table (modelo text, monitor_id uuid, org_id uuid, cnpj text, nome text, serie text, de integer, ate integer,
+               ciente_nome text, ciente_em timestamptz, pode_confirmar boolean)
+language sql stable security invoker set search_path = '' as $$
+  with series as materialized (
+    select '65'::text as modelo, m.id as monitor_id, m.org_id, m.cnpj, m.nome, s.serie, s.vagos, s.vagos_estado
+      from public.xml_nfce_series s join public.xml_nfce_monitor m on m.id = s.monitor_id
+     where (m.id = p_monitor or (p_monitor is null and m.ativo)) and s.vagos_estado::text like '%"salto"%'
+    union all
+    select '55', m.id, m.org_id, m.cnpj, m.nome, s.serie, s.vagos, s.vagos_estado
+      from public.xml_nfe_emit_series s join public.xml_nfe_emit_monitor m on m.id = s.monitor_id
+     where (m.id = p_monitor or (p_monitor is null and m.ativo)) and s.vagos_estado::text like '%"salto"%'
+  ), numeros as (
+    select v.modelo, v.monitor_id, v.serie, v.n,
+           v.n - row_number() over (partition by v.modelo, v.monitor_id, v.serie order by v.n) as trecho
+      from (select distinct s.modelo, s.monitor_id, s.serie, unnest(s.vagos) as n from series s) v
+  ), marcas as (
+    select s.modelo, s.monitor_id, s.serie, e.key, coalesce(e.value->>'salto', '') = 'true' as salto,
+           coalesce(e.value->>'novo', '') = 'true' as novo
+      from series s cross join lateral jsonb_each(s.vagos_estado) e
+  ), saltos as (
+    select n.modelo, n.monitor_id, n.serie, min(n.n) as de, max(n.n) as ate
+      from numeros n left join marcas k
+        on k.modelo = n.modelo and k.monitor_id = n.monitor_id and k.serie = n.serie and k.key = n.n::text
+     group by n.modelo, n.monitor_id, n.serie, n.trecho
+    having bool_or(coalesce(k.salto, false)) and not bool_or(coalesce(k.novo, false))
+  )
+  select s.modelo, s.monitor_id, s.org_id, s.cnpj, s.nome, s.serie, x.de, x.ate, c.ciente_nome, c.ciente_em,
+         coalesce(s.org_id = (select public.minha_org()) and not (select public.sou_admin()), false)
+    from saltos x join series s on s.modelo = x.modelo and s.monitor_id = x.monitor_id and s.serie = x.serie
+    left join lateral (
+      select k.ciente_nome, k.ciente_em from public.xml_saltos_ciencia k
+       where k.org_id = s.org_id and k.modelo = s.modelo and k.cnpj = s.cnpj and k.serie = s.serie and k.de <= x.de and k.ate >= x.ate
+       order by k.ciente_em limit 1) c on true
+   order by s.nome, s.modelo, s.serie, x.de
+$$;
+revoke all on function public.xml_saltos_numeracao(uuid) from public, anon;
+grant execute on function public.xml_saltos_numeracao(uuid) to authenticated;
+
+-- A ciência é do escritório: a LotiVisse vê, mas não confirma por ele. Só vale para um salto que existe agora, e a primeira
+-- confirmação é a que fica.
+create or replace function public.xml_salto_ciente(p_monitor uuid, p_serie text, p_de integer, p_ate integer)
+returns boolean language plpgsql security definer set search_path = '' as $$
+declare v record;
+begin
+  if p_monitor is null then return false; end if;
+  select x.* into v from public.xml_saltos_numeracao(p_monitor) x
+   where x.serie = p_serie and x.de = p_de and x.ate = p_ate and x.pode_confirmar;
+  if not found then return false; end if;
+  if v.ciente_em is null then
+    insert into public.xml_saltos_ciencia (org_id, modelo, cnpj, serie, de, ate, ciente_por, ciente_nome)
+    select v.org_id, v.modelo, v.cnpj, v.serie, v.de, v.ate, p.id, coalesce(nullif(p.nome, ''), p.email, 'Usuário do escritório')
+      from public.perfis p where p.id = (select auth.uid())
+    on conflict (org_id, modelo, cnpj, serie, de, ate) do nothing;
+  end if;
+  return true;
+end $$;
+revoke all on function public.xml_salto_ciente(uuid, text, integer, integer) from public, anon;
+grant execute on function public.xml_salto_ciente(uuid, text, integer, integer) to authenticated;
+
+-- Spec 03, 02-F: quem entrega no Drive a pasta de uma origem do escritório. Sem valor, tudo segue como antes: a entrega
+-- por tarefa e a cópia periódica. Com valor, a cópia periódica deixa a pasta de lado e só a entrega por tarefa, que o
+-- banco autoriza arquivo por arquivo, escreve nela. Hoje só a SEFAZ-PB (ATF) tem essa entrega.
+--   preparando: ninguém escreve. É a pausa em que se confirma que a cópia periódica já deixou a pasta de lado
+--   nova:       só a entrega por tarefa escreve
+--   pausada:    ninguém escreve. Depois de "nova" não há volta para a cópia periódica: ela levaria o que foi cancelado
+-- "nova" ainda não pode ser ligada: a entrega por tarefa só leva os XMLs dos pedidos concluídos. Aviso do Sistema,
+-- Conferir XML, certidões, faturas e Dossiê MEI deixariam de chegar. A migração que lhes der entrega própria a libera.
+alter table public.organizacoes add column if not exists drive_rotas jsonb;
+alter table public.organizacoes drop constraint if exists organizacoes_drive_rotas_check;
+alter table public.organizacoes add constraint organizacoes_drive_rotas_check check (drive_rotas is null
+  or coalesce(jsonb_typeof(drive_rotas) = 'object' and drive_rotas in (jsonb_build_object('sefaz_pb', 'preparando'),
+     jsonb_build_object('sefaz_pb', 'nova'), jsonb_build_object('sefaz_pb', 'pausada')), false));
+
+create or replace function public.xml_drive_rota_mudar() returns trigger
+language plpgsql set search_path = pg_catalog, pg_temp as $$
+declare
+  v_de text := case when tg_op = 'UPDATE' then coalesce(old.drive_rotas->>'sefaz_pb', '') else '' end;
+  v_para text := coalesce(new.drive_rotas->>'sefaz_pb', '');
+begin
+  if v_de = v_para or (v_de, v_para) in (('', 'preparando'), ('preparando', '')) then
+    return new;
+  end if;
+  if v_para = 'nova' then
+    raise exception 'A rota nova do Drive ainda não pode ser ligada: avisos, certidões e outros documentos do ATF não têm entrega própria.';
+  end if;
+  raise exception 'Rota do Drive: de "%" para "%" não é permitido.', v_de, v_para;
+end $$;
+drop trigger if exists xml_drive_rota_mudar on public.organizacoes;
+create trigger xml_drive_rota_mudar before insert or update of drive_rotas on public.organizacoes
+  for each row execute function public.xml_drive_rota_mudar();
+
+-- Pergunta feita antes de cada arquivo: escritório ativo, rota aberta e tarefa ainda em entrega. Sem "true", nada é publicado.
+create or replace function public.xml_entrega_autorizar(p_tarefa uuid, p_tentativa uuid)
+returns boolean language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  return exists (select 1 from public.xml_tarefas t join public.organizacoes o on o.id = t.org_id and o.ativo
+                  where t.id = p_tarefa and t.tentativa_id = p_tentativa and t.status = 'entregando'
+                    and (t.nfse_empresa_id is not null or coalesce(o.drive_rotas->>'sefaz_pb', '') not in ('preparando', 'pausada')));
+end $$;
+revoke all on function public.xml_entrega_autorizar(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.xml_entrega_autorizar(uuid, uuid) to service_role;
+
+-- Spec 03, passo 2: a pasta que o escritório vê no Drive (código-apelido / MMAAAA), o que está nela e o que vai mudar.
+-- O robô decide (robo/selecao.py); o banco guarda a decisão antes do primeiro efeito no Drive e recusa a que repetiria ou
+-- perderia uma nota. Só vale para escritório com a rota nova, que ainda não pode ser ligada: nada muda para ninguém.
+-- O arquivo já esteve no Drive alguma vez: pedido de novo e cancelado, ele continua sendo do escritório.
+alter table public.xml_entregas add column if not exists ja_entregue boolean not null default false;
+
+create table if not exists public.xml_pastas_entrega (
+  id        uuid primary key default gen_random_uuid(),
+  org_id    uuid not null references public.organizacoes(id) on delete cascade,
+  ie        text not null check (ie ~ '^[0-9]{9}$'),  -- identidade: empresa apagada e recriada reencontra a pasta
+  codigo    text not null,                            -- na Domínio; 0007 e 7 são códigos diferentes
+  apelido   text not null,                            -- na Domínio; não acompanha a razão social (D08)
+  nome      text generated always as (codigo || '-' || apelido) stored,
+  criado_em timestamptz not null default now(),
+  unique (org_id, ie),
+  check (length(codigo) between 1 and 20 and length(apelido) between 1 and 60),
+  -- o que o Windows recusa em nome de pasta, espaço nas pontas e ponto no fim
+  check (codigo || apelido !~ '[<>:"/\\|?*[:cntrl:]]' and codigo = btrim(codigo) and apelido = btrim(apelido) and apelido !~ '\.$'),
+  check (codigo is nfc normalized and apelido is nfc normalized)
+);
+-- Código repetido é erro de cadastro (PO-78-35): a segunda empresa não ganha pasta até alguém corrigir (V05)
+create unique index if not exists xml_pastas_entrega_codigo_idx on public.xml_pastas_entrega (org_id, lower(codigo));
+create unique index if not exists xml_pastas_entrega_nome_idx on public.xml_pastas_entrega (org_id, lower(nome));
+
+create table if not exists public.xml_pasta_meses (
+  pasta_id    uuid not null references public.xml_pastas_entrega(id) on delete cascade,
+  competencia date not null check (extract(day from competencia) = 1 or (extract(month from competencia) = 12 and extract(day from competencia) = 31)),  -- 31/12: o Dossiê MEI do ano
+  versao      integer not null default 0,           -- decisão calculada sobre uma versão velha é recusada
+  ausentes    jsonb not null default '{}'::jsonb,   -- por serviço: notas já entregues que não vieram no último lote
+  avisos      jsonb not null default '{}'::jsonb,   -- por serviço: arquivos do último lote que não abriram ou não entraram inteiros
+  primary key (pasta_id, competencia)
+);
+
+-- Um arquivo da pasta. Uma linha por conteúdo: a troca é uma linha nova que substitui a anterior.
+create table if not exists public.xml_publicacoes (
+  id            uuid primary key default gen_random_uuid(),
+  ordem         bigint generated always as identity,  -- ordem de chegada
+  pasta_id      uuid not null,
+  competencia   date not null,
+  subpasta      text not null default '',                          -- dentro da competência, como "Conferir XML"
+  nome          text not null check (nome <> '' and nome !~ '[<>:"/\\|?*[:cntrl:]]'),
+  servico       text not null check (servico <> ''),
+  origem        text not null check (origem ~ '^[0-9a-f]{64}$'),  -- sha256 do arquivo do fisco no acervo
+  caminho       text not null check (caminho <> ''),              -- onde ele está no acervo
+  solto         boolean not null,                                 -- um XML tirado da origem, e não o arquivo inteiro
+  md5           text not null check (md5 ~ '^[0-9a-f]{32}$'),     -- o que o Drive informa para conferir os bytes
+  tamanho       bigint not null check (tamanho >= 0),
+  itens         jsonb not null check (jsonb_typeof(itens) = 'array'),
+  texto         text,                                             -- o conteúdo do aviso, que não está no acervo
+  drive_id      text not null check (drive_id <> ''),             -- reservado antes de criar: repetir não cria outro
+  substitui     uuid references public.xml_publicacoes(id),       -- mesmo arquivo do Drive, conteúdo novo
+  estado        text not null default 'criar' check (estado in ('criar', 'publicada', 'retirar', 'retirada')),
+  motivo        text not null default '',
+  criado_em     timestamptz not null default now(),
+  publicada_em  timestamptz,
+  retirada_em   timestamptz,
+  check (estado = 'retirada' or jsonb_array_length(itens) > 0),    -- a lista de notas só serve enquanto está na pasta
+  constraint xml_publicacoes_subpasta_check check (subpasta = '' or subpasta ~ '^[^<>:"/\\|?*[:cntrl:][:space:].][^<>:"/\\|?*[:cntrl:]]*(/[^<>:"/\\|?*[:cntrl:][:space:].][^<>:"/\\|?*[:cntrl:]]*)*$'),
+  foreign key (pasta_id, competencia) references public.xml_pasta_meses (pasta_id, competencia) on delete cascade
+);
+create unique index if not exists xml_publicacoes_nome_idx on public.xml_publicacoes (pasta_id, competencia, lower(subpasta), lower(nome))
+  where estado in ('criar', 'publicada');
+create unique index if not exists xml_publicacoes_drive_vivo_idx on public.xml_publicacoes (drive_id) where estado in ('criar', 'publicada');
+create index if not exists xml_publicacoes_drive_idx on public.xml_publicacoes (drive_id);
+create index if not exists xml_publicacoes_mes_idx on public.xml_publicacoes (pasta_id, competencia);
+create index if not exists xml_publicacoes_substitui_idx on public.xml_publicacoes (substitui);
+create index if not exists xml_publicacoes_pendentes_idx on public.xml_publicacoes (pasta_id, competencia)
+  where estado in ('criar', 'retirar');
+
+-- As pastas criadas no Drive, pelo identificador: uma queda não cria a segunda, e renomear lá não a perde de vista
+create table if not exists public.xml_pastas_drive (
+  org_id   uuid not null references public.organizacoes(id) on delete cascade,
+  caminho  text not null check (caminho <> ''),  -- a partir da pasta do escritório ("."): Empresas/7-Padaria/112026
+  drive_id text not null check (drive_id <> ''),
+  primary key (org_id, caminho)
+);
+
+-- A mesma nota em duas versões (PO-78-33): a que estava na pasta fica, até a LotiVisse dizer qual vale
+create table if not exists public.xml_pasta_conferencias (
+  pasta_id    uuid not null,
+  competencia date not null,
+  item        text not null,
+  versoes     jsonb not null check (jsonb_typeof(versoes) = 'array' and jsonb_array_length(versoes) > 1),
+  vale        text,                                   -- a versão escolhida, das que estão em versoes
+  aplicada    boolean not null default false,         -- a pasta já foi recalculada com a escolha
+  criado_em   timestamptz not null default now(),
+  primary key (pasta_id, competencia, item),
+  foreign key (pasta_id, competencia) references public.xml_pasta_meses (pasta_id, competencia) on delete cascade
+);
+
+-- Um publicador por escritório. O prazo é maior que o do envio de um arquivo e se renova a cada pergunta ao banco.
+create table if not exists public.xml_publicadores (
+  org_id  uuid primary key references public.organizacoes(id) on delete cascade,
+  reserva uuid not null,
+  ate     timestamptz not null
+);
+
+-- Só as funções abaixo leem e escrevem. O portal ganha a leitura dele junto com as telas.
+do $$
+declare t text;
+begin
+  foreach t in array array['xml_pastas_entrega', 'xml_pasta_meses', 'xml_publicacoes', 'xml_pasta_conferencias', 'xml_pastas_drive', 'xml_publicadores'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('revoke all on public.%I from public, anon, authenticated, service_role', t);
+  end loop;
+end $$;
+
+-- Interna: entra na mesma fila das entregas do escritório e confere, com ele travado, se está ativo e com a rota aberta.
+create or replace function public.xml_publicador_abrir(p_org uuid) returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  perform pg_advisory_xact_lock(hashtextextended('entrega:' || p_org::text, 0));
+  perform 1 from public.organizacoes o where o.id = p_org and o.ativo and o.drive_rotas->>'sefaz_pb' = 'nova' for share;
+  return found;
+end $$;
+
+-- Interna: a reserva ainda é desta execução. Renova o prazo.
+create or replace function public.xml_publicador_travar(p_org uuid, p_reserva uuid) returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  if not public.xml_publicador_abrir(p_org) then return false; end if;
+  update public.xml_publicadores p set ate = clock_timestamp() + interval '15 minutes'
+   where p.org_id = p_org and p.reserva = p_reserva and p.ate > clock_timestamp();
+  return found;
+end $$;
+
+create or replace function public.xml_publicador_reservar(p_org uuid) returns uuid
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_reserva uuid;
+begin
+  if not public.xml_publicador_abrir(p_org) then return null; end if;
+  insert into public.xml_publicadores as p (org_id, reserva, ate)
+  values (p_org, gen_random_uuid(), clock_timestamp() + interval '15 minutes')
+  on conflict (org_id) do update set reserva = excluded.reserva, ate = excluded.ate where p.ate <= clock_timestamp()
+  returning p.reserva into v_reserva;
+  return v_reserva;
+end $$;
+
+create or replace function public.xml_publicador_soltar(p_org uuid, p_reserva uuid) returns void
+language sql security definer set search_path = pg_catalog, pg_temp as $$
+  delete from public.xml_publicadores p where p.org_id = p_org and p.reserva = p_reserva;
+$$;
+
+-- Pastas com mudança começada e não terminada, para retomar depois de uma queda, de um cancelamento ou da reativação, e
+-- pastas em que a LotiVisse escolheu a versão que vale.
+create or replace function public.xml_pastas_pendentes() returns table (org_id uuid, ie text, competencia date)
+language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select distinct p.org_id, p.ie, a.competencia
+    from (select b.pasta_id, b.competencia from public.xml_publicacoes b where b.estado in ('criar', 'retirar')
+          union all select c.pasta_id, c.competencia from public.xml_pasta_conferencias c where c.vale is not null and not c.aplicada) a
+    join public.xml_pastas_entrega p on p.id = a.pasta_id
+    join public.organizacoes o on o.id = p.org_id and o.ativo and o.drive_rotas->>'sefaz_pb' = 'nova' order by 1, 2, 3;
+$$;
+
+-- Como a pasta está. "ja_refeitos": a entrega esperou uma suspensão, e um pedido mais novo do mesmo mês já trouxe estes serviços. Nulo: reserva perdida. {"bloqueio": "sem_pasta"}: falta o código e o apelido confirmados.
+drop function if exists public.xml_pasta_ler(uuid, uuid, text, date);
+create or replace function public.xml_pasta_ler(p_org uuid, p_reserva uuid, p_ie text, p_competencia date, p_tarefa uuid default null) returns jsonb
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_pasta public.xml_pastas_entrega;
+begin
+  if not public.xml_publicador_travar(p_org, p_reserva) then return null; end if;
+  select p.* into v_pasta from public.xml_pastas_entrega p where p.org_id = p_org and p.ie = p_ie;
+  if v_pasta.id is null then return '{"bloqueio": "sem_pasta"}'::jsonb; end if;
+  return jsonb_build_object('pasta_id', v_pasta.id, 'nome', v_pasta.nome,
+    'ja_refeitos', coalesce((select jsonb_agg(distinct s.servico) from public.xml_tarefas t join public.xml_agendamentos a on a.id = t.agendamento_id
+      join public.xml_tarefas n on n.org_id = t.org_id and n.ie = t.ie and n.criado_em > t.suspensa_em and n.status <> 'cancelado' and n.entrega_desfecho is not null
+      join public.xml_agendamentos b on b.id = n.agendamento_id and b.data_inicio = a.data_inicio
+      cross join unnest(public.xml_tipos_expandidos(n.tipos)) s(servico) where t.id = p_tarefa), '[]'::jsonb),
+    'versao', coalesce((select m.versao from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), 0),
+    'ausentes', coalesce((select m.ausentes from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
+    'avisos', coalesce((select m.avisos from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
+    -- a primeira entrega do mês leva o que o acervo já tinha, menos o que só veio em pedido cancelado ou excluído
+    'cancelados', coalesce((select jsonb_agg(e.caminho || '|' || e.md5) from public.xml_entregas e
+      where e.org_id = p_org and e.ie = p_ie and e.competencia = p_competencia and e.estado = 'cancelada' and e.motivo in ('pedido_cancelado', 'sem_tarefa') and not e.ja_entregue), '[]'::jsonb),
+    'arquivos', coalesce((select jsonb_agg(to_jsonb(a) order by a.ordem) from public.xml_publicacoes a
+                           where a.pasta_id = v_pasta.id and a.competencia = p_competencia and a.estado <> 'retirada'), '[]'::jsonb),
+    'conferencias', coalesce((select jsonb_object_agg(c.item, jsonb_build_object('vale', c.vale, 'aplicada', c.aplicada, 'versoes', c.versoes))
+      from public.xml_pasta_conferencias c where c.pasta_id = v_pasta.id and c.competencia = p_competencia), '{}'::jsonb),
+    'pastas', coalesce((select jsonb_object_agg(d.caminho, d.drive_id) from public.xml_pastas_drive d
+      where d.org_id = p_org and (d.caminho in ('.', 'Empresas') or starts_with(d.caminho || '/', 'Empresas/' || v_pasta.nome || '/'))), '{}'::jsonb));
+end $$;
+
+-- Identificador de uma pasta no Drive. Grava p_novo se não há nenhum, ou se o que há é p_antigo (apagada pelo escritório).
+-- Devolve o que vale: quem perdeu a disputa usa a pasta do outro. Nulo: reserva perdida.
+create or replace function public.xml_pasta_drive(p_org uuid, p_reserva uuid, p_caminho text, p_novo text, p_antigo text default null)
+returns text language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_id text;
+begin
+  if not public.xml_publicador_travar(p_org, p_reserva) then return null; end if;
+  insert into public.xml_pastas_drive as d (org_id, caminho, drive_id) values (p_org, p_caminho, p_novo)
+  on conflict (org_id, caminho) do update set drive_id = case when d.drive_id = p_antigo then excluded.drive_id else d.drive_id end
+  returning d.drive_id into v_id;
+  return v_id;
+end $$;
+
+-- Grava a decisão antes de qualquer efeito no Drive. p_arquivos é a pasta inteira como deve ficar: {"id"} para o que
+-- continua, os campos do arquivo para o que entra. O que ficou de fora será retirado, depois que os novos estiverem lá.
+-- Sem tarefa (p_tarefa nulo) só vale para recalcular a pasta depois que a LotiVisse escolheu uma versão.
+-- Falso: reserva ou tarefa perdida, decisão feita sobre versão velha ou mudança anterior ainda não terminada.
+create or replace function public.xml_pasta_decidir(p_org uuid, p_reserva uuid, p_tarefa uuid, p_tentativa uuid, p_pasta uuid,
+  p_competencia date, p_versao integer, p_arquivos jsonb, p_conferencias jsonb default '{}'::jsonb, p_ausentes jsonb default '{}'::jsonb,
+  p_sem_original jsonb default '[]'::jsonb,  -- arquivos que o escritório apagou e cujo original não existe mais: não há como devolver as notas
+  p_avisos jsonb default '{}'::jsonb)
+returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  v_tarefa public.xml_tarefas; v_antes text[]; v_depois text[]; v_ficam uuid[];
+  c_nota constant text := '^(nota|evento|xml):';  -- não sai da pasta. Aviso resolvido e lote derivado saem
+begin
+  if jsonb_typeof(p_arquivos) is distinct from 'array' or jsonb_typeof(p_conferencias) is distinct from 'object'
+     or jsonb_typeof(p_ausentes) is distinct from 'object' or jsonb_typeof(p_sem_original) is distinct from 'array'
+     or jsonb_typeof(p_avisos) is distinct from 'object' then
+    raise exception 'Decisão da pasta inválida.' using errcode = '22023';
+  end if;
+  if not public.xml_publicador_travar(p_org, p_reserva) then return false; end if;
+  if p_tarefa is null then
+    perform 1 from public.xml_pasta_conferencias c
+      where c.pasta_id = p_pasta and c.competencia = p_competencia and c.vale is not null and not c.aplicada;
+    if not found then return false; end if;
+  else
+    v_tarefa := public.xml_entrega_travar(p_tarefa, p_tentativa);
+    if v_tarefa.id is null or v_tarefa.org_id <> p_org or v_tarefa.status <> 'entregando' then return false; end if;
+  end if;
+  perform 1 from public.xml_pastas_entrega p where p.id = p_pasta and p.org_id = p_org;
+  if not found then return false; end if;
+  insert into public.xml_pasta_meses (pasta_id, competencia) values (p_pasta, p_competencia) on conflict do nothing;
+  update public.xml_pasta_meses m set versao = m.versao + 1, ausentes = p_ausentes, avisos = p_avisos
+   where m.pasta_id = p_pasta and m.competencia = p_competencia and m.versao = p_versao
+     and not exists (select 1 from public.xml_publicacoes a where a.pasta_id = p_pasta and a.competencia = p_competencia
+                        and a.estado in ('criar', 'retirar'));
+  if not found then return false; end if;
+
+  select coalesce(array_agg((x->>'id')::uuid), '{}') into v_ficam from jsonb_array_elements(p_arquivos) x where x ? 'id';
+  if (select count(*) from public.xml_publicacoes a where a.pasta_id = p_pasta and a.competencia = p_competencia
+         and a.estado = 'publicada' and a.id = any(v_ficam)) <> cardinality(v_ficam)
+     or exists (select 1 from jsonb_array_elements(p_arquivos) x where x ? 'substitui' and not exists (
+           select 1 from public.xml_publicacoes a where a.id = (x->>'substitui')::uuid and a.pasta_id = p_pasta
+              and a.competencia = p_competencia and a.estado = 'publicada' and a.id <> all(v_ficam))) then
+    raise exception 'A decisão cita um arquivo que não está na pasta.' using errcode = '22023';
+  end if;
+  if exists (select 1 from jsonb_array_elements(p_arquivos) x join public.xml_publicacoes a on a.id = (x->>'substitui')::uuid
+              where exists (select i->>'id' from jsonb_array_elements(a.itens) i where i->>'id' ~ c_nota
+                            except select i->>'id' from jsonb_array_elements(x->'itens') i)) then
+    raise exception 'A versão nova de um arquivo não traz todas as notas da anterior.' using errcode = '23514';
+  end if;
+  if exists (select 1 from jsonb_array_elements(p_arquivos) x join public.xml_publicacoes a on a.drive_id = x->>'drive_id'
+              where not x ? 'id' and not x ? 'substitui') then
+    raise exception 'O identificador do Drive já é de outro arquivo.' using errcode = '23514';
+  end if;
+  select coalesce(array_agg(i->>'id'), '{}') into v_antes from public.xml_publicacoes a cross join jsonb_array_elements(a.itens) i
+   where a.pasta_id = p_pasta and a.competencia = p_competencia and a.estado = 'publicada' and i->>'id' ~ c_nota and not p_sem_original ? a.id::text;
+
+  update public.xml_publicacoes a set estado = 'retirar'
+   where a.pasta_id = p_pasta and a.competencia = p_competencia and a.estado = 'publicada' and a.id <> all(v_ficam);
+  insert into public.xml_publicacoes (pasta_id, competencia, subpasta, nome, servico, origem, caminho, solto, md5, tamanho, itens, texto, drive_id, substitui)
+  select p_pasta, p_competencia, coalesce(x.subpasta, ''), x.nome, x.servico, x.origem, x.caminho, x.solto, x.md5, x.tamanho, x.itens, x.texto,
+         coalesce(s.drive_id, x.drive_id), s.id
+    from jsonb_array_elements(p_arquivos) with ordinality e(j, n)
+   cross join lateral jsonb_to_record(e.j) x(subpasta text, nome text, servico text, origem text, caminho text, solto boolean, md5 text,
+                                             tamanho bigint, itens jsonb, texto text, drive_id text, substitui uuid)
+    left join public.xml_publicacoes s on s.id = x.substitui
+   where not e.j ? 'id' order by e.n;
+
+  select coalesce(array_agg(i->>'id'), '{}') into v_depois from public.xml_publicacoes a cross join jsonb_array_elements(a.itens) i
+   where a.pasta_id = p_pasta and a.competencia = p_competencia and a.estado in ('criar', 'publicada');
+  if cardinality(v_depois) <> (select count(distinct d) from unnest(v_depois) d) then  -- item sem id também cai aqui
+    raise exception 'A decisão repetiria uma nota na pasta.' using errcode = '23514';
+  end if;
+  if not v_antes <@ v_depois then
+    raise exception 'A decisão tiraria da pasta uma nota já entregue.' using errcode = '23514';
+  end if;
+
+  -- só o recálculo aplica as escolhas, todas de uma vez: o pedido em curso pode nem tratar daquelas notas
+  update public.xml_pasta_conferencias c set aplicada = true
+   where p_tarefa is null and c.pasta_id = p_pasta and c.competencia = p_competencia and c.vale is not null and not c.aplicada;
+  insert into public.xml_pasta_conferencias as c (pasta_id, competencia, item, versoes)
+  select p_pasta, p_competencia, k.key, k.value from jsonb_each(p_conferencias) k
+  on conflict (pasta_id, competencia, item) do update set versoes = excluded.versoes, vale = null, aplicada = false, criado_em = now()
+   -- versão que ninguém conferiu ainda, ou a escolhida se perdeu: volta a esperar
+   where c.versoes <> excluded.versoes or exists (
+     select 1 from public.xml_publicacoes a cross join jsonb_array_elements(a.itens) i
+      where a.pasta_id = p_pasta and p_sem_original ? a.id::text and i->>'id' = c.item);
+  return true;
+end $$;
+
+-- Pergunta feita antes de cada efeito no Drive. Retirar só depois que tudo o que entra já está lá.
+create or replace function public.xml_publicacao_autorizar(p_org uuid, p_reserva uuid, p_id uuid) returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  if not public.xml_publicador_travar(p_org, p_reserva) then return false; end if;
+  return exists (select 1 from public.xml_publicacoes a join public.xml_pastas_entrega p on p.id = a.pasta_id
+                  where a.id = p_id and p.org_id = p_org and (a.estado = 'criar' or (a.estado = 'retirar' and not exists (
+                    select 1 from public.xml_publicacoes b where b.pasta_id = a.pasta_id and b.competencia = a.competencia
+                       and b.estado = 'criar'))));
+end $$;
+
+-- O Drive informou estes bytes para o arquivo. Repetir depois de perder a resposta devolve o mesmo resultado.
+create or replace function public.xml_publicacao_confirmar(p_org uuid, p_reserva uuid, p_id uuid, p_md5 text) returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_arquivo public.xml_publicacoes;
+begin
+  if not public.xml_publicador_travar(p_org, p_reserva) then return false; end if;
+  select a.* into v_arquivo from public.xml_publicacoes a join public.xml_pastas_entrega p on p.id = a.pasta_id
+   where a.id = p_id and p.org_id = p_org;
+  if v_arquivo.id is null or v_arquivo.estado not in ('criar', 'publicada') or v_arquivo.md5 is distinct from p_md5 then return false; end if;
+  update public.xml_publicacoes a set estado = 'publicada', publicada_em = clock_timestamp(), motivo = ''
+   where a.id = p_id and a.estado = 'criar';
+  update public.xml_publicacoes a set estado = 'retirada', retirada_em = clock_timestamp(), motivo = 'substituida', itens = '[]'
+   where a.id = v_arquivo.substitui and a.estado = 'retirar';
+  return true;
+end $$;
+
+-- O escritório alterou, moveu ou apagou o arquivo antes de a versão nova ser confirmada: o dele fica como está e a nova entra
+-- em um arquivo próprio. Vale para o que seria atualizado e para o que o robô acabou de criar.
+create or replace function public.xml_publicacao_separar(p_org uuid, p_reserva uuid, p_id uuid, p_drive_id text, p_motivo text)
+returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_arquivo public.xml_publicacoes;
+begin
+  if not public.xml_publicador_travar(p_org, p_reserva) then return false; end if;
+  select a.* into v_arquivo from public.xml_publicacoes a join public.xml_pastas_entrega p on p.id = a.pasta_id
+   where a.id = p_id and p.org_id = p_org and a.estado = 'criar';
+  if v_arquivo.id is null then return false; end if;
+  if v_arquivo.drive_id = p_drive_id and v_arquivo.substitui is null then return true; end if;  -- resposta anterior perdida
+  if exists (select 1 from public.xml_publicacoes a where a.drive_id = p_drive_id) then
+    raise exception 'O identificador do Drive já é de outro arquivo.' using errcode = '23514';
+  end if;
+  update public.xml_publicacoes a set drive_id = p_drive_id, substitui = null where a.id = p_id;
+  update public.xml_publicacoes a set estado = 'retirada', retirada_em = clock_timestamp(), motivo = p_motivo, itens = '[]'
+   where a.id = v_arquivo.substitui and a.estado = 'retirar';
+  return true;
+end $$;
+
+-- p_motivo vazio: foi para a lixeira. Preenchido: não é mais nosso (alterado, movido ou apagado pelo escritório) e ficou lá.
+create or replace function public.xml_publicacao_retirada(p_org uuid, p_reserva uuid, p_id uuid, p_motivo text default '') returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  if not public.xml_publicacao_autorizar(p_org, p_reserva, p_id) then
+    return exists (select 1 from public.xml_publicacoes a join public.xml_pastas_entrega p on p.id = a.pasta_id
+                    where a.id = p_id and p.org_id = p_org and a.estado = 'retirada');  -- resposta anterior perdida
+  end if;
+  update public.xml_publicacoes a set estado = 'retirada', retirada_em = clock_timestamp(), motivo = coalesce(p_motivo, ''), itens = '[]'
+   where a.id = p_id and a.estado = 'retirar';
+  return found;
+end $$;
+
+-- A LotiVisse conferiu as versões da nota e disse qual vale. A pasta é recalculada na passada seguinte do robô.
+create or replace function public.xml_pasta_escolher_versao(p_pasta uuid, p_competencia date, p_item text, p_versao text) returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_org uuid;
+begin
+  if not public.sou_admin() then raise exception 'Só a LotiVisse escolhe a versão que vale.' using errcode = '42501'; end if;
+  select p.org_id into v_org from public.xml_pastas_entrega p where p.id = p_pasta;
+  perform pg_advisory_xact_lock(hashtextextended('entrega:' || v_org::text, 0));
+  -- A versão da pasta muda antes: a decisão que estiver sendo calculada agora ainda não conhece a escolha. Nesta ordem,
+  -- igual à da exclusão do escritório, não há espera cruzada com ela.
+  update public.xml_pasta_meses m set versao = m.versao + 1 where m.pasta_id = p_pasta and m.competencia = p_competencia
+     and exists (select 1 from public.xml_pasta_conferencias c where c.pasta_id = p_pasta and c.competencia = p_competencia
+                    and c.item = p_item and c.versoes @> jsonb_build_array(jsonb_build_object('versao', p_versao)));
+  if not found then return false; end if;
+  update public.xml_pasta_conferencias c set vale = p_versao, aplicada = false
+   where c.pasta_id = p_pasta and c.competencia = p_competencia and c.item = p_item;
+  return true;
+end $$;
+
+do $$
+declare f regprocedure;
+begin
+  for f in select p.oid::regprocedure from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace
+            and p.proname in ('xml_publicador_abrir', 'xml_publicador_travar', 'xml_publicador_reservar', 'xml_publicador_soltar',
+              'xml_pastas_pendentes', 'xml_pasta_ler', 'xml_pasta_decidir', 'xml_publicacao_autorizar', 'xml_publicacao_confirmar',
+              'xml_publicacao_separar', 'xml_publicacao_retirada', 'xml_pasta_drive', 'xml_pasta_escolher_versao') loop
+    execute format('revoke all on function %s from public, anon, authenticated, service_role', f);
+    if f::text !~ 'xml_publicador_(abrir|travar)' then
+      execute format('grant execute on function %s to %I', f, case when f::text ~ 'escolher_versao' then 'authenticated' else 'service_role' end);
+    end if;
+  end loop;
+end $$;
+
+-- Spec 03, passo 4: o banco diz por onde sai a entrega de cada pedido do ATF e encerra o pedido inteiro de uma vez.
+-- Na rota "nova" quem entrega é o publicador da pasta (20261224170000), que agora também leva certidões, faturas, PDF de
+-- CT-e, Dossiê MEI e o Aviso do Sistema. Por isso ela já pode ser ligada, em um escritório de cada vez.
+-- Aplicar depois da 20261224170000 e antes do robô. Sem escritório com rota, nada muda.
+begin;
+
+-- so_na_vps: o arquivo não foi para a pasta do escritório, ou só uma parte dele foi (não abriu, nota em conferência). A
+-- entrega terminou, mas a cópia da VPS é a única: a limpeza de 60 dias não pode apagá-la (PO-78-24 e PO-78-25).
+alter table public.xml_entregas drop constraint if exists xml_entregas_estado_check;
+alter table public.xml_entregas add constraint xml_entregas_estado_check
+  check (estado in ('pendente', 'confirmada', 'conflito', 'cancelada', 'so_na_vps'));
+
+create or replace function public.xml_drive_rota_mudar() returns trigger
+language plpgsql set search_path = pg_catalog, pg_temp as $$
+declare
+  v_de text := case when tg_op = 'UPDATE' then coalesce(old.drive_rotas->>'sefaz_pb', '') else '' end;
+  v_para text := coalesce(new.drive_rotas->>'sefaz_pb', '');
+begin
+  -- depois de "nova" não há volta para a cópia periódica: ela recolocaria na pasta o que saiu dela
+  if v_de = v_para or (v_de, v_para) in (('', 'preparando'), ('preparando', ''), ('preparando', 'nova'), ('nova', 'pausada'), ('pausada', 'nova')) then
+    return new;
+  end if;
+  raise exception 'Rota do Drive: de "%" para "%" não é permitido.', v_de, v_para;
+end $$;
+
+-- A rota da pasta deste pedido: vazia (como antes), preparando, nova ou pausada. Nulo: a tentativa não é mais a da tarefa.
+create or replace function public.xml_entrega_rota(p_tarefa uuid, p_tentativa uuid) returns text
+language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  return (select case when t.nfse_empresa_id is null then coalesce(o.drive_rotas->>'sefaz_pb', '') else '' end
+            from public.xml_tarefas t join public.organizacoes o on o.id = t.org_id
+           where t.id = p_tarefa and t.tentativa_id = p_tentativa);
+end $$;
+
+-- Pergunta da entrega por tarefa antes de cada arquivo. Com rota, quem escreve na pasta é outro: nem um robô antigo publica.
+create or replace function public.xml_entrega_autorizar(p_tarefa uuid, p_tentativa uuid)
+returns boolean language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  return exists (select 1 from public.xml_tarefas t join public.organizacoes o on o.id = t.org_id and o.ativo
+                  where t.id = p_tarefa and t.tentativa_id = p_tentativa and t.status = 'entregando')
+     and public.xml_entrega_rota(p_tarefa, p_tentativa) = '';
+end $$;
+
+-- Fim da coleta: guarda o resultado, cria as entregas e libera a vaga, tudo na mesma transação. Repetir não duplica.
+-- Aceita a tentativa com o prazo vencido se ela ainda for a da tarefa: recusar faria consultar a origem de novo.
+create or replace function public.xml_entrega_registrar(p_tarefa uuid, p_tentativa uuid, p_campos jsonb, p_arquivos jsonb)
+returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_tarefa public.xml_tarefas; v_competencia date; v_detalhes jsonb; v_com_rota boolean; v_confirmadas timestamptz;
+begin
+  if jsonb_typeof(p_campos) is distinct from 'object' or jsonb_typeof(p_arquivos) is distinct from 'array'
+     or (p_campos - array['status','mensagem','detalhes','pasta','qtd_xml']) <> '{}'::jsonb
+     or coalesce(p_campos->>'status', 'concluido') not in ('concluido', 'sem_notas', 'erro', 'fora_do_ar', 'certificado', 'senha_invalida', 'cancelado') then
+    raise exception 'Campos inválidos no registro da entrega.' using errcode = '22023';
+  end if;
+  if exists (select 1 from jsonb_to_recordset(p_arquivos) a(servico text, caminho text, md5 text)
+              where coalesce(a.servico, '') = '' or coalesce(a.caminho, '') = '' or a.md5 is null)
+     or (select count(*) <> count(distinct a.caminho) from jsonb_to_recordset(p_arquivos) a(caminho text)) then
+    raise exception 'Lista de arquivos inválida no registro da entrega.' using errcode = '22023';
+  end if;
+
+  v_tarefa := public.xml_entrega_travar(p_tarefa, p_tentativa);
+  -- já registrada e só a resposta se perdeu: vale mesmo com o escritório suspenso nesse meio tempo (nada é enviado aqui)
+  if exists (select 1 from public.xml_tarefas t where t.id = p_tarefa and t.tentativa_id = p_tentativa
+                and t.entrega_desfecho is not null and t.status <> 'processando'
+                and (t.status <> 'cancelado' or t.suspensa_em is not null)) then return true; end if;
+  if v_tarefa.id is null then  -- terminou de coletar com a reserva vencida, e a suspensão veio antes de outra tentativa
+    update public.xml_tarefas t set tentativa_id = p_tentativa
+     where t.id = p_tarefa and t.status = 'cancelado' and t.suspensa_em is not null and t.tentativa_id is null
+       and exists (select 1 from public.organizacoes o where o.id = t.org_id and o.ativo)
+    returning t.* into v_tarefa;
+    if v_tarefa.id is null then return false; end if;
+  end if;
+  if v_tarefa.status <> 'processando' and (v_tarefa.status <> 'cancelado' or v_tarefa.suspensa_em is null) then return false; end if;
+  -- 'cancelado': a suspensão interrompeu a coleta, e só os serviços que tinham terminado são entregues (PO-78-38)
+  if p_campos->>'status' = 'cancelado' then
+    if v_tarefa.status <> 'cancelado' then
+      raise exception 'Campos inválidos no registro da entrega.' using errcode = '22023';
+    end if;
+    p_campos := p_campos || jsonb_build_object('mensagem', v_tarefa.mensagem);
+  end if;
+  select a.data_inicio into v_competencia from public.xml_agendamentos a where a.id = v_tarefa.agendamento_id;
+  v_com_rota := public.xml_entrega_rota(p_tarefa, p_tentativa) <> '';
+  -- A confirmação do Drive vale por 1 hora: depois disso o arquivo pode ter sido apagado lá, e é conferido de novo. Com
+  -- rota ela não vale nunca: repetir o pedido devolve o que o escritório apagou, mesmo minutos depois.
+  v_confirmadas := case when v_com_rota then 'infinity' else clock_timestamp() - interval '1 hour' end;
+
+  -- registro que esperou uma suspensão: o arquivo que um pedido mais novo já refez no mesmo lugar é o dele
+  if v_tarefa.suspensa_em is not null then
+    select coalesce(jsonb_agg(a.valor), '[]'::jsonb) into p_arquivos from jsonb_array_elements(p_arquivos) a(valor)
+     where not exists (select 1 from public.xml_entregas e join public.xml_entrega_tarefas v on v.entrega_id = e.id
+                         join public.xml_tarefas n on n.id = v.tarefa_id and n.criado_em > v_tarefa.suspensa_em
+                        where e.org_id = v_tarefa.org_id and e.caminho = a.valor->>'caminho' and e.md5 <> a.valor->>'md5' and e.estado <> 'cancelada');
+  end if;
+
+  -- conteúdo novo no mesmo caminho: o anterior que ainda não chegou ao Drive não vai mais
+  update public.xml_entregas e set estado = 'cancelada', motivo = 'substituida'
+    from jsonb_to_recordset(p_arquivos) a(caminho text, md5 text)
+   where e.org_id = v_tarefa.org_id and e.caminho = a.caminho and e.md5 <> a.md5 and e.estado in ('pendente', 'conflito');
+
+  insert into public.xml_entregas as e (org_id, ie, competencia, servico, caminho, md5, tamanho)
+  select v_tarefa.org_id, v_tarefa.ie, v_competencia, a.servico, a.caminho, a.md5, a.tamanho
+    from jsonb_to_recordset(p_arquivos) a(servico text, caminho text, md5 text, tamanho bigint) order by a.caminho
+  on conflict (org_id, caminho, md5) do update
+     set estado = case when e.confirmada_em > v_confirmadas then 'confirmada' else 'pendente' end,
+         confirmada_em = case when e.confirmada_em > v_confirmadas then e.confirmada_em end,
+         ja_entregue = e.ja_entregue or e.confirmada_em is not null,
+         ie = excluded.ie, competencia = excluded.competencia, servico = excluded.servico,
+         tamanho = excluded.tamanho, motivo = '', md5_observado = null;
+
+  insert into public.xml_entrega_tarefas (entrega_id, tarefa_id)
+  select e.id, p_tarefa from public.xml_entregas e join jsonb_to_recordset(p_arquivos) a(caminho text, md5 text)
+      on e.org_id = v_tarefa.org_id and e.caminho = a.caminho and e.md5 = a.md5
+  on conflict do nothing;
+
+  if v_com_rota then  -- na pasta, documento refeito é atualizado no lugar: o pedido anterior passa a esperar o conteúdo novo
+    with trocadas as (
+      delete from public.xml_entrega_tarefas v using public.xml_entregas e, jsonb_to_recordset(p_arquivos) a(caminho text, md5 text), public.xml_tarefas t
+       where e.id = v.entrega_id and e.org_id = v_tarefa.org_id and e.caminho = a.caminho and e.md5 <> a.md5
+         and e.estado = 'cancelada' and e.motivo = 'substituida' and t.id = v.tarefa_id and t.status = 'entregando' and t.id <> p_tarefa
+      returning v.tarefa_id, a.caminho, a.md5)
+    insert into public.xml_entrega_tarefas (entrega_id, tarefa_id)
+    select distinct n.id, x.tarefa_id from trocadas x join public.xml_entregas n
+        on n.org_id = v_tarefa.org_id and n.caminho = x.caminho and n.md5 = x.md5
+    on conflict do nothing;
+  end if;
+
+  v_detalhes := coalesce(p_campos->'detalhes', '{}'::jsonb);
+  update public.xml_tarefas t
+     set status = 'entregando', reserva_ate = null, concluido_em = null, parada_tentativa = null, parada_ate = null,
+         entrega_desfecho = jsonb_build_object('status', coalesce(p_campos->>'status', 'concluido'),
+           'mensagem', coalesce(p_campos->>'mensagem', ''), 'detalhes', v_detalhes),
+         mensagem = coalesce(p_campos->>'mensagem', ''), pasta = coalesce(p_campos->>'pasta', t.pasta),
+         qtd_xml = coalesce((p_campos->>'qtd_xml')::integer, t.qtd_xml),
+         detalhes = v_detalhes || coalesce((
+           -- o serviço que trouxe só uma parte continua dizendo, durante a espera, o que faltou
+           select jsonb_object_agg(s.servico, coalesce(v_detalhes->s.servico, '{}'::jsonb)
+                    || jsonb_build_object('situacao', 'aguardando_drive', 'mensagem',
+                         case when v_detalhes->s.servico->>'situacao' = 'erro' then coalesce(v_detalhes->s.servico->>'mensagem', '') else '' end))
+             from (select distinct a.servico from jsonb_to_recordset(p_arquivos) a(servico text)) s), '{}'::jsonb)
+   where t.id = p_tarefa;
+  perform public.xml_entrega_fechar(p_tarefa); -- nada a enviar, ou tudo confirmado há pouco
+  return true;
+end $$;
+
+-- Aviso que a equipe vê enquanto a entrega não termina. Com o caminho, o arquivo local não serve mais (ausente ou
+-- alterado): fica em conflito e nunca é dado como entregue. O serviço que trouxe só uma parte continua dizendo o que faltou.
+create or replace function public.xml_entrega_anotar(p_tarefa uuid, p_tentativa uuid, p_mensagem text, p_caminho text default null)
+returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_tarefa public.xml_tarefas; v_detalhes jsonb;
+begin
+  v_tarefa := public.xml_entrega_travar(p_tarefa, p_tentativa);
+  if v_tarefa.id is null or v_tarefa.status <> 'entregando' then return false; end if;
+  update public.xml_entregas e set estado = 'conflito', motivo = 'arquivo_local_indisponivel'
+    from public.xml_entrega_tarefas v
+   where v.tarefa_id = p_tarefa and e.id = v.entrega_id and e.caminho = p_caminho and e.estado = 'pendente';
+  select v_tarefa.detalhes || coalesce(jsonb_object_agg(s.servico,
+           coalesce(v_tarefa.detalhes->s.servico, '{}'::jsonb) || jsonb_build_object('mensagem', left(concat_ws(' ',
+             case when v_tarefa.entrega_desfecho->'detalhes'->s.servico->>'situacao' = 'erro'
+                  then nullif(v_tarefa.entrega_desfecho->'detalhes'->s.servico->>'mensagem', '') end, p_mensagem), 500))), '{}'::jsonb)
+    into v_detalhes
+    from (select distinct e.servico from public.xml_entrega_tarefas v join public.xml_entregas e on e.id = v.entrega_id
+           where v.tarefa_id = p_tarefa and e.estado in ('pendente', 'conflito')
+             and (p_caminho is null or e.caminho = p_caminho)) s;
+  update public.xml_tarefas t set mensagem = left(p_mensagem, 500), detalhes = v_detalhes
+   where t.id = p_tarefa and (t.mensagem, t.detalhes) is distinct from (left(p_mensagem, 500), v_detalhes);
+  perform public.xml_entrega_fechar(p_tarefa); -- substituído por coleta mais nova: nada mais a esperar
+  return true;
+end $$;
+
+-- A pasta da competência e, se houver, a do Dossiê MEI terminaram: encerra todos os arquivos do pedido juntos. Um a um,
+-- encerraria outro pedido que divide um arquivo com este e ainda não terminou. p_arquivos: caminho -> {"estado", "md5"}.
+-- estado: confirmada (está na pasta), so_na_vps (não foi inteiro para a pasta) ou ausente (sumiu da VPS antes do envio: não há
+-- o que tentar de novo; o pedido abre mão dele e termina com erro, para a competência ser pedida outra vez). md5: o do pedido
+-- e o que foi lido; se o arquivo foi refeito e registrado de novo no meio, nada é encerrado e o robô repete. Todo arquivo ainda
+-- em aberto precisa vir em p_arquivos. Repetir depois de perder a resposta devolve o mesmo resultado.
+create or replace function public.xml_entrega_encerrar(p_tarefa uuid, p_tentativa uuid, p_arquivos jsonb)
+returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare
+  v_tarefa public.xml_tarefas; v_mes date; v_perdidas uuid[]; v_servicos text[];
+  c_perdido constant text := 'Um arquivo coletado se perdeu antes de chegar ao Drive. Peça esta competência de novo.';
+begin
+  if jsonb_typeof(p_arquivos) is distinct from 'object' then
+    raise exception 'Lista de arquivos inválida no fim da entrega.' using errcode = '22023';
+  end if;
+  if exists (select 1 from jsonb_each(p_arquivos) a where jsonb_typeof(a.value->'md5') is distinct from 'array'
+                or coalesce(a.value->>'estado', '') not in ('confirmada', 'so_na_vps', 'ausente')) then
+    raise exception 'Lista de arquivos inválida no fim da entrega.' using errcode = '22023';
+  end if;
+  v_tarefa := public.xml_entrega_travar(p_tarefa, p_tentativa);
+  if v_tarefa.id is null then return false; end if;
+  if v_tarefa.status <> 'entregando' then
+    return v_tarefa.status <> 'cancelado' and v_tarefa.entrega_desfecho is not null;
+  end if;
+  if public.xml_entrega_rota(p_tarefa, p_tentativa) <> 'nova' then return false; end if;
+  select a.data_inicio into v_mes from public.xml_agendamentos a where a.id = v_tarefa.agendamento_id;
+  -- conferido aqui também: pasta com mudança pela metade não encerra pedido nenhum
+  if exists (select 1 from public.xml_publicacoes b join public.xml_pastas_entrega p on p.id = b.pasta_id
+              where p.org_id = v_tarefa.org_id and p.ie = v_tarefa.ie and b.estado in ('criar', 'retirar')
+                and b.competencia in (v_mes, make_date(extract(year from v_mes)::integer, 12, 31))) then return false; end if;
+  if exists (select 1 from public.xml_entrega_tarefas v join public.xml_entregas e on e.id = v.entrega_id
+              where v.tarefa_id = p_tarefa and e.estado <> 'cancelada'
+                and case when p_arquivos->e.caminho->>'estado' = 'ausente' then false
+                         when p_arquivos ? e.caminho then not p_arquivos->e.caminho->'md5' ? e.md5
+                         else e.estado in ('pendente', 'conflito') end) then return false; end if;
+  update public.xml_entregas e
+     set estado = p_arquivos->e.caminho->>'estado', motivo = '', md5_observado = null,
+         confirmada_em = case when p_arquivos->e.caminho->>'estado' = 'confirmada' then coalesce(e.confirmada_em, clock_timestamp()) end
+    from public.xml_entrega_tarefas v
+   where v.tarefa_id = p_tarefa and e.id = v.entrega_id and e.estado <> 'cancelada'
+     and p_arquivos->e.caminho->>'estado' in ('confirmada', 'so_na_vps');
+
+  -- o que sumiu e nenhum outro pedido levou; se outro pedido ainda espera o arquivo, ele continua sendo só daquele
+  select array_agg(e.id), array_agg(distinct e.servico) into v_perdidas, v_servicos
+    from public.xml_entrega_tarefas v join public.xml_entregas e on e.id = v.entrega_id
+   where v.tarefa_id = p_tarefa and e.estado in ('pendente', 'conflito') and p_arquivos->e.caminho->>'estado' = 'ausente';
+  if v_perdidas is not null then
+    update public.xml_tarefas t set entrega_desfecho = t.entrega_desfecho || jsonb_build_object('status', 'erro', 'mensagem', c_perdido,
+        'detalhes', (t.entrega_desfecho->'detalhes') || (
+          select jsonb_object_agg(s, coalesce(t.entrega_desfecho->'detalhes'->s, '{}'::jsonb) || jsonb_build_object('situacao', 'erro',
+                   'mensagem', left(concat_ws(' ', case when t.entrega_desfecho->'detalhes'->s->>'situacao' = 'erro'
+                                              then nullif(t.entrega_desfecho->'detalhes'->s->>'mensagem', '') end, c_perdido), 500)))
+            from unnest(v_servicos) s))
+     where t.id = p_tarefa;
+    delete from public.xml_entrega_tarefas v where v.tarefa_id = p_tarefa and v.entrega_id = any(v_perdidas);
+    update public.xml_entregas e set motivo = 'arquivo_local_indisponivel'  -- não foi alguém que cancelou o pedido
+     where e.id = any(v_perdidas) and e.estado = 'cancelada';
+  end if;
+  perform public.xml_entrega_fechar(p_tarefa);
+  return true;
+end $$;
+
+do $$
+declare f regprocedure;
+begin
+  for f in select p.oid::regprocedure from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace
+            and p.proname in ('xml_entrega_rota', 'xml_entrega_autorizar', 'xml_entrega_registrar', 'xml_entrega_anotar', 'xml_entrega_encerrar') loop
+    execute format('revoke all on function %s from public, anon, authenticated', f);
+    execute format('grant execute on function %s to service_role', f);
+  end loop;
+end $$;
+
+notify pgrst, 'reload schema';
+commit;
+
+-- PO-78-38: suspender o escritório cancela tudo o que ainda não terminou de coletar, e liberar não retoma nada: para
+-- continuar, é preciso um pedido novo. O que já foi coletado continua guardado e vai para o Drive na liberação.
+-- Vale para os pedidos (ATF, NFS-e e reprocessamentos). Monitor Fiscal, NFC-e, NF-e emitidas e MEI têm filas próprias.
+-- Aplicar depois da 20261224180000 e depois do robô novo: o antigo não conhece o motivo "suspensa".
+begin;
+
+-- As anteriores mudaram antes de serem aplicadas. Com a versão antiga delas, esta entraria e toda suspensão falharia depois. Reaplicar só algumas
+-- também não serve: uma mais velha desfaz a função que outra mais nova trocou.
+do $$ begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'xml_tarefas' and column_name = 'suspensa_em') then
+    raise exception 'Reaplique, em ordem, todas as migrações desde a 20261218100000 antes desta.';
+  end if;
+end $$;
+
+-- A fila antes do escritório: quem reserva trava a tarefa e depois o escritório. Por comando, porque o gatilho da linha
+-- já roda com o escritório travado.
+create or replace function public.xml_suspensao_travar_fila() returns trigger
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));
+  return null;
+end $$;
+
+-- Com as permissões do proprietário: o portal suspende como service_role, que não pode mudar tarefa reservada.
+create or replace function public.xml_suspensao_cancelar() returns trigger
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  -- nem o que terminou com erro volta sozinho às 22h
+  update public.xml_agendamentos a set repete_erros = false where a.org_id = new.id and a.repete_erros;
+  -- tentativa_id fica: se o robô já tinha terminado de coletar, é com ela que o resultado é registrado na liberação
+  update public.xml_tarefas t
+     set status = 'cancelado', concluido_em = now(), suspensa_em = clock_timestamp(),
+         mensagem = 'Coleta cancelada porque o escritório foi suspenso. Para continuar, faça um novo pedido.',
+         parada_tentativa = case when t.status = 'processando' then t.tentativa_id end,
+         parada_ate = case when t.status = 'processando' then t.reserva_ate end, reserva_ate = null
+   where t.org_id = new.id and t.status in ('pendente', 'processando');
+  return null;
+end $$;
+revoke all on function public.xml_suspensao_travar_fila() from public, anon, authenticated, service_role;
+revoke all on function public.xml_suspensao_cancelar() from public, anon, authenticated, service_role;
+
+drop trigger if exists xml_suspensao_travar_fila on public.organizacoes;
+create trigger xml_suspensao_travar_fila before update of ativo on public.organizacoes
+  for each statement execute function public.xml_suspensao_travar_fila();
+-- Também ao liberar: um pedido criado no mesmo instante da suspensão pode não ter sido visto por ela.
+drop trigger if exists xml_suspensao_cancelar on public.organizacoes;
+create trigger xml_suspensao_cancelar after update of ativo on public.organizacoes
+  for each row when (old.ativo is distinct from new.ativo) execute function public.xml_suspensao_cancelar();
+
+-- A repetição criada pelo administrador com o escritório suspenso seria cancelada em silêncio na liberação.
+create or replace function public.xml_reprocessar_erros_sefaz(p_id uuid)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare v_org uuid; v_id uuid;
+begin
+  select org_id into v_org from public.xml_agendamentos where id=p_id and origem='sefaz';
+  if v_org is null or not exists(select 1 from public.perfis p where p.id=auth.uid() and p.ativo
+    and (p.papel='admin' or (p.papel in ('gestor','usuario') and p.org_id=v_org))) then
+    raise exception 'Sem permissão para reprocessar este agendamento';
+  end if;
+  if not exists(select 1 from public.organizacoes o where o.id=v_org and o.ativo) then
+    raise exception 'Escritório suspenso' using errcode='PT423';
+  end if;
+  v_id:=public.xml_criar_reprocessamento_sefaz(p_id,false);
+  if v_id is null then raise exception 'Aguarde o término do agendamento; é necessário haver empresas cadastradas com erro'; end if;
+  return v_id;
+end $$;
 
 notify pgrst, 'reload schema';
 commit;

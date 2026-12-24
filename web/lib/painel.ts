@@ -1,4 +1,4 @@
-import { SITUACOES_ABERTAS, expandirTipos, nomeTipo, situacaoTarefa } from "@/lib/xml";
+import { EM_ANDAMENTO, SITUACOES_ABERTAS, expandirTipos, nomeTipo, situacaoTarefa } from "@/lib/xml";
 import { NIVEIS, type Nivel } from "@/lib/mei";
 
 /** Uma empresa num agendamento (linha de xml_tarefas), com o login do ATF dela. */
@@ -48,7 +48,7 @@ function acaoDe(t: TarefaPainel): Omit<Acao, "ie" | "nome" | "quando"> | null {
     return { motivo: "O ATF não encontrou a inscrição estadual.",
       oQueFazer: "Confira a IE na planilha e agende de novo.", link: agendar, botao: "Corrigir a planilha" };
   }
-  if (erros.length && t.status !== "pendente" && t.status !== "processando") {
+  if (erros.length && !EM_ANDAMENTO.includes(t.status)) {
     return { motivo: `${erros.map((e) => nomeTipo(e.tipo)).join(", ")} não ${erros.length > 1 ? "saíram" : "saiu"}.`,
       oQueFazer: "Agende de novo. Se o erro se repetir, fale com a LotiVisse.", link: agendar, botao: "Agendar de novo" };
   }
@@ -89,7 +89,7 @@ export function resumoPainel(tarefas: TarefaPainel[], agendamentos: AgendamentoP
   const comAcao = new Set<string>();  // empresas únicas que exigem intervenção (uma empresa pode ter várias ações)
   for (const t of ultima.values()) {
     const chave = t.empresaChave ?? t.ie;
-    if (t.status === "pendente" || t.status === "processando") { comPendencia.add(chave); continue; }
+    if (EM_ANDAMENTO.includes(t.status)) { comPendencia.add(chave); continue; }
     processadas.add(chave);
     const a = acaoDe(t);
     if (a) {

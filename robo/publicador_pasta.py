@@ -1,0 +1,692 @@
+"""Spec 03: faz a pasta que o escritório vê no Drive ficar igual ao que `selecao.py` decide.
+
+Contrato na seção 6 de docs/engineering/V1.0.0-SPEC03-DESENHO.md. O banco guarda a decisão antes do primeiro efeito; cada
+passo pergunta ao Drive como o arquivo está e só então age. Por isso, repetir tudo depois de uma queda, em qualquer
+ponto, chega ao mesmo resultado. Só se mexe no que o banco registra como nosso e está como o deixamos."""
+from __future__ import annotations
+
+import glob
+import hashlib
+import logging
+import shutil
+import time
+from collections.abc import Callable, Collection, Sequence
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+from pathlib import Path, PurePosixPath
+
+import arquivos
+import aviso_pasta
+import mei
+import pdf_fiscal
+import selecao
+from armazenamento import (PASTA_CONTEXTOS, arquivo_validado, normalizar_id_contexto, publicar_arquivo,
+                           subpasta_existente_validada)
+from selecao import Conferencia, Item, Lido, Publicado
+
+log = logging.getLogger("robo")
+EMPRESAS = "Empresas"
+INVISIVEL = 600  # segundos até dar por apagado de vez o que o Drive diz ter criado e não mostra
+SEPARADOS = "publicacao"  # em _diagnostico: os bytes de uma mudança decidida e ainda não terminada
+DOCUMENTOS, DACTES = "Documentos", "PDF CT-e"  # subpastas da competência: na raiz dela fica só o que a Domínio importa
+AVISO = "doc:aviso"
+_TODOS = ["nfe_saida", "nfe_entrada", "nfce", "cte_rem", "cte_dest"]
+
+
+class Pendente(Exception):
+    """A pasta não terminou agora. `motivo`: ocupado, sem_pasta, original_ausente ou drive."""
+
+    def __init__(self, motivo: str, detalhe: str = ""):
+        super().__init__(detalhe or motivo)
+        self.motivo = motivo
+
+
+def _md5(dados: bytes) -> str:
+    return hashlib.md5(dados, usedforsecurity=False).hexdigest()  # o que o Drive informa, sem função de segurança
+
+
+def _nome_do_solto(item: Item) -> str:
+    tipo, _, resto = item.id.partition(":")
+    return f"{resto[:32] if tipo == 'xml' else resto.replace(':', '-')}.xml"
+
+
+def _publicado(a: dict) -> Publicado:
+    return Publicado(a["origem"], a["servico"], a["solto"], tuple(Item(**i) for i in a["itens"]))
+
+
+def _item(versao: dict) -> Item:
+    return Item(**{c: versao[c] for c in ("id", "conteudo", "qualidade", "situacao", "recebido_em")})
+
+
+@dataclass(frozen=True)
+class Documento:
+    """O que vai para a pasta e não é nota: PDF, planilha ou o aviso. Reconhecido pelo lugar, e o PDF do CT-e pela chave."""
+    id: str
+    subpasta: str
+    nome: str
+    servico: str
+    caminho: str
+    dados: bytes
+    texto: str | None = None
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.dados).hexdigest()
+
+
+def _e_dacte(servico: str, caminho: str) -> bool:
+    return servico in _TODOS and caminho.lower().endswith(".pdf")
+
+
+def _documento(servico: str, caminho: str, dados: bytes) -> Documento:
+    nome = PurePosixPath(caminho).name
+    if _e_dacte(servico, caminho):
+        return Documento(f"doc:dacte:{nome[:-4]}", DACTES, nome, servico, caminho, dados)
+    subpasta = "" if servico == "mei" else DOCUMENTOS
+    return Documento(f"doc:{subpasta}/{nome}", subpasta, nome, servico, caminho, dados)
+
+
+def _versao(item: Item, origem: str, caminho: str, servico: str) -> dict:
+    """A versão como o banco guarda na conferência, com o original de onde ela sai."""
+    return {**asdict(item), "versao": item.versao, "origem": origem, "caminho": caminho, "servico": servico}
+
+
+class _Mes:
+    """A pasta de uma empresa e competência, lida do banco com o escritório reservado. `competencia`: o dia 1º do mês, ou
+    31/12 para a pasta do Dossiê MEI, que é uma por ano."""
+
+    def __init__(self, publicador: "PublicadorPasta", org: str, reserva: str, ie: str, competencia: str, tarefa: str | None = None):
+        self.p, self.org, self.reserva, self.ie, self.competencia, self.tarefa = publicador, org, reserva, ie, competencia, tarefa
+        self.pastas_vistas: dict[str, str] = {}
+        self.no_lugar: dict[str, bool] = {}  # pasta do Drive -> está abaixo da configurada
+        self.anual = competencia.endswith("-12-31")
+        self.ler()
+
+    def rpc(self, funcao: str, **k):
+        return self.p.banco.rpc(funcao, p_org=self.org, p_reserva=self.reserva, **k)
+
+    def ler(self) -> None:
+        d = self.rpc("xml_pasta_ler", p_ie=self.ie, p_competencia=self.competencia, p_tarefa=self.tarefa)
+        if d is None:
+            raise Pendente("ocupado")
+        if d.get("bloqueio"):
+            raise Pendente(d["bloqueio"])
+        self.d = d
+
+    def no_estado(self, *estados: str) -> list[dict]:
+        return [a for a in self.d["arquivos"] if a["estado"] in estados]
+
+    def conferencias(self) -> dict[str, Conferencia]:
+        return {i: Conferencia(tuple(map(_item, c["versoes"])), next((_item(v) for v in c["versoes"] if v["versao"] == c["vale"]), None))
+                for i, c in self.d["conferencias"].items()}
+
+
+class PublicadorPasta:
+    def __init__(self, raiz: str | Path, destino: str, drive, banco):
+        """`destino`: a pasta do Drive configurada em servidor/drive.sh. `banco`: quem tem rpc(função, **argumentos)."""
+        self.raiz, self.drive, self.banco = Path(raiz).resolve(), drive, banco
+        self.destino = destino.split(":", 1)[-1].strip("/")
+        self._topo: tuple[set[str], set[str]] | None = None
+        self._invisiveis: dict[str, float] = {}
+
+    # ------------------------------------------------------------------------------------------------ entradas
+    def entregar(self, tarefa: dict, competencia: str, recebidos: list[tuple[str, str, str]]) -> dict[str, dict]:
+        """Publica os arquivos de um pedido, [(serviço, caminho no acervo, md5)], e diz o que houve com cada um:
+        {caminho: {"estado", "md5": [o do pedido, o que foi lido]}}. Estado: confirmada; so_na_vps (no todo ou em parte: não
+        abriu, tem nota de fora ou versão em conferência); ausente (sumiu do acervo: os outros seguem sem ele). Pendente se não
+        terminou: repetir continua de onde parou. O que o escritório apagou volta: ele pediu de novo."""
+        org = normalizar_id_contexto(tarefa["org_id"])
+        do_ano = [r for r in recebidos if r[0] == "mei"]
+        do_mes = [r for r in recebidos if r[0] != "mei"]
+        saida: dict[str, dict] = {}
+        with self._reserva(org) as reserva:
+            for pasta, lista in ((f"{competencia}-01", do_mes), (f"{competencia[:4]}-12-31", do_ano)):
+                if lista:
+                    saida |= self._entregar(_Mes(self, org, reserva, tarefa["ie"], pasta, tarefa["id"]), tarefa, lista)
+        return saida
+
+    def _entregar(self, mes: _Mes, tarefa: dict, recebidos: list[tuple[str, str, str]]) -> dict[str, dict]:
+        self._convergir(mes)
+        do_pedido, md5s = {caminho for _, caminho, _ in recebidos}, {caminho: {md5} for _, caminho, md5 in recebidos}
+        if mes.d["versao"] == 0:  # a pasta começa com o que o acervo já tinha
+            recebidos = [*self._acervo_do_mes(mes, recebidos), *recebidos]
+        fora, sumiram, incompletos, avisos, originais, documentos = set(), set(), set(), {}, [], []
+        for servico, caminho, md5 in recebidos:
+            dados = self._do_acervo(mes.org, caminho, md5=md5)
+            if dados is None and caminho not in do_pedido:  # mudou enquanto a pasta era lida: a próxima passada lê de novo
+                raise Pendente("ocupado", caminho)
+            if servico in _TODOS and not _e_dacte(servico, caminho):
+                if dados is None:
+                    log.warning("O arquivo recebido não está mais no acervo: %s", caminho)
+                    sumiram.add(caminho)
+                    incompletos.add(servico)
+                else:
+                    originais.append((servico, caminho, dados))
+                continue
+            if dados is None:  # refeito depois do pedido: vale o de agora
+                dados = self._do_acervo(mes.org, caminho, pelo_nome=True)
+            if dados is not None:
+                documentos.append(_documento(servico, caminho, dados))
+                md5s.get(caminho, set()).add(_md5(dados))
+            elif not _e_dacte(servico, caminho):
+                log.warning("O documento recebido não está mais no acervo: %s", caminho)
+                sumiram.add(caminho)
+            else:  # o CT-e foi cancelado ou entrou em conferência, e a coleta retirou o PDF
+                fora.add(caminho)
+        lidos = []
+        alvo = arquivos.Alvo(tarefa["ie"], tarefa.get("cnpj") or "", _TODOS)
+        pertence = self._pertence(mes, alvo, [dados for _, _, dados in originais])
+        for servico, caminho, dados in originais:
+            nome, do_servico = PurePosixPath(caminho).name, avisos.setdefault(servico, {})
+            try:
+                lido = selecao.ler(dados, nome, servico, mes.competencia[:7], pertence)
+            except selecao.Ilegivel:
+                do_servico.setdefault("ilegiveis", []).append(nome)
+                fora.add(caminho)
+                incompletos.add(servico)
+                continue
+            for tipo in ("de_fora", "nao_fiscais"):
+                if getattr(lido, tipo):
+                    do_servico.setdefault(tipo, []).append(nome)
+                    fora.add(caminho)
+            lidos.append((lido, caminho))
+        self._decidir(mes, lidos, tarefa, documentos, avisos, incompletos)
+        self._convergir(mes)
+        na_pasta = {(i["id"], a["origem"]) for a in mes.d["arquivos"] for i in a["itens"]}
+        versoes = {_item(i) for a in mes.d["arquivos"] for i in a["itens"]}
+        # nota que tem conferência, aberta ou decidida: a versão que não está na pasta só existe neste arquivo
+        fora |= {caminho for lido, caminho in lidos for i in (*lido.itens.values(), *(v for vs in lido.divergentes.values() for v in vs))
+                 if i.id in mes.d["conferencias"] and i not in versoes}
+        fora |= {d.caminho for d in documentos if (d.id, d.sha256) not in na_pasta}
+        return {c: {"estado": "ausente" if c in sumiram else "so_na_vps" if c in fora else "confirmada", "md5": sorted(md5s[c])}
+                for c in do_pedido}
+
+    def _acervo_do_mes(self, mes: _Mes, recebidos: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+        """Os arquivos com os nomes que o robô dá, menos os do pedido e os que só vieram em pedido cancelado."""
+        pasta = self.raiz.joinpath(*PurePosixPath(recebidos[0][1]).parts[:6])
+        if mes.anual or not pasta.is_dir():
+            return []
+        achados: list[tuple[str, Path]] = []
+        for servico, nome in arquivos.TIPOS.items():
+            if servico in _TODOS:
+                achados += [(servico, a) for a in arquivos._originais_do_tipo(pasta, nome, mes.competencia[:7])]
+                if servico.startswith("cte"):
+                    achados += [(servico, a) for d in arquivos._pastas_do_tipo(pasta, nome) if (d / arquivos.PASTA_PDF).is_dir()
+                                for a in arquivos._arquivos_salvos(d / arquivos.PASTA_PDF)]
+            elif (pasta / nome).is_dir():
+                achados += [(servico, a) for a in arquivos._arquivos_salvos(pasta / nome)
+                            if a.name.startswith(f"{nome} {mes.competencia[:7]}")]
+        saida, do_pedido = [], {caminho for _, caminho, _ in recebidos}
+        for servico, a in achados:
+            caminho, md5 = a.relative_to(self.raiz).as_posix(), _md5(a.read_bytes())
+            if caminho not in do_pedido and f"{caminho}|{md5}" not in mes.d["cancelados"]:
+                saida.append((servico, caminho, md5))
+        return saida
+
+    def retomar(self) -> None:
+        """Termina o que ficou pela metade e refaz as pastas em que a LotiVisse escolheu a versão que vale."""
+        for linha in self.banco.pastas_pendentes():
+            try:
+                with self._reserva(linha["org_id"]) as reserva:
+                    mes = _Mes(self, linha["org_id"], reserva, linha["ie"], linha["competencia"])
+                    self._convergir(mes)
+                    self._aplicar_escolhas(mes)
+            except Exception as erro:  # o defeito de uma pasta não para as outras
+                log.warning("Pasta %s de %s segue pendente: %s", linha["competencia"][:7], linha["ie"], erro,
+                            exc_info=not isinstance(erro, (Pendente, OSError)))
+
+    @contextmanager
+    def _reserva(self, org: str):
+        reserva = self.banco.rpc("xml_publicador_reservar", p_org=org)
+        if not reserva:
+            raise Pendente("ocupado")
+        try:
+            yield reserva
+        finally:
+            self.banco.rpc("xml_publicador_soltar", p_org=org, p_reserva=reserva)
+
+    # ------------------------------------------------------------------------------------------------ originais
+    def _do_acervo(self, org: str, caminho: str, sha256: str = "", md5: str = "", pelo_nome: bool = False) -> bytes | None:
+        """Os bytes do arquivo. Se não são os esperados, procura no resto da competência: a pasta do tipo muda de nome."""
+        partes = PurePosixPath(caminho).parts
+        if len(partes) < 7 or partes[:2] != (PASTA_CONTEXTOS, "portal") or partes[2].split("--")[0] != f"org_{org}":
+            raise Pendente("original_ausente", f"Fora da pasta do escritório: {caminho}")
+
+        def e_ele(dados: bytes) -> bool:
+            return pelo_nome or (hashlib.sha256(dados).hexdigest() == sha256 if sha256 else _md5(dados) == md5)
+        try:
+            dados = arquivo_validado(subpasta_existente_validada(self.raiz, *partes[:-1]), partes[-1]).read_bytes()
+            if e_ele(dados):
+                return dados
+        except FileNotFoundError:
+            pass
+        if (competencia := self.raiz.joinpath(*partes[:6])).is_dir():
+            for arquivo in sorted(competencia.rglob(glob.escape(partes[-1]) if pelo_nome else "*")):
+                if arquivo.is_file() and not arquivo.is_symlink() and e_ele(dados := arquivo.read_bytes()):
+                    return dados
+        return None
+
+    def _original(self, mes: _Mes, caminho: str, sha256: str) -> bytes:
+        """Do acervo ou, se ele já não tem, do próprio arquivo publicado."""
+        if (dados := self._do_acervo(mes.org, caminho, sha256)) is not None:
+            return dados
+        for a in mes.no_estado("publicada", "retirar"):
+            if a["origem"] == sha256 and not a["solto"]:
+                dados = self.drive.baixar(a["drive_id"])
+                if dados is not None and hashlib.sha256(dados).hexdigest() == sha256:
+                    return dados
+        raise Pendente("original_ausente", caminho)
+
+    @staticmethod
+    def _pertence(mes: _Mes, alvo: arquivos.Alvo, originais: list[bytes]):
+        """Diz se a nota ou o evento é da empresa. O evento segue a nota, que pode estar na pasta ou em outro arquivo do pedido:
+        pela chave, só se sabe de quem ele é quando a empresa é a emitente."""
+        chaves = {i["id"].split(":")[1] for a in mes.d["arquivos"] for i in a["itens"] if i["id"].startswith("nota:")}
+        for dados in originais:
+            for _, xml in arquivos.inspecionar_anexo(dados, "")[0]:
+                if (info := arquivos.ler_xml(xml)) and not info.evento and arquivos._destinos(info, [alvo]):
+                    chaves.add(info.chave)
+        return lambda info: (info.chave in chaves or
+                             (info.evento and info.modelo != "57" and bool(alvo.cnpj) and info.chave[6:20] == alvo.cnpj))
+
+    @staticmethod
+    def _reabrir(mes: _Mes, dados: bytes, caminho: str, servico: str) -> Lido:
+        """Arquivo que já passou por aqui, de que se quer um XML certo."""
+        return selecao.ler(dados, PurePosixPath(caminho).name, servico, mes.competencia[:7], lambda info: True)
+
+    def _separados(self, mes: _Mes) -> Path:
+        return self.raiz / "_diagnostico" / SEPARADOS / mes.org / mes.ie / mes.competencia
+
+    def _separar(self, mes: _Mes, md5: str, dados: bytes) -> None:
+        """Antes da decisão: o acervo pode mudar enquanto a pasta não termina."""
+        pasta = self._separados(mes)
+        pasta.mkdir(parents=True, exist_ok=True)
+        publicar_arquivo(pasta / md5, lambda temporario: temporario.write_bytes(dados))
+
+    def _bytes(self, mes: _Mes, a: dict) -> bytes:
+        separado = self._separados(mes) / a["md5"]
+        if separado.is_file() and _md5(dados := separado.read_bytes()) == a["md5"]:
+            return dados
+        if a["texto"] is not None:
+            return a["texto"].encode("utf-8-sig")
+        dados = self._original(mes, a["caminho"], a["origem"])
+        if a["solto"]:
+            dados = self._reabrir(mes, dados, a["caminho"], a["servico"]).xml(Item(**a["itens"][0]))
+        if _md5(dados) != a["md5"]:
+            raise Pendente("original_ausente", a["caminho"])
+        return dados
+
+    # ------------------------------------------------------------------------------------------------ decisão
+    def _aplicar_escolhas(self, mes: _Mes) -> None:
+        lidos = []
+        for i, c in mes.d["conferencias"].items():
+            if c["vale"] and not c["aplicada"]:
+                v = next(v for v in c["versoes"] if v["versao"] == c["vale"])
+                # só a nota escolhida, solta: o resto do arquivo já foi tratado quando chegou
+                lidos.append((Lido(v["origem"], v["servico"], {i: _item(v)}, {}, {}, 1, 0, ()), v["caminho"]))
+        if lidos:
+            self._decidir(mes, lidos, None)
+            self._convergir(mes)
+
+    def _decidir(self, mes: _Mes, lidos: list[tuple[Lido, str]], tarefa: dict | None, documentos: Sequence[Documento] = (),
+                 avisos: dict | None = None, incompletos: Collection[str] = ()) -> None:
+        """Todos os arquivos do pedido em uma só decisão. Se a pasta mudou no meio do cálculo, calcula de novo."""
+        for _ in range(3):
+            try:
+                decisao = self._calcular(mes, lidos, documentos, avisos or {}, incompletos, recalculo=tarefa is None)
+            except BaseException:  # nada foi decidido: os bytes já separados não servem a ninguém
+                shutil.rmtree(self._separados(mes), ignore_errors=True)
+                raise
+            if decisao is None:
+                return
+            if self._gravar(mes, decisao, tarefa):
+                mes.ler()
+                return
+            mes.ler()
+            self._convergir(mes)
+        raise Pendente("ocupado")
+
+    def _gravar(self, mes: _Mes, decisao: dict, tarefa: dict | None) -> bool:
+        return mes.rpc("xml_pasta_decidir", p_tarefa=tarefa and tarefa["id"], p_tentativa=tarefa and tarefa["tentativa_id"],
+                       p_pasta=mes.d["pasta_id"], p_competencia=mes.competencia, p_versao=mes.d["versao"], **decisao)
+
+    def _calcular(self, mes: _Mes, lidos: list[tuple[Lido, str]], documentos: Sequence[Documento], avisos: dict,
+                  incompletos: Collection[str], recalculo: bool) -> dict | None:
+        """A decisão no formato do banco. Nulo: o pedido não muda nada. O recálculo é gravado sempre: é ele que dá as escolhas
+        por aplicadas."""
+        publicadas = mes.no_estado("publicada")
+        atuais = {_publicado(a): a for a in publicadas if not a["itens"][0]["id"].startswith("doc:")}
+        docs = {a["itens"][0]["id"]: a for a in publicadas if a["itens"][0]["id"].startswith("doc:")}
+        abertas = mes.conferencias()
+        versoes = {(i, v["versao"]): v for i, c in mes.d["conferencias"].items() for v in c["versoes"]}
+        publicados, apagados, sem_original = tuple(atuais), set(), []
+        if not recalculo:
+            todos = [lido for lido, _ in lidos]
+            vieram = {i for lido in todos for i in lido.itens} | {d.id for d in documentos} | {AVISO}
+            # depois de uma conferência é o publicador que gera o PDF do CT-e: pedir a nota de novo é pedir o PDF também
+            vieram |= {f"doc:dacte:{i[5:]}" for lido in todos for i in (*lido.itens, *lido.divergentes) if i in abertas}
+            apagados = self._apagados(mes, [a for a in publicadas if vieram & {i["id"] for i in a["itens"]}])
+            em_conferencia = selecao.em_conflito(todos, abertas) | {i for i, c in abertas.items() if c.vale is None}
+            volta = {p: self._como_volta(mes, p, a, todos, abertas, em_conferencia) for p, a in atuais.items() if a["id"] in apagados}
+            publicados = tuple(p for p in atuais if volta.get(p, "original") == "original")
+            sem_original = [atuais[p]["id"] for p, como in volta.items() if como == "nenhum"]
+            for p in (p for p, como in volta.items() if como == "nenhum"):
+                for item in p.itens:  # a que foi entregue se perdeu: outra só entra no lugar se não for pior nem duvidosa
+                    vieram = {v for lido in todos for v in (*filter(None, [lido.itens.get(item.id)]), *lido.divergentes.get(item.id, ()))}
+                    if any(selecao.comparar(item, v, abertas.get(item.id)) in ("pior", "divergente") for v in vieram):
+                        em_conferencia.add(item.id)
+                        vistas = abertas[item.id].vistas if item.id in abertas else ()
+                        abertas[item.id] = Conferencia(tuple(dict.fromkeys((*vistas, item))))
+                        versoes.setdefault((item.id, item.versao), _versao(item, p.origem, atuais[p]["caminho"], p.servico))
+            na_pasta = {i.id for p in publicados for i in p.itens}
+            lidos = [(selecao.segurar(lido, em_conferencia - na_pasta), caminho) for lido, caminho in lidos]
+        fontes = {p.origem: a["caminho"] for p, a in atuais.items()} | {lido.sha256: caminho for lido, caminho in lidos}
+        abertos = {} if recalculo else {lido.sha256: lido for lido, _ in lidos}  # no recálculo, cada um só tem a nota escolhida
+        conferencias: dict[str, list[dict]] = {}
+        for lido, caminho in lidos:
+            donos = {(item.id, item.versao): p for p in publicados for item in p.itens}
+            decisao = selecao.receber(publicados, lido, abertas)
+            publicados = decisao.publicados
+            for i, vistas in decisao.em_conferencia.items():
+                abertas[i] = Conferencia(vistas)
+                for v in vistas:
+                    dono = donos.get((i, v.versao))
+                    versoes.setdefault((i, v.versao), _versao(v, dono.origem, fontes[dono.origem], dono.servico) if dono
+                                       else _versao(v, lido.sha256, caminho, lido.servico))
+                conferencias[i] = [versoes[i, v.versao] for v in vistas]
+
+        ausentes = dict(mes.d["ausentes"])
+        for servico in () if recalculo else {lido.servico for lido, _ in lidos if any(i.startswith("nota:") for i in (*lido.itens, *lido.divergentes))} - {*incompletos, *mes.d["ja_refeitos"]}:
+            vieram = {i for lido, _ in lidos if lido.servico == servico for i in (*lido.itens, *lido.divergentes)}
+            faltam = {i.id for p in atuais if p.servico == servico for i in p.itens if i.id.startswith("nota:")} - vieram
+            ausentes.pop(servico, None)
+            if faltam:
+                ausentes[servico] = len(faltam)
+
+        avisos = {servico: a for servico, a in {**mes.d["avisos"], **avisos}.items() if a}
+        ficam = [atuais[p] for p in publicados if p in atuais and atuais[p]["id"] not in apagados]
+        novos = [p for p in publicados if p not in atuais or atuais[p]["id"] in apagados]
+        antes = {i.id: i for p in atuais for i in p.itens}
+        vivos = {i: a for i, a in docs.items() if a["id"] not in apagados}
+        docs_novos = self._documentos(mes, vivos, documentos, antes, publicados, abertas, avisos, ausentes,
+                                      lambda i: self._gerar_dacte(mes, i, publicados, fontes))
+        docs_ficam = [vivos[i] for i, d in docs_novos.items() if i in vivos and (d is None or vivos[i]["origem"] == d.sha256)]
+        docs_novos = [d for i, d in docs_novos.items() if d and docs.get(i) not in docs_ficam]
+        ficam += docs_ficam
+        saem = [a for a in publicadas if a not in ficam]
+        if (not (recalculo or novos or docs_novos or saem or conferencias)
+                and (ausentes, avisos) == (mes.d["ausentes"], mes.d["avisos"])):
+            return None
+        nomes = {a["nome"].lower() for a in ficam}
+        entram = [self._linha(mes, p, fontes[p.origem], abertos, saem, nomes) for p in novos]
+        entram += [self._linha_do_documento(mes, d, docs.get(d.id)) for d in docs_novos]
+        for linha, id_ in zip(entram, self.drive.novos_ids(len(entram)), strict=True):
+            linha["drive_id"] = id_  # o banco usa o do arquivo antigo quando há troca
+        return {"p_arquivos": [{"id": a["id"]} for a in ficam] + entram, "p_conferencias": conferencias, "p_ausentes": ausentes,
+                "p_sem_original": sem_original, "p_avisos": avisos}
+
+    @staticmethod
+    def _documentos(mes: _Mes, docs: dict[str, dict], recebidos: Sequence[Documento], antes: dict[str, Item],
+                    publicados: Sequence[Publicado], abertas: dict[str, Conferencia], avisos: dict,
+                    ausentes: dict, gerar: Callable[[Item], Documento | None]) -> dict[str, Documento | None]:
+        """Os documentos com que a pasta fica: os do pedido, os que já estavam (nulo) e o aviso. O PDF do CT-e só fica com a
+        nota de que ele foi tirado, autorizada, sem cancelamento e fora de conferência (PO-78-22)."""
+        agora = {i.id: i for p in publicados for i in p.itens}
+        em_conferencia = {i for i, c in abertas.items() if c.vale is None}
+        cancelados = {i.id.split(":")[1] for i in agora.values() if selecao.cancela(i)}
+
+        def tem_dacte(chave: str) -> bool:
+            nota = agora.get(f"nota:{chave}")
+            return (nota is not None and nota.situacao in selecao.AUTORIZADA and nota.id not in em_conferencia
+                    and chave not in cancelados)
+
+        def mesma_nota(chave: str) -> bool:
+            return selecao.comparar(antes[f"nota:{chave}"], agora[f"nota:{chave}"]) == "igual"
+        ficam: dict[str, Documento | None] = {d.id: d for d in recebidos if not d.id.startswith("doc:dacte:") or tem_dacte(d.id[10:])}
+        for i in docs:
+            if i not in ficam and i != AVISO and (not i.startswith("doc:dacte:") or tem_dacte(i[10:]) and mesma_nota(i[10:])):
+                ficam[i] = None
+        for i, nota in agora.items():  # depois de uma conferência, a coleta não sabe qual versão vale: o PDF sai do XML da pasta
+            if i in abertas and arquivos.GERAR_PDF and i[25:27] == "57" and tem_dacte(chave := i[5:]):
+                id_ = f"doc:dacte:{chave}"
+                ficam.pop(id_, None)
+                if id_ in docs and mesma_nota(chave):
+                    ficam[id_] = None
+                elif documento := gerar(nota):
+                    ficam[id_] = documento
+        sem_pdf = [c for i in agora if i.startswith("nota:") and (c := i[5:])[20:22] == "57" and tem_dacte(c)
+                   and f"doc:dacte:{c}" not in ficam] if arquivos.GERAR_PDF else []
+        texto = aviso_pasta.texto(mes.d["nome"], mes.competencia, {i: i in agora for i in em_conferencia}, avisos, ausentes, sem_pdf)
+        if texto:
+            ficam[AVISO] = Documento(AVISO, "", aviso_pasta.NOME, "aviso", "aviso", texto.encode("utf-8-sig"), texto)
+        return ficam
+
+    def _gerar_dacte(self, mes: _Mes, nota: Item, publicados: Sequence[Publicado], fontes: dict[str, str]) -> Documento | None:
+        """O PDF da versão que está na pasta. Nulo: o XML não está ao alcance ou a biblioteca não o desenha."""
+        dono = next(p for p in publicados if nota in p.itens)
+        try:
+            dados = self._original(mes, fontes[dono.origem], dono.origem)
+        except Pendente:
+            return None
+        pdf = pdf_fiscal.gerar(self._reabrir(mes, dados, fontes[dono.origem], dono.servico).xml(nota), "57")
+        return _documento(dono.servico, f"{arquivos.PASTA_PDF}/{nota.id[5:]}.pdf", pdf) if pdf else None
+
+    def _linha_do_documento(self, mes: _Mes, d: Documento, antigo: dict | None) -> dict:
+        md5 = _md5(d.dados)
+        self._separar(mes, md5, d.dados)
+        return {"subpasta": d.subpasta, "nome": d.nome, "servico": d.servico, "origem": d.sha256, "caminho": d.caminho, "solto": False,
+                "md5": md5, "tamanho": len(d.dados), "itens": [asdict(Item(d.id, d.sha256))], "texto": d.texto,
+                **({"substitui": antigo["id"]} if antigo else {})}
+
+    def _como_volta(self, mes: _Mes, p: Publicado, a: dict, lidos: list[Lido], abertas: dict[str, Conferencia],
+                    em_conferencia: set[str]) -> str:
+        """De onde volta o arquivo que o escritório apagou: do pedido, se o traz por inteiro e sem dúvida; do original; ou de
+        nenhum, quando o original não existe mais. Nesse caso volta só o que veio no pedido, e o resto conta como ausente."""
+        if all(i.id not in em_conferencia and any(
+                i.id in lido.itens and selecao.comparar(i, lido.itens[i.id], abertas.get(i.id)) in ("igual", "melhor") for lido in lidos)
+               for i in p.itens):
+            return "pedido"
+        try:
+            self._original(mes, a["caminho"], p.origem)
+        except Pendente:
+            return "nenhum"
+        return "original"
+
+    def _linha(self, mes: _Mes, p: Publicado, caminho: str, abertos: dict[str, Lido], saem: list[dict],
+               nomes: set[str]) -> dict:
+        """Um arquivo que entra. Reserva o nome em `nomes` e guarda em `abertos` o ZIP de que saem várias notas."""
+        if not p.solto:
+            dados, nome = self._original(mes, caminho, p.origem), PurePosixPath(caminho).name
+        else:
+            if p.origem not in abertos:
+                abertos[p.origem] = self._reabrir(mes, self._original(mes, caminho, p.origem), caminho, p.servico)
+            dados, nome = abertos[p.origem].xml(p.itens[0]), _nome_do_solto(p.itens[0])
+        ids, extensao = {i.id for i in p.itens}, PurePosixPath(nome).suffix
+        # mesma forma e nada a menos: atualiza o próprio arquivo, com o nome que o escritório já conhece
+        antigo = next((a for a in saem if PurePosixPath(a["nome"]).suffix == extensao and {i["id"] for i in a["itens"]} <= ids
+                       and a["nome"].lower() not in nomes), None)
+        if antigo:
+            nome = antigo["nome"]
+        base, n = nome.removesuffix(extensao), 1
+        while nome.lower() in nomes:
+            n += 1
+            nome = f"{base} ({n}){extensao}"
+        nomes.add(nome.lower())
+        md5 = _md5(dados)
+        self._separar(mes, md5, dados)
+        return {"nome": nome, "servico": p.servico, "origem": p.origem, "caminho": caminho, "solto": p.solto, "md5": md5,
+                "tamanho": len(dados), "itens": [asdict(i) for i in p.itens], **({"substitui": antigo["id"]} if antigo else {})}
+
+    def _apagados(self, mes: _Mes, linhas: list[dict]) -> set[str]:
+        """Dos arquivos deste pedido, os que o escritório apagou. Movido ou renomeado continua entregue."""
+        presentes = set()
+        for subpasta in {a["subpasta"] for a in linhas}:
+            pasta = mes.d["pastas"].get(PurePosixPath(self._caminho(mes), subpasta).as_posix())
+            if pasta and not self._sumiu(mes, self.drive.ver(pasta)):
+                presentes |= {f["id"] for f in self.drive.listar(pasta)}
+        return {a["id"] for a in linhas if a["drive_id"] not in presentes and self._sumiu(mes, self.drive.ver(a["drive_id"]))}
+
+    def _sumiu(self, mes: _Mes, visto: dict | None) -> bool:
+        """Apagado para o escritório: não existe, está na lixeira ou saiu de baixo da pasta configurada. É o que acontece quando
+        quem remove não é o dono: o arquivo, ou uma pasta acima dele, vai para a raiz do dono, fora da lixeira."""
+        if visto is None or visto["lixeira"]:
+            return True
+        return bool(visto["pais"]) and not any(self._no_lugar(mes, pai) for pai in visto["pais"])
+
+    def _no_lugar(self, mes: _Mes, pasta: str) -> bool:
+        if pasta not in mes.no_lugar:
+            configuradas, raiz_do_dono = self._topo or self._ler_topo()
+            if pasta in configuradas or pasta in raiz_do_dono:
+                mes.no_lugar[pasta] = pasta in configuradas
+            else:  # sem ver a pasta, ou a mãe dela, não se afirma que saiu do lugar
+                mes.no_lugar[pasta] = (visto := self.drive.ver(pasta)) is None or not self._sumiu(mes, visto)
+        return mes.no_lugar[pasta]
+
+    def _ler_topo(self) -> tuple[set[str], set[str]]:
+        """A pasta configurada e a raiz do dono, que com o acesso restrito só aparece como mãe dela."""
+        primeira = PurePosixPath(self.destino).parts[0]
+        achadas = self.drive.listar("root", primeira, so_pastas=True)
+        if not achadas:
+            raise Pendente("drive", f"A pasta {primeira} não aparece no Drive.")
+        self._topo = {f["id"] for f in achadas}, {pai for f in achadas for pai in f["pais"]}
+        return self._topo
+
+    def _esperar_aparecer(self, id_: str) -> None:
+        """O Drive diz que o identificador já foi usado e não mostra o arquivo: criado há pouco, ou apagado de vez. Só o tempo
+        separa os dois, e criar outro cedo demais repetiria a nota."""
+        if time.monotonic() - self._invisiveis.setdefault(id_, time.monotonic()) < INVISIVEL:
+            raise Pendente("drive", "O Drive ainda não mostra o que acabou de criar.")
+
+    # ------------------------------------------------------------------------------------------------ Drive
+    def _convergir(self, mes: _Mes) -> None:
+        if not mes.no_estado("criar", "retirar"):
+            shutil.rmtree(self._separados(mes), ignore_errors=True)
+            return
+        antigos = {a["id"]: a for a in mes.no_estado("retirar")}
+        for a in mes.no_estado("criar"):
+            self._colocar(mes, a, antigos.pop(a["substitui"], None))
+        for a in antigos.values():
+            self._retirar(mes, a)
+        mes.ler()
+        if not mes.no_estado("criar", "retirar"):
+            shutil.rmtree(self._separados(mes), ignore_errors=True)
+
+    def _colocar(self, mes: _Mes, a: dict, antigo: dict | None) -> None:
+        pasta, usado = self._pasta(mes, *PurePosixPath(a["subpasta"]).parts), False
+        visto = self.drive.ver(a["drive_id"])
+        for _ in range(5):
+            presente = not self._sumiu(mes, visto)
+            if presente:
+                self._exigir_md5(visto, a)
+            if presente and visto["md5"] == a["md5"]:
+                if not mes.rpc("xml_publicacao_confirmar", p_id=a["id"], p_md5=visto["md5"]):
+                    raise Pendente("ocupado")
+                return
+            dados = self._bytes(mes, a)
+            if visto is None and antigo is None and not usado:
+                self._autorizar(mes, a)
+                visto = self.drive.criar(a["drive_id"], a["nome"], pasta, dados)
+                if usado := visto is None:  # uma tentativa anterior chegou lá, ou o arquivo dela já foi apagado de vez
+                    visto = self.drive.ver(a["drive_id"])
+                    if visto is None:
+                        self._esperar_aparecer(a["drive_id"])
+            elif presente and antigo and self._como_deixamos(visto, antigo, pasta):
+                self._autorizar(mes, a)
+                visto = self.drive.atualizar(a["drive_id"], dados)
+            else:
+                motivo = "apagada" if not presente else "movida" if antigo and visto["md5"] == antigo["md5"] else "alterada"
+                novo, = self.drive.novos_ids(1)
+                if not mes.rpc("xml_publicacao_separar", p_id=a["id"], p_drive_id=novo, p_motivo=motivo):
+                    raise Pendente("ocupado")
+                a["drive_id"], antigo, usado, visto = novo, None, False, None
+        raise Pendente("drive", f"O Drive não confirmou {a['nome']}.")
+
+    def _retirar(self, mes: _Mes, a: dict) -> None:
+        pasta, visto = self._pasta(mes, *PurePosixPath(a["subpasta"]).parts), self.drive.ver(a["drive_id"])
+        presente = not self._sumiu(mes, visto)
+        if presente:
+            self._exigir_md5(visto, a)
+        if not presente:
+            motivo = "apagada"
+        elif self._como_deixamos(visto, a, pasta):
+            self._autorizar(mes, a)
+            self.drive.lixeira(a["drive_id"])
+            motivo = ""
+        else:
+            motivo = "movida" if visto["md5"] == a["md5"] else "alterada"
+        if not mes.rpc("xml_publicacao_retirada", p_id=a["id"], p_motivo=motivo):
+            raise Pendente("ocupado")
+
+    @staticmethod
+    def _exigir_md5(visto: dict, a: dict) -> None:
+        if not visto["md5"]:  # sem ele não se sabe se o arquivo é o nosso; tratar como alterado repetiria a nota
+            raise Pendente("drive", f"O Drive ainda não informou o conteúdo de {a['nome']}.")
+
+    @staticmethod
+    def _como_deixamos(visto: dict, a: dict, pasta: str) -> bool:
+        return visto["md5"] == a["md5"] and visto["nome"] == a["nome"] and pasta in visto["pais"]
+
+    @staticmethod
+    def _autorizar(mes: _Mes, a: dict) -> None:
+        if not mes.rpc("xml_publicacao_autorizar", p_id=a["id"]):
+            raise Pendente("ocupado")
+
+    @staticmethod
+    def _caminho(mes: _Mes) -> str:
+        pasta = mei.PASTA_DOSSIE if mes.anual else f"{mes.competencia[5:7]}{mes.competencia[:4]}"
+        return f"{EMPRESAS}/{mes.d['nome']}/{pasta}"
+
+    def _pasta(self, mes: _Mes, *subpasta: str) -> str:
+        """Identificador da pasta da competência, ou de uma subpasta dela, criando o que faltar."""
+        pai, caminho = self._raiz_do_escritorio(mes), PurePosixPath()
+        for nome in (*PurePosixPath(self._caminho(mes)).parts, *subpasta):
+            caminho /= nome
+            pai = self._garantir(mes, caminho.as_posix(), nome, pai)
+        return pai
+
+    def _garantir(self, mes: _Mes, caminho: str, nome: str, pai: str) -> str:
+        if caminho in mes.pastas_vistas:
+            return mes.pastas_vistas[caminho]
+        id_, antigo = mes.d["pastas"].get(caminho), None
+        for _ in range(4):
+            if id_ is None:  # o identificador vai ao banco antes de a pasta existir: uma queda aqui não cria a segunda
+                novo, = self.drive.novos_ids(1)
+                id_ = mes.rpc("xml_pasta_drive", p_caminho=caminho, p_novo=novo, p_antigo=antigo)
+                if id_ is None:
+                    raise Pendente("ocupado")
+            visto = self.drive.ver(id_)
+            if visto is None and not self.drive.criar_pasta(id_, nome, pai):
+                visto = self.drive.ver(id_)  # a tentativa anterior chegou lá, ou a pasta já foi apagada de vez
+                if visto is None:
+                    self._esperar_aparecer(id_)
+                    id_, antigo = None, id_
+                    continue
+            if visto is None or not self._sumiu(mes, visto):
+                mes.pastas_vistas[caminho] = id_
+                return id_
+            id_, antigo = None, id_  # o escritório apagou a pasta: outra no lugar
+        raise Pendente("drive", f"O Drive não confirmou a pasta {caminho}.")
+
+    def _raiz_do_escritorio(self, mes: _Mes) -> str:
+        """A pasta que o escritório já recebe compartilhada. Reconhecida pelo identificador, nunca pelo nome dele."""
+        if "." in mes.pastas_vistas:
+            return mes.pastas_vistas["."]
+        id_ = mes.d["pastas"].get(".")
+        if id_ is None or self._sumiu(mes, self.drive.ver(id_)):
+            pai = "root"
+            for nome in (*PurePosixPath(self.destino).parts, PASTA_CONTEXTOS, "portal"):
+                achadas = self.drive.listar(pai, nome, so_pastas=True)
+                if len(achadas) != 1:
+                    raise Pendente("drive", f"Esperada uma pasta {nome} no Drive; há {len(achadas)}.")
+                pai = achadas[0]["id"]
+            do_escritorio = [f for f in self.drive.listar(pai, so_pastas=True) if f["nome"].split("--")[0] == f"org_{mes.org}"]
+            if len(do_escritorio) > 1:
+                raise Pendente("drive", "Há mais de uma pasta deste escritório no Drive.")
+            if not do_escritorio:  # escritório novo: a pasta nasce aqui, com o nome que tem na VPS
+                locais = [p.name for p in (self.raiz / PASTA_CONTEXTOS / "portal").iterdir() if p.name.split("--")[0] == f"org_{mes.org}"]
+                return self._garantir(mes, ".", locais[0], pai)
+            id_ = mes.rpc("xml_pasta_drive", p_caminho=".", p_novo=do_escritorio[0]["id"], p_antigo=id_)
+            if id_ is None:
+                raise Pendente("ocupado")
+        mes.pastas_vistas["."] = id_
+        return id_

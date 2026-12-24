@@ -484,6 +484,26 @@ async function acessivel(page, seletor = 'main') {
       await sessao.close();
     }
   });
+  await teste('Seleção do ATF baixa chaves e hashes após confirmação da entrega', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${url}/painel/agendamentos/execucao-outubro`);
+    const aguardando = page.getByRole('row', { name: /Padaria Central/ });
+    await aguardando.getByLabel(/NF-e Saída:.*Ver detalhe/).click();
+    assert.equal(await aguardando.getByRole('button', { name: 'Baixar seleção de XMLs' }).count(), 0);
+    const concluida = page.getByRole('row', { name: /Ateliê Ponto Fino/ });
+    await concluida.getByLabel(/NF-e Saída:.*Ver detalhe/).click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'), concluida.getByRole('button', { name: 'Baixar seleção de XMLs' }).click(),
+    ]);
+    assert.equal(download.suggestedFilename(), 'selecao-xml-2026-10-nfe_saida.json');
+    assert.deepEqual(JSON.parse(fs.readFileSync(await download.path(), 'utf8')), {
+      empresa: '160012345', tipo: 'nfe_saida', competencia: '2026-10', selecionados: {
+        ['1'.repeat(44)]: { arquivo: 'NF-e Saida 2026-10.zip', sha256: 'a'.repeat(64) },
+        ['2'.repeat(44)]: { arquivo: 'NF-e Saida 2026-10.xml', sha256: 'b'.repeat(64) },
+      },
+    });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
   await teste('Celular: cartões das tabelas usam a largura toda e nada sai pela borda', async () => {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.goto(`${url}/painel/empresas`);
@@ -536,6 +556,140 @@ async function acessivel(page, seletor = 'main') {
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
   });
+  await teste('Fila: pausar e retomar, cancelar em coleta, parada pendente e antecipar a repetição', async () => {
+    const contexto = await navegador.newContext({ viewport: { width: 1440, height: 1000 }, extraHTTPHeaders: { 'x-interface-fila': '1' }, reducedMotion: 'reduce' });
+    const p = await contexto.newPage();
+    const falhas = []; p.on('pageerror', (e) => falhas.push(e.message));
+    const capturar = async (nome) => { if (process.env.CAPTURAS) await p.screenshot({ path: path.join(process.env.CAPTURAS, `${nome}.png`), fullPage: true }); };
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f1`);
+    await p.getByText('Aguardando a entrega anterior: 2', { exact: true }).waitFor();
+    await capturar('andamento');
+    await p.getByRole('button', { name: 'Cancelar agendamento', exact: true }).click();
+    const dialogo = p.getByRole('dialog', { name: 'Cancelar este agendamento?' });
+    assert.match(await dialogo.innerText(), /2 empresas não serão coletadas, 1 empresa em coleta será interrompida e 1 empresa deixa de esperar o Drive\./);
+    await acessivel(p, 'dialog[open]'); await capturar('cancelar');
+    await dialogo.getByRole('button', { name: 'Cancelar agendamento', exact: true }).click();
+    const falhou = p.getByRole('alert').filter({ hasText: 'Não foi possível cancelar. O agendamento continua como estava.' });
+    await falhou.waitFor();
+    assert.doesNotMatch(await falhou.innerText(), /técnica/);
+    await p.getByRole('button', { name: 'Pausar agendamento', exact: true }).click();
+    await p.getByText(/Pausando: 1 empresa que já começou está terminando\. 2 empresas esperam você retomar\./).waitFor();
+    await acessivel(p); await capturar('pausado');
+    await p.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await capturar('pausado-celular');
+    await p.getByRole('button', { name: 'Retomar agendamento', exact: true }).click();
+    await p.getByRole('button', { name: 'Pausar agendamento', exact: true }).waitFor();
+    await p.setViewportSize({ width: 1440, height: 1000 });
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f2`);
+    await p.getByText('Cancelando: 2', { exact: true }).waitFor();
+    assert.equal(await p.getByRole('button', { name: /Pausar|Cancelar/ }).count(), 0);
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f3`);
+    await p.getByRole('button', { name: 'Reprocessar agora (1)', exact: true }).waitFor();
+    await acessivel(p); await capturar('repeticao');
+    assert.equal(await p.getByText(/fora do reprocessamento/).count(), 0, 'antecipar ainda alcança todas');
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f5`);
+    await p.getByText(/2 empresas têm erros que ficaram fora do reprocessamento/).waitFor();
+    assert.equal(await p.getByRole('button', { name: /Reprocessar/ }).count(), 0);
+    await acessivel(p); await capturar('fora-da-repeticao');
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f7`);
+    const suspensao = p.getByRole('status').filter({ hasText: 'A coleta de 2 empresas foi cancelada porque o escritório foi suspenso.' });
+    await suspensao.waitFor();
+    assert.equal(await suspensao.getByRole('link', { name: 'faça um novo pedido' }).getAttribute('href'), '/painel/agendar');
+    await p.getByText('Concluído: 3', { exact: true }).waitFor(); await p.getByText('Cancelado: 3', { exact: true }).waitFor();
+    for (const tema of ['claro', 'escuro']) for (const width of [390, 1440]) {
+      await p.evaluate((x) => { document.documentElement.dataset.tema = x; }, tema); await p.setViewportSize({ width, height: 900 });
+      assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await acessivel(p); await capturar(`suspenso-${tema}-${width}`);
+    }
+    assert.deepEqual(falhas, []);
+    await contexto.close();
+  });
+  await teste('Agendar com outro pedido em andamento pergunta o que fazer; repetir pedido concluído pede confirmação', async () => {
+    const contexto = await navegador.newContext({ viewport: { width: 390, height: 844 }, extraHTTPHeaders: { 'x-interface-fila': '1' }, reducedMotion: 'reduce' });
+    const p = await contexto.newPage();
+    const envios = []; p.on('request', (r) => { if (r.headers()['next-action']) envios.push(r.postData() ?? ''); });
+    const conferir = async (n) => {
+      await p.goto(`${url}/painel/agendar?origem=sefaz&fonte=cadastro&org=org-1`);
+      for (let i = 0; i < n; i++) await p.locator('input[name=empresas]').nth(i).check();
+      await p.getByRole('button', { name: 'Conferir empresas', exact: true }).click();
+      await p.getByRole('group', { name: 'Já existe um pedido em andamento' }).waitFor();
+    };
+    await conferir(2);
+    assert.ok(await p.getByRole('radio', { name: 'Esperar terminar' }).isChecked(), 'esperar é o padrão: não mexe no que está rodando');
+    await p.getByRole('radio', { name: 'Cancelar o atual' }).focus();
+    await p.getByRole('radio', { name: 'Cancelar o atual' }).check();
+    await acessivel(p); assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.CAPTURAS) await p.locator('.conferencia-planilha').screenshot({ path: path.join(process.env.CAPTURAS, 'escolha-celular.png') });
+    await p.getByRole('button', { name: 'Confirmar agendamento', exact: true }).click();
+    const aviso = p.getByRole('group', { name: /Este pedido já foi concluído em 15\/11\/2026/ });
+    await aviso.waitFor(); assert.ok(await aviso.evaluate((e) => e === document.activeElement), 'o foco vai ao aviso');
+    assert.equal(await p.getByRole('button', { name: 'Confirmar agendamento' }).count(), 0); await acessivel(p);
+    if (process.env.CAPTURAS) await p.locator('.conferencia-planilha').screenshot({ path: path.join(process.env.CAPTURAS, 'nova-consulta-celular.png') });
+    assert.match(envios.at(-1), /"escolha":"cancelar"/); assert.match(envios.at(-1), /"novaCaptura":false/);
+    await aviso.getByRole('button', { name: 'Consultar de novo' }).click();
+    await p.getByRole('link', { name: /Acompanhar/ }).first().waitFor();
+    assert.match(envios.at(-1), /"novaCaptura":true/);
+    await conferir(3);
+    await p.getByRole('button', { name: 'Confirmar agendamento', exact: true }).click();
+    const recusa = p.locator('.faixa.erro').filter({ hasText: 'já está em andamento' });
+    await recusa.waitFor();
+    assert.doesNotMatch(await recusa.innerText(), /técnico/);
+    await contexto.close();
+  });
+  await teste('Suspender escritório pede confirmação; desistir não envia nada e confirmar envia o pedido', async () => {
+    // página própria: a base fictícia recusa a escrita do pedido confirmado, e esse é o único erro aceito aqui
+    const contexto = await navegador.newContext({ viewport: { width: 1440, height: 1000 } });
+    const pagina = await contexto.newPage();
+    const falhas = [], envios = [], outros = [];
+    pagina.on('pageerror', (e) => falhas.push(e.message));
+    pagina.on('request', (r) => {
+      if (r.method() !== 'POST') return;
+      if (r.headers()['next-action']) envios.push(r.postData() ?? ''); else outros.push(new URL(r.url()).pathname);
+    });
+    await pagina.goto(`${url}/painel/equipe`);
+    const botao = pagina.getByRole('button', { name: 'Suspender escritório' }).first();
+    const dialogo = pagina.getByRole('dialog', { name: /Deseja realmente suspender o escritório/ });
+    await botao.click();
+    await dialogo.waitFor();
+    assert.match(await dialogo.innerText(), /todos os trabalhos continuam/);
+    assert.match(await dialogo.evaluate((d) => document.getElementById(d.getAttribute('aria-describedby'))?.textContent ?? ''), /coletas que não terminaram serão canceladas.*será preciso um novo pedido.*O que já foi coletado fica guardado/i);
+    assert.match(await botao.getAttribute('aria-label'), /^Suspender escritório .+/, 'o botão diz de qual escritório');
+    await acessivel(pagina, 'dialog[open]');
+    if (process.env.CAPTURAS) await pagina.screenshot({ path: path.join(process.env.CAPTURAS, 'suspender-dialogo.png') });
+    await dialogo.getByRole('button', { name: 'Manter ativo' }).click();
+    await dialogo.waitFor({ state: 'hidden' });
+    await botao.click();
+    await pagina.keyboard.press('Escape');
+    await dialogo.waitFor({ state: 'hidden' });
+    await aguardar(300);
+    assert.deepEqual([envios, outros], [[], []], 'desistir (Manter ativo ou Escape) não pode enviar o pedido');
+    assert.deepEqual(falhas, []);
+    await botao.click();
+    const resposta = pagina.waitForResponse((r) => Boolean(r.request().headers()['next-action']));
+    await pagina.route('**/painel/equipe', async (rota) => { await aguardar(600); await rota.continue(); });
+    await dialogo.getByRole('button', { name: 'Suspender escritório', exact: true }).click();
+    const andamento = pagina.getByText('Suspendendo...', { exact: true });
+    await andamento.waitFor();
+    assert.ok(await andamento.isDisabled(), 'o pedido em andamento não pode ser repetido');
+    await resposta;
+    await aguardar(300);
+    assert.equal(envios.length, 1, 'confirmar envia o pedido uma vez');
+    assert.match(envios[0], /suspender/);
+    assert.match(envios[0], /org-1/);
+    const cartao = pagina.locator('section').filter({ has: pagina.getByRole('heading', { name: 'Contabilidade Horizonte' }) });
+    const aviso = cartao.getByRole('alert');
+    await aviso.waitFor({ timeout: 7000 });
+    assert.match(await aviso.innerText(), /Não foi possível confirmar a alteração/);
+    assert.doesNotMatch(await aviso.innerText(), /Comparação: escrita desativada/);
+    assert.equal(new URL(pagina.url()).search, '');
+    assert.deepEqual(falhas, []);
+    assert.deepEqual(outros, []);
+    await pagina.reload();
+    await botao.waitFor();
+    assert.equal(await aviso.count(), 0);
+    await contexto.close();
+  });
   await teste('Gráfico do MEI tem altura limitada, texto no tamanho real e legenda fora das barras', async () => {
     for (const [width, height] of [[1024, 768], [1280, 800], [1920, 1080], [2560, 1440]]) {
       await page.setViewportSize({ width, height });
@@ -554,8 +708,11 @@ async function acessivel(page, seletor = 'main') {
     // dica de um mês sem consulta (dezembro): o nome do mês numa linha, a observação na linha de baixo
     const area = page.locator('.grafico-area');
     const caixa = await area.boundingBox();
-    await page.mouse.move(caixa.x + caixa.width - 30, caixa.y + caixa.height / 2);
     const dica = page.locator('.dica');
+    for (let i = 0; i < 60 && !(await dica.isVisible()); i++) { // o gráfico só reage ao mouse depois de a página carregar por inteiro
+      await page.mouse.move(caixa.x + caixa.width - 30 - (i % 2), caixa.y + caixa.height / 2);
+      await page.waitForTimeout(100);
+    }
     await dica.waitFor();
     const [mes, obs] = await dica.evaluate((el) => [el.querySelector(':scope > b'), el.querySelector(':scope > .suave')].map((x) => x.getBoundingClientRect().toJSON()));
     assert.match(await dica.innerText(), /^Dezembro\nainda não consultado$/);
@@ -592,6 +749,58 @@ async function acessivel(page, seletor = 'main') {
     await page.getByText('Tudo em dia. Nenhum aviso agora.', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Fechar notificações', exact: true }).click();
     await page.unroute('**/api/notificacoes');
+  });
+  await teste('Sino mantém XML divergente de competência antiga e abre a conferência da execução', async () => {
+    const ctx = await navegador.newContext({ extraHTTPHeaders: { 'x-interface-conferencia-xml': '1' } });
+    try {
+      const p = await ctx.newPage();
+      await p.goto(`${url}/painel`);
+      await p.getByRole('button', { name: /^Notificações/ }).click();
+      const aviso = p.getByRole('link', { name: /XMLs divergentes em Ateliê Ponto Fino/ });
+      await aviso.waitFor();
+      assert.equal(await aviso.count(), 1);
+      assert.match(await aviso.innerText(), /09\/2026.*Aviso do Sistema\.txt/s);
+      assert.match(await aviso.innerText(), /PDF das notas sem divergência ainda está incompleto.*PDFs danificados/s);
+      const pdf = p.getByRole('link', { name: /PDF das notas de Ateliê Ponto Fino precisa de atenção/ });
+      assert.equal(await pdf.count(), 1);
+      assert.match(await pdf.innerText(), /Entrada.*Os XML estão completos/s);
+      assert.equal(await aviso.getAttribute('href'), '/painel/agendamentos/xml-conferencia');
+      await aviso.click();
+      await p.waitForURL(`${url}/painel/agendamentos/xml-conferencia`);
+      await p.getByRole('rowheader', { name: /Ateliê Ponto Fino/ }).waitFor();
+      await p.locator('summary[aria-label*="Erro. Ver detalhe de Ateliê Ponto Fino"]').click();
+      assert.match(await p.locator('.tarefa-texto').innerText(), /XMLs divergentes.*Subtotal parcial de R\$ 89,21/s);
+
+      const respostaParcial = await ctx.request.get(`${url}/api/notificacoes`, {
+        headers: { 'x-interface-conferencia-xml': 'falha' },
+      });
+      assert.ok(respostaParcial.ok());
+      const { avisos } = await respostaParcial.json();
+      assert.ok(avisos.some((a) => a.titulo === 'Conferência de XMLs com consulta parcial'));
+      assert.equal(avisos.filter((a) => a.titulo === 'XMLs divergentes em Ateliê Ponto Fino').length, 1);
+    } finally {
+      await ctx.close();
+    }
+  });
+  await teste('Sino avisa PDF pendente e PDF refeito, e esquece a competência já resolvida', async () => {
+    const ctx = await navegador.newContext({ extraHTTPHeaders: { 'x-interface-pdf-aviso': '1' } });
+    try {
+      const resposta = await ctx.request.get(`${url}/api/notificacoes`);
+      assert.ok(resposta.ok());
+      const { avisos } = await resposta.json();
+      const pdf = avisos.filter((a) => /^PDF das notas de /.test(a.titulo));
+      assert.equal(pdf.length, 2);  // nov/2026: NF-e (pendente) e CT-e (refeito); out/2026 já saiu limpo
+      const pendente = pdf.find((a) => /NF-e/.test(a.texto));
+      assert.match(pendente.texto, /11\/2026.*PDF de uma nota ainda não foi gerado.*XML estão completos/s);
+      assert.equal(pendente.gravidade, 'erro');
+      const refeito = pdf.find((a) => /CT-e/.test(a.texto));
+      assert.match(refeito.texto, /Um PDF estava danificado e foi refeito/);
+      assert.equal(refeito.gravidade, 'alerta');
+      assert.ok(pdf.every((a) => a.link === '/painel/agendamentos/xml-pdf-depois'));
+      assert.ok(!avisos.some((a) => /10\/2026/.test(a.texto)));
+    } finally {
+      await ctx.close();
+    }
   });
   await teste('Fallback sem Popover nem Anchor Positioning mantém seleção e fechamento', async () => {
     const antigo = await navegador.newContext({ viewport: { width: 390, height: 844 } });
@@ -737,6 +946,68 @@ async function acessivel(page, seletor = 'main') {
     for (const width of [1024, 390]) {
       await page.setViewportSize({ width, height: 900 });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px`);
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Monitores: intervalo sem notas, trecho não procurado, número sem resposta e data estimada aparecem e são explicados', async () => {
+    for (const [caminho, tabela] of [['nfce/nfce-pulo', /NFC-e/], ['emitidas/emit-pulo', 'NF-e emitidas pela empresa']]) {
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(`${url}/painel/monitor/${caminho}`);
+        const intervalo = page.locator('details', { hasText: 'sem notas do nº 700 ao nº 999' });
+        await intervalo.locator('summary').click();
+        assert.ok(await intervalo.getByText(/informe a chave da última delas/).isVisible());
+        await acessivel(page);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${caminho} ${width}px`);
+        await intervalo.locator('summary').click();
+        const salto = page.locator('details', { hasText: 'nº 1004 a 4999 não procurados' });
+        await salto.locator('summary').click();
+        assert.ok(await salto.getByText(/A numeração da série deu um salto/).isVisible());
+        await acessivel(page);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${caminho} ${width}px`);
+        await salto.locator('summary').click();
+        const mudo = page.locator('details', { hasText: 'nº 1002 sem resposta da SEFAZ' });
+        await mudo.locator('summary').click();
+        assert.ok(await mudo.getByText(/A nota pode existir/).isVisible());
+        assert.ok(await mudo.getByText(/com nota sem chave: 999\. A SEFAZ informou que a nota existe/).isVisible());
+        assert.equal(await mudo.getByText(/não existem/).count(), 0);
+        await mudo.locator('summary').click();
+        assert.equal(await page.getByText('data estimada', { exact: true }).count(), 1);
+      }
+      assert.ok(await page.getByRole('table', { name: tabela }).count());
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+  await teste('Monitores: o salto da numeração é avisado e o escritório confirma a ciência pelo teclado', async () => {
+    for (const caminho of ['nfce/nfce-pulo', 'emitidas/emit-pulo']) {
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(`${url}/painel/monitor/${caminho}`);
+        const alheio = page.locator('details', { hasText: 'salto do nº 6.001 ao nº 6.400' });
+        await alheio.locator('summary').click();
+        assert.ok(await alheio.getByText('O escritório ainda não confirmou a ciência.').isVisible());
+        assert.equal(await alheio.getByRole('button').count(), 0);
+        await alheio.locator('summary').click();
+        const salto = page.locator('details', { hasText: 'salto do nº 201 ao nº 1.899' });
+        assert.ok(await page.locator('.detalhe-vago > summary').evaluateAll((l) => l.every((x) => {
+          const quadro = x.closest('li, .faixa-cobertura').getBoundingClientRect();
+          return x.getBoundingClientRect().right <= quadro.right;
+        })), `selo fora do quadro: ${caminho} ${width}px`);
+        await salto.locator('summary').click();
+        assert.ok(await salto.getByText(/pulou estes 1\.699 números/).isVisible());
+        await acessivel(page);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${caminho} ${width}px`);
+        if (process.env.FOTOS) await page.screenshot({ path: path.join(process.env.FOTOS, `salto-${caminho.split('/')[0]}-${width}.png`) });
+        if (width === 1440) continue;
+        assert.ok(await salto.getByText('aguardando ciência').isVisible());
+        const confirmar = salto.getByRole('button', { name: 'Estou ciente do salto do nº 201 ao nº 1.899' });
+        await confirmar.focus();
+        await page.keyboard.press('Enter');
+        await salto.getByText(/Ciência confirmada por Ana Fictícia em 23\/12\/2026/).waitFor();
+        assert.ok(await salto.getByText('ciência confirmada', { exact: false }).first().isVisible());
+        assert.equal(await salto.getByRole('button').count(), 0);
+        await acessivel(page);
+      }
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
   });

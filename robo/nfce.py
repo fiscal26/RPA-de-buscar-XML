@@ -19,12 +19,13 @@ seguinte continua de onde parou. Endereços e regras: veja NFCE.md.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import random
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from armazenamento import (
     ContextoArmazenamento, abrir_empresa, arquivo_validado, criar_subpasta_validada,
@@ -41,6 +42,9 @@ UFS_ATENDIDAS = {"24": "RN"}  # descoberta pela SVRS e documentos pela consulta 
 PASTA_EMITIDAS = "NFC-e Emitidas"
 AUTORIZADA = {"100", "150"}
 CANCELADA = {"101", "151", "155"}
+EXISTE_COM_OUTRA_CHAVE = {"613", "562"}
+SEM_NOTA = {"217", *EXISTE_COM_OUTRA_CHAVE}  # 217: não consta; 613/562: existe com outra chave (sem a chave legível, o número fica vago e é reconsultado)
+TRANSITORIAS = {"", "108", "109", "999"}  # vazia/ilegível (5xx, HTML, SOAP fault), serviço paralisado, 999 "erro não catalogado": falha do serviço, não da chave
 _FUSO = timezone(timedelta(hours=-3))
 
 
@@ -58,6 +62,67 @@ class Pausa(ErroNfce):
     def __init__(self, motivo: str, esperar: bool = True):
         super().__init__(motivo)
         self.esperar = esperar
+
+
+class Inconclusiva(Pausa):
+    """A SVRS não respondeu a pergunta (serviço paralisado, resposta vazia ou inesperada). Nada é marcado e o cursor não
+    avança: a rodada para e a mesma consulta é refeita na próxima, em vez de dar o número por vago ou a nota por vista."""
+
+    def __init__(self, motivo: str):
+        super().__init__(motivo, esperar=True)
+
+
+VAZIOS_ENTRE_REFERENCIAS = 2000  # números seguidos sem nota, abaixo de uma referência nova, antes de desistir do intervalo
+SALTO_MINIMO = 100  # mais números seguidos sem nota do que isto é salto da numeração (PO-78-37); até aqui pode ser contingência
+LIMITE_INCONCLUSIVAS = 3  # respostas inconclusivas SEGUIDAS (de números ou chaves diferentes) = serviço fora do ar
+
+
+def servico_responde(cliente) -> bool:
+    """Repete a última consulta que a SVRS respondeu nesta rodada; sem nenhuma, usa a nota de referência, que é conhecida.
+    Qualquer resposta que não seja falha do serviço serve."""
+    return cliente.situacao(cliente.ultima_respondida or cliente.referencia).cstat not in TRANSITORIAS
+
+
+def exigir_conclusiva(r, o_que: str, cliente) -> bool:
+    """True quando a resposta é inconclusiva e a consulta deve ser PULADA; zera a contagem quando a SVRS responde de verdade.
+    Só falha TRANSITÓRIA do serviço (vazio, 108, 109, 999) conta. Uma rejeição fixa da chave (DV, ambiente, UF, chave antiga) é
+    resposta da SEFAZ sobre aquela chave. Um número ou uma chave isolada que a SVRS nunca responde é pulado, para não travar
+    a empresa; `LIMITE_INCONCLUSIVAS` seguidas indicam serviço fora do ar e param a rodada (`Inconclusiva`)."""
+    if r.chave or r.cstat not in TRANSITORIAS:
+        cliente.inconclusivas = 0
+        return False
+    cliente.inconclusivas = cliente.inconclusivas + 1
+    if cliente.inconclusivas == LIMITE_INCONCLUSIVAS - 1 and cliente.referencia:
+        # a última consulta antes de parar é uma que a SVRS sabe responder: se vem resposta, o problema é só destes números, que
+        # ficam registrados; se não, é o serviço. A cota até parar continua a mesma
+        cliente.inconclusivas = 0 if servico_responde(cliente) else LIMITE_INCONCLUSIVAS
+    if cliente.inconclusivas >= LIMITE_INCONCLUSIVAS:
+        # a mensagem vai para a tela: só o nome da resposta, sem o código (o código fica no log)
+        log.warning("   a SVRS respondeu cStat %s %s a %s", r.cstat or "vazio", r.motivo[:80], o_que)
+        nome = (r.motivo or "").strip(" .")[:80] or "sem resposta"
+        raise Inconclusiva(f"a SVRS não respondeu {o_que} em {LIMITE_INCONCLUSIVAS} consultas seguidas ({nome}); "
+                           "nada foi dado como inexistente e a consulta recomeça deste ponto")
+    return True
+
+
+def confirmar_fim(cliente) -> None:
+    """A rodada acabou com a SVRS em silêncio: antes de dar por concluída, confere se o serviço está no ar. Se não está, a
+    rodada termina como falha e volta em uma hora, em vez de esperar o dia seguinte."""
+    if cliente.inconclusivas and cliente.referencia and not servico_responde(cliente):
+        raise Inconclusiva("a SVRS parou de responder no fim da consulta; a consulta recomeça deste ponto")
+
+
+def janela_rodizio(fila: list, limite: int, passo: int | None = None) -> list:
+    """Os `limite` itens da fila desta rodada. Cada rodada sorteia, de forma estável para a rodada, um subconjunto diferente
+    (ordem por hash do item com o número da rodada): um item que falha não prende os demais, não depende de a fila crescer
+    ou encolher entre rodadas nem de a rodada pular números. `passo` fixa a rodada (testes); o padrão vem do relógio."""
+    if limite <= 0 or not fila:
+        return []
+    if len(fila) <= limite:
+        return list(fila)
+    rodada = int(time.time() // 900) if passo is None else passo
+    ordem = sorted(range(len(fila)), key=lambda i: hashlib.sha256(f"{rodada}:{fila[i]!r}".encode()).digest())
+    return [fila[i] for i in ordem[:limite]]
 
 
 # ====================================================================== chave
@@ -106,6 +171,9 @@ class ClienteSvrs:
         self.limite = limite
         self.dormir = dormir
         self.consultas = 0
+        self.inconclusivas = 0  # respostas inconclusivas seguidas (ver exigir_conclusiva)
+        self.referencia = ""  # nota conhecida da empresa, para saber se o serviço está no ar (ver servico_responde)
+        self.ultima_respondida = ""
 
     def consultar(self, chave: str) -> Resposta:
         if self.consultas >= self.limite:
@@ -126,7 +194,10 @@ class ClienteSvrs:
             raise ErroNfce(f"sem contato com {self.SERVICO}: {e}") from e
         if r.status_code in (403, 429, 503):
             raise Pausa(f"{self.SERVICO} recusou a consulta (HTTP {r.status_code})")
-        return ler_resposta(r.content, chave)
+        resposta = ler_resposta(r.content, chave)
+        if resposta.chave or resposta.cstat not in TRANSITORIAS:
+            self.ultima_respondida = chave
+        return resposta
 
     def achar(self, base: str, serie: str, numero: int) -> Resposta:
         """Procura o número na série: a chave verdadeira vem na rejeição 613/562 (ou é a própria, por acaso)."""
@@ -168,61 +239,318 @@ class EstadoSerie:
     conhecidos: set[int] = field(default_factory=set)
     achadas: dict[int, str] = field(default_factory=dict)        # número -> chave, nesta rodada
     reaproveitadas: set[int] = field(default_factory=set)
+    vagos_estado: dict = field(default_factory=dict)  # "número" -> {"visto", "ultima", "encerrado"} (datas AAAA-MM-DD, Fortaleza)
+
+    mes_anterior: bool | None = None
+    consultados: set[int] = field(default_factory=set)  # nesta rodada
 
     def para_portal(self) -> dict:
         return {"serie": self.serie, "maior_numero": self.maior_numero, "menor_consultado": self.menor_consultado,
-                "vagos": sorted(set(self.vagos))}
+                "vagos": sorted(set(self.vagos)), "vagos_estado": self.vagos_estado}
 
 
-def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolerancia: int = 5) -> None:
-    """Atualiza `s` com as notas novas da série. Uma Pausa no meio deixa `s` com o progresso até ali."""
+def hoje_fortaleza() -> date:
+    return datetime.now(_FUSO).date()
+
+
+def prazo_do_vago(visto: date) -> date:
+    """Última data em que o número vago é reconsultado (PO-78-17): o fim da competência em que foi visto. Visto nos dias
+    29, 30 ou 31, a última consulta é no dia 2 do mês seguinte, mesmo que não seja dia útil."""
+    primeiro_do_proximo = (visto.replace(day=1) + timedelta(days=32)).replace(day=1)
+    ultimo_dia = primeiro_do_proximo - timedelta(days=1)
+    return primeiro_do_proximo + timedelta(days=1) if visto.day >= 29 or visto == ultimo_dia else ultimo_dia
+
+
+def prazo_sem_resposta(visto: date) -> date:
+    """Número que a SEFAZ nunca respondeu (999 e afins): a última consulta é no dia 2 do mês seguinte (PO-78-17). Depois
+    fica 'sem resposta', à vista no portal; nunca é dado como inutilizado."""
+    return (visto.replace(day=1) + timedelta(days=32)).replace(day=2)
+
+
+def historico_terminou(s: EstadoSerie, historico: int) -> bool:
+    """A busca para trás acabou: chegou ao nº 1, achou nota do mês anterior ou passou por `historico` números seguidos
+    sem nenhuma nota (a numeração da série começa ali). Banco antigo, que não informa o mês: só a janela inicial."""
     ref = int(s.referencia[25:34])
-    consultados: set[int] = set()
+    menor = s.menor_consultado or ref
+    if menor <= 1:
+        return True
+    if menor > max(1, ref - historico):
+        return False
+    return s.mes_anterior is not False or min(s.conhecidos | {ref}) - menor >= historico
+
+
+def _data(texto) -> date | None:
+    try:
+        return date.fromisoformat(str(texto))
+    except (TypeError, ValueError):
+        return None
+
+
+def marcar_saltos(s: EstadoSerie, hoje: date) -> None:
+    """PO-78-37: número pulado em um salto da numeração é consultado uma vez só; o portal avisa e o cliente confirma que
+    está ciente. Sem resposta da SEFAZ, ou ainda não consultado, não conta como consultado; e o número que a SEFAZ diz
+    existir, sem informar a chave, continua na reconsulta diária. Se aparecer uma nota no meio e o trecho deixar de ser um
+    salto, os números voltam à reconsulta diária. Abaixo da menor nota ainda não há salto: a busca para trás não terminou."""
+    menor = min(s.conhecidos, default=0)
+    trecho: list[int] = []
+    for n in [*sorted(s.vagos), None]:
+        if trecho and n != trecho[-1] + 1:
+            for v in trecho:
+                e = s.vagos_estado[str(v)]
+                if len(trecho) <= SALTO_MINIMO:
+                    if e.pop("salto", None):
+                        e["visto"] = hoje.isoformat()
+                elif trecho[0] > menor and e.get("ultima") and not (e.get("inconclusiva") or e.get("novo") or e.get("existe")):
+                    s.vagos_estado[str(v)] = {"salto": True}
+            trecho = []
+        if n is not None:
+            trecho.append(n)
+
+
+def vagos_a_reconsultar(s: EstadoSerie, hoje: date) -> list[int]:
+    """Vagos pendentes: uma reconsulta por dia, só até o prazo (número de um salto não é reconsultado). Vago sem registro (anterior a esta regra) começa hoje."""
+    saida = []
+    for n in sorted(set(s.vagos)):
+        e = s.vagos_estado.get(str(n)) or {}
+        visto = _data(e.get("visto")) or hoje
+        ultima = _data(e.get("ultima"))
+        if e.get("salto"):
+            continue
+        if e.get("novo"):  # ainda sem a primeira consulta: o prazo é o da reconsulta
+            saida.append(n)
+            continue
+        if e.get("inconclusiva"):
+            if hoje <= prazo_sem_resposta(visto):
+                saida.append(n)
+            continue
+        if e.get("encerrado") or hoje > prazo_do_vago(visto):
+            continue
+        if ultima is None or ultima < hoje:
+            saida.append(n)
+    return saida
+
+
+def competencia_mais_antiga(hoje: date) -> str:
+    """AAMM da competência mais antiga que a busca alcança: a atual e as duas anteriores (PO-78-19)."""
+    meses = hoje.year * 12 + hoje.month - 1 - 2
+    return f"{meses // 12 % 100:02d}{meses % 12 + 1:02d}"
+
+
+def intervalo_abaixo_da_referencia(s: EstadoSerie, minimo: int) -> list[int]:
+    """Números entre a referência e a nota conhecida mais antiga que nunca foram olhados (não são nota nem vago): sobram
+    quando a referência é trocada depois de um salto da numeração. Devolve o próximo intervalo, de cima para baixo, com no
+    máximo VAZIOS_ENTRE_REFERENCIAS números. Desiste depois de tantos números seguidos sem nota (o portal mostra o que
+    sobrou como não procurado) ou numa nota anterior ao teto de competências ("antiga"). Lacuna de até `minimo` números é ignorada."""
+    if not s.conhecidos:
+        return []
+    piso, vagos = min(s.conhecidos), set(s.vagos)
+    nota = n = int(s.referencia[25:34])
+    achado: list[int] = []
+    while n > piso and nota - n <= VAZIOS_ENTRE_REFERENCIAS and len(achado) < VAZIOS_ENTRE_REFERENCIAS:
+        n -= 1
+        if n not in s.conhecidos and n not in vagos:
+            achado.append(n)
+            continue
+        if len(achado) > minimo:
+            break
+        achado = []
+        if s.vagos_estado.get(str(n), {}).get("antiga"):
+            return []
+        if n in s.conhecidos:
+            nota = n
+        elif s.vagos_estado.get(str(n), {}).get("novo"):
+            return []  # o intervalo anterior ainda está sendo procurado
+    return achado if len(achado) > minimo else []
+
+
+def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolerancia: int = 5, hoje: date | None = None,
+              *, etapas: tuple[str, ...] = ("novas", "vagos", "ampliar")) -> None:
+    """Atualiza `s` com as notas novas da série. Uma Pausa no meio deixa `s` com o progresso até ali.
+    Etapas: "novas" (janela inicial e numeração nova), "vagos" (reconsultas) e "ampliar" (mais uma janela para trás)."""
+    ref = int(s.referencia[25:34])
+    hoje = hoje or hoje_fortaleza()
+    if "novas" in etapas:
+        s.consultados = set()
+    consultados = s.consultados
+    estado = s.vagos_estado
     vagos = set(s.vagos)
     antigos = set(s.vagos)
+
+    def registrar_intervalo(minimo: int) -> bool:
+        """Entra como vagos por consultar, que já têm cota, prazo e registro entre rodadas; sem nota, são números pulados."""
+        s.vagos = sorted(vagos)
+        entre = intervalo_abaixo_da_referencia(s, minimo)
+        n = ref
+        if ref_nova:  # nota informada dentro de um salto: os números dele abaixo dela são consultados de novo
+            while n - 1 in vagos:  # sem parar no que não teve resposta
+                n -= 1
+            entre = [*entre, *(v for v in range(n, ref) if estado.get(str(v), {}).get("salto"))]
+        vagos.update(entre)
+        s.vagos = sorted(vagos)
+        for n in entre:
+            estado[str(n)] = {"visto": hoje.isoformat(), "novo": True}
+        return bool(entre)
+
+    provisorios: list[tuple[int, bool, dict | None]] = []  # números pulados por resposta inconclusiva (desfeitos se o serviço caiu)
+    menor_seguro: list[int | None] = []
+
+    def desfazer_provisorios():
+        for n, era_vago, antes in reversed(provisorios):
+            if not era_vago:
+                vagos.discard(n)
+            if antes is None:
+                estado.pop(str(n), None)
+            else:
+                estado[str(n)] = antes
+        if menor_seguro:
+            s.menor_consultado = menor_seguro[0]
+        provisorios.clear()
+
+    def reabrir_vizinhos(numero: int):
+        """Nota achada dentro de um salto: as vizinhas podem ter chegado depois da consulta única delas. O registro fica
+        para a rodada seguinte, se esta for interrompida."""
+        for n in range(numero - tolerancia, numero + tolerancia + 1):
+            if estado.get(str(n), {}).get("salto"):
+                estado[str(n)] = {"visto": hoje.isoformat(), "novo": True}
 
     def provar(numero: int) -> bool:
         r = cliente.achar(s.referencia, s.serie, numero)
         consultados.add(numero)
         if r.chave:
+            cliente.inconclusivas = 0
+            provisorios.clear()
+            menor_seguro.clear()
             s.achadas[numero] = r.chave
             s.conhecidos.add(numero)
             vagos.discard(numero)
-            if numero in antigos:
+            reabrir_vizinhos(numero)
+            nunca_consultado = (estado.pop(str(numero), None) or {}).get("novo")
+            if nunca_consultado and r.chave[2:6] < competencia_mais_antiga(hoje):
+                estado[str(numero)] = {"antiga": True}  # daqui para baixo a busca do intervalo não continua
+                vagos.difference_update([n for n in vagos if n < numero and estado.get(str(n), {}).get("novo")])
+            if numero in antigos and not nunca_consultado:
                 s.reaproveitadas.add(numero)  # o emissor usou um número que estava vago
             return True
-        if r.cstat not in ("217", ""):
+        try:
+            inconclusiva = exigir_conclusiva(r, f"se o número {numero} da série {s.serie} existe", cliente)
+        except Inconclusiva:
+            desfazer_provisorios()
+            raise
+        if inconclusiva:
+            if not provisorios:
+                menor_seguro[:] = [s.menor_consultado]
+            provisorios.append((numero, numero in vagos, dict(estado[str(numero)]) if str(numero) in estado else None))
+        if not cliente.inconclusivas:  # a SVRS respondeu (este número ou a referência): o que foi pulado está confirmado
+            provisorios.clear()
+            menor_seguro.clear()
+        if r.cstat != "217":
             log.info("   NFC-e série %s nº %d: resposta %s %s", s.serie, numero, r.cstat, r.motivo[:80])
         vagos.add(numero)
+        e = estado.setdefault(str(numero), {"visto": hoje.isoformat()})
+        e.pop("novo", None)
+        if e.pop("salto", None):
+            e["visto"] = hoje.isoformat()
+        if inconclusiva:
+            e["inconclusiva"] = True
+            e.pop("encerrado", None)
+        else:
+            e.pop("inconclusiva", None)
+            e.pop("existe", None)
+            if r.cstat in EXISTE_COM_OUTRA_CHAVE:  # e a chave não veio na resposta
+                e["existe"] = True
+            e["ultima"] = hoje.isoformat()  # resposta de verdade: só volta amanhã. Inconclusiva: volta já na próxima rodada
         return False
 
     try:
-        if ref not in s.conhecidos:
+        ref_nova = ref not in s.conhecidos or ref in vagos  # "em vagos": o portal já gravou a nota do XML enviado
+        if "novas" in etapas:
+            # antes de qualquer consulta: uma pausa não pode apagar o aviso de que a referência é nova
+            registrar_intervalo(0 if ref_nova or ref > (s.maior_numero or ref) else tolerancia)
+        if ref_nova:
             s.achadas[ref] = s.referencia
             s.conhecidos.add(ref)
-        # 1. histórico para trás (só o que ainda não foi olhado)
-        menor = s.menor_consultado or ref
-        ate = max(1, ref - historico)
-        for numero in range(menor - 1, ate - 1, -1):
-            if numero not in s.conhecidos:
+            vagos.discard(ref)
+            estado.pop(str(ref), None)
+            reabrir_vizinhos(ref)
+
+        def para_tras(inicio: int, fim: int):
+            for numero in range(inicio, fim - 1, -1):
+                if numero not in s.conhecidos:
+                    provar(numero)
+                s.menor_consultado = numero
+                if numero in s.achadas and s.achadas[numero][2:6] < s.referencia[2:6]:
+                    s.mes_anterior = True
+
+        if "novas" in etapas:
+            menor = s.menor_consultado or ref
+            if ref < menor or (ref_nova and ref < (s.maior_numero or 0)):
+                # referência informada abaixo de um salto: a busca recomeça nela, sem percorrer o salto
+                numero, seguidos, seguinte = ref + 1, 0, min((n for n in s.conhecidos if n > ref), default=0)
+                while seguidos < tolerancia and numero < seguinte:
+                    seguidos = 0 if provar(numero) else seguidos + 1
+                    numero += 1
+                s.menor_consultado = menor = min(menor, ref)
+            # 1. histórico para trás (só o que ainda não foi olhado)
+            para_tras(menor - 1, max(1, ref - historico))
+            # 2. para a frente, do maior número conhecido (as notas novas vêm antes de qualquer reconsulta, para a cota
+            #    de consultas da rodada não acabar em número vago)
+            numero = max(s.conhecidos | {s.maior_numero or 0}) + 1
+            seguidos = 0
+            while seguidos < tolerancia:
+                seguidos = 0 if provar(numero) else seguidos + 1
+                numero += 1
+        if "vagos" in etapas:
+            # 3. números vagos pendentes de reconsulta (uma vez por dia, até o prazo). Os que a SEFAZ nunca respondeu vão
+            #    no fim e em rodízio, menos do que o bastante para parecer serviço fora do ar
+            mudos_da_rodada: list[int] | None = None
+            def ha_novos() -> bool:  # vizinhas de uma nota achada agora dentro de um salto
+                return any(e.get("novo") and int(n) in vagos and int(n) not in consultados | s.conhecidos for n, e in estado.items())
+            while mudos_da_rodada is None or registrar_intervalo(tolerancia) or ha_novos():
+                s.vagos = sorted(vagos)
+                fila = [n for n in vagos_a_reconsultar(s, hoje) if n not in consultados and n not in s.conhecidos]
+                mudos = [n for n in fila if estado.get(str(n), {}).get("inconclusiva")]
+                if mudos_da_rodada is None:
+                    mudos_da_rodada = janela_rodizio(mudos, LIMITE_INCONCLUSIVAS - 1)
+                novos = [n for n in reversed(fila) if estado.get(str(n), {}).get("novo")]  # de cima para baixo
+                for numero in [n for n in fila if n not in set(mudos) | set(novos)] + novos:
+                    if numero in vagos:
+                        provar(numero)
+            for numero in mudos_da_rodada:
                 provar(numero)
-            s.menor_consultado = numero
-        # 2. números vagos conferidos de novo
-        for numero in sorted(antigos):
-            if numero not in consultados and numero not in s.conhecidos:
-                provar(numero)
-        # 3. para a frente, do maior número conhecido
-        numero = max(s.conhecidos | {s.maior_numero or 0}) + 1
-        seguidos = 0
-        while seguidos < tolerancia:
-            seguidos = 0 if provar(numero) else seguidos + 1
-            numero += 1
+        # 4. quem limita o trabalho da rodada é a cota do cliente (Pausa), não o tamanho da competência
+        while "ampliar" in etapas and not historico_terminou(s, historico):
+            menor = s.menor_consultado or ref
+            para_tras(menor - 1, max(1, menor - historico))
     finally:
         topo = max(s.conhecidos) if s.conhecidos else None
         s.maior_numero = max(filter(None, [s.maior_numero, topo]), default=None)
         base = min(s.conhecidos) if s.conhecidos else 0
-        # vago é só o número sem nota no meio da faixa conhecida (depois do último é a numeração que ainda não chegou)
-        s.vagos = sorted(n for n in vagos if base < n < (s.maior_numero or 0))
+        # Vago é só o número sem nota no meio da faixa conhecida (depois do último é a numeração que ainda não chegou;
+        # antes da nota mais antiga é numeração anterior à série). Enquanto o histórico não terminou, a nota de baixo
+        # ainda pode aparecer: o número abaixo da menor nota achada até agora fica guardado, senão uma pausa o perderia.
+        historico_completo = historico_terminou(s, historico)
+        s.vagos = sorted(n for n in vagos - s.conhecidos  # a nota do XML enviado já está gravada
+                         if (not historico_completo or n > base or estado.get(str(n), {}).get("inconclusiva"))
+                         and n < (s.maior_numero or 0))
+        for chave_n in list(estado):
+            if int(chave_n) not in s.vagos and not estado[chave_n].get("antiga"):
+                del estado[chave_n]
+        for n in s.vagos:
+            e = estado.setdefault(str(n), {"visto": hoje.isoformat()})
+            visto = _data(e.get("visto")) or hoje
+            if not (e.get("inconclusiva") or e.get("novo") or e.get("salto")) and hoje > prazo_do_vago(visto):
+                e["encerrado"] = True
+        marcar_saltos(s, hoje)
+
+
+def descobrir_series(cliente: ClienteSvrs, series: list[EstadoSerie], historico: int, tolerancia: int) -> None:
+    """Primeiro as notas novas de todas as séries; depois as reconsultas; por último a busca para trás, começando pela
+    série menos adiantada (uma série com muitos números não gasta sozinha a cota das outras)."""
+    for etapa in ("novas", "vagos", "ampliar"):
+        ordem = series if etapa != "ampliar" else sorted(
+            series, key=lambda s: int(s.referencia[25:34]) - (s.menor_consultado or 0))
+        for s in ordem:
+            descobrir(cliente, s, historico, tolerancia, etapas=(etapa,))
 
 
 # ====================================================================== resultado
@@ -274,11 +602,6 @@ def _data_iso(texto: str) -> str:
     return f"{a}-{mes}-{d}T{h}:{mi}:{s or '00'}-03:00"
 
 
-def emissao_pela_chave(chave: str, autorizacao: str) -> str:
-    """Sem o PDF, a emissão é a data da autorização (o mês está também na chave)."""
-    return autorizacao or f"20{chave[2:4]}-{chave[4:6]}-01T12:00:00-03:00"
-
-
 def marcar_fora_da_sequencia(notas: list[NotaNfce]) -> None:
     """Número menor autorizado depois de um maior, na mesma série, nesta rodada: emitido fora da sequência."""
     por_serie: dict[str, list[NotaNfce]] = {}
@@ -286,7 +609,7 @@ def marcar_fora_da_sequencia(notas: list[NotaNfce]) -> None:
         if n.autorizacao:
             por_serie.setdefault(n.serie, []).append(n)
     for lista in por_serie.values():
-        lista.sort(key=lambda n: n.autorizacao)
+        lista.sort(key=lambda n: (n.autorizacao, n.numero))
         maior = 0
         for n in lista:
             if n.numero < maior:
@@ -325,7 +648,7 @@ def baixar_documentos(nota: NotaNfce, captcha, destino, contexto: ContextoArmaze
         xml, avisos = xi.montar_xml(dados, modelo)
         if avisos:
             log.info("   XML de importação da nº %d: %s", nota.numero, "; ".join(avisos))
-    mes = (nota.emissao or datetime.now(_FUSO).isoformat())[:7]
+    mes = nota.emissao[:7] or f"20{nota.chave[2:4]}-{nota.chave[4:6]}"
     if confirmar_reserva is not None:
         confirmar_reserva()
     with abrir_empresa(destino, contexto) as empresa:
@@ -369,8 +692,10 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
     conhecidos = empresa.get("conhecidos") or {}
     for s in empresa.get("series") or []:
         res.series.append(EstadoSerie(s["serie"], s["chave_referencia"], s.get("maior_numero"), s.get("menor_consultado"),
-                                      list(s.get("vagos") or []), set(int(n) for n in conhecidos.get(s["serie"], []))))
+                                      list(s.get("vagos") or []), set(int(n) for n in conhecidos.get(s["serie"], [])),
+                                      mes_anterior=s.get("mes_anterior"), vagos_estado=dict(s.get("vagos_estado") or {})))
     partes: list[str] = []
+    cliente.referencia = res.series[0].referencia if res.series else ""
     pedidas = {d["chave"]: d.get("pendente", False) for d in (empresa.get("situacao") or [])}
 
     def consultar_situacao(chave, *, pendente):
@@ -379,10 +704,15 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
             nota = res.notas.setdefault(chave, NotaNfce(chave))
             nota.situacao = "cancelada" if r.cstat in CANCELADA else "autorizada"
             nota.protocolo, nota.autorizacao = r.protocolo, r.recebimento
-            nota.emissao = emissao_pela_chave(chave, r.recebimento)
             nota.situacao_consultada = True
-        elif pendente:
-            res.notas.setdefault(chave, NotaNfce(chave)).situacao_consultada = True
+            cliente.inconclusivas = 0
+        else:
+            if exigir_conclusiva(r, f"a situação da chave {chave}", cliente):
+                return  # inconclusiva isolada: a chave continua pendente e volta na próxima rodada
+            if r.cstat not in SEM_NOTA:
+                log.warning("   NFC-e %s: a SVRS respondeu %s %s", chave, r.cstat, r.motivo[:80])
+            if pendente:
+                res.notas.setdefault(chave, NotaNfce(chave)).situacao_consultada = True
 
     try:
         # Finaliza primeiro as descobertas que ficaram pendentes antes de consumir a cota com novas buscas.
@@ -390,8 +720,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
             if pendente:
                 consultar_situacao(chave, pendente=True)
         try:
-            for s in res.series:
-                descobrir(cliente, s, int(opcoes.get("historico", 300)), int(opcoes.get("tolerancia", 5)))
+            descobrir_series(cliente, res.series, int(opcoes.get("historico", 300)), int(opcoes.get("tolerancia", 5)))
         finally:
             # O cursor da série e cada chave descoberta seguem juntos, mesmo sem protocolo consultado.
             for s in res.series:
@@ -400,6 +729,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
         for chave in dict.fromkeys([c for s in res.series for c in s.achadas.values()] + list(pedidas)):
             if not pedidas.get(chave):
                 consultar_situacao(chave, pendente=chave in res.notas)
+        confirmar_fim(cliente)
         res.reconsultado = bool(empresa.get("reconsultar"))
     except Pausa as e:
         partes.append(f"parou: {e}")
@@ -429,7 +759,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
                                      if d["chave"] not in res.notas))
             feitas, problemas = 0, []
             limite = int(opcoes.get("documentos_por_rodada", 30))
-            for chave in list(fila)[:limite]:
+            for chave in janela_rodizio(list(fila), limite, opcoes.get("rodizio")):
                 nota = res.notas.setdefault(chave, NotaNfce(chave, situacao="autorizada"))
                 try:
                     contexto = ContextoArmazenamento("portal", empresa["org_id"], "nfce_monitor", "cnpj",

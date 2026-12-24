@@ -106,6 +106,15 @@ export async function salvarEmitidas(_: EstadoEmitidas, form: FormData): Promise
         natureza: r.lido!.natureza.slice(0, 120), xml: r.xml,
       })), { onConflict: "org_id,chave", ignoreDuplicates: true });
       if (erroNotas) return { erro: `As séries foram salvas, mas o XML não entrou na listagem: ${erroNotas.message}` };
+      // a nota que o robô já tinha achado, ainda sem arquivo, também recebe o XML enviado
+      for (const r of comXml) {
+        const { error: erroXml } = await db.from("xml_nfe_emit_notas").update({
+          xml: r.xml, valor: r.lido!.valor, ...(r.lido!.emissao ? { emissao: r.lido!.emissao, emissao_estimada: false } : {}),
+          destinatario_doc: r.lido!.destinatarioDoc, destinatario_nome: r.lido!.destinatarioNome.slice(0, 120),
+          natureza: r.lido!.natureza.slice(0, 120),
+        }).eq("org_id", orgId).eq("chave", r.chave).eq("arquivos", false).is("xml", null);
+        if (erroXml) return { erro: `As séries foram salvas, mas o XML não entrou na listagem: ${erroXml.message}` };
+      }
     }
   }
   revalidar(salvo.id);

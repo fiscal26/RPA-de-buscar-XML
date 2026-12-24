@@ -11,6 +11,7 @@ import { normalizarDocumento, normalizarIe } from "@/lib/documentos";
 import { IDS_TIPOS } from "@/lib/xml";
 import { carregarSelecaoSefaz } from "@/lib/cadastro-sefaz";
 import { corrigirNome } from "@/lib/nomes";
+import { criarPedido, pedidosAtuais, repetirSeCruzar, type PedidosDaPrevia } from "@/lib/pedido";
 
 /** Empresa da conferência (sem senha nenhuma: as senhas vão à parte, cifradas, por login). */
 export type ItemAgendamento = {
@@ -21,7 +22,7 @@ export type ItemAgendamento = {
 /** Login do contador. Vai e volta do navegador SEM a senha em texto: só a versão cifrada. */
 export type AcessoAgendamento = { login: string; senhaCifrada: string | null; cadastrado: boolean };
 
-export type Previa = {
+export type Previa = PedidosDaPrevia & {
   erro?: string;
   ok?: string;
   fonte?: "cadastro"; empresasIds?: string[];
@@ -65,7 +66,7 @@ export async function prepararAgendamento(_: Previa | undefined, form: FormData)
     const selecao=await carregarSelecaoSefaz(supabase,orgId,ids);
     if("erro" in selecao)return {erro:selecao.erro};
     const {empresas,logins:porId}=selecao;
-    return {fonte:"cadastro",empresasIds:ids,itens:empresas.map((e)=>({ie:e.ie,nome:e.nome,cnpj:e.cnpj,codigo:e.codigo,filial:e.filial,login:porId.get(e.acesso_id!)!,tipos:e.tipos,linha:0,cadastrada:true})),acessos:[...new Set(empresas.map((e)=>porId.get(e.acesso_id!)!))].map((login)=>({login,senhaCifrada:null,cadastrado:true})),erros:[],avisos:[],nomeArquivo:"Empresas cadastradas",orgId,competencia,competenciaFinal,executarEm};
+    return {fonte:"cadastro",empresasIds:ids,itens:empresas.map((e)=>({ie:e.ie,nome:e.nome,cnpj:e.cnpj,codigo:e.codigo,filial:e.filial,login:porId.get(e.acesso_id!)!,tipos:e.tipos,linha:0,cadastrada:true})),acessos:[...new Set(empresas.map((e)=>porId.get(e.acesso_id!)!))].map((login)=>({login,senhaCifrada:null,cadastrado:true})),erros:[],avisos:[],nomeArquivo:"Empresas cadastradas",orgId,competencia,competenciaFinal,executarEm,atuais:await pedidosAtuais(supabase,orgId,executarEm)};
   }
   if (!(arquivo instanceof File) || arquivo.size === 0) return { erro: "Escolha a planilha das empresas (.xlsx ou .csv)." };
   let leitura;
@@ -112,7 +113,8 @@ export async function prepararAgendamento(_: Previa | undefined, form: FormData)
   } catch (e) {
     return { erro: (e as Error).message };
   }
-  return { itens, acessos, erros, avisos, nomeArquivo: arquivo.name, orgId, competencia, competenciaFinal, executarEm };
+  return { itens, acessos, erros, avisos, nomeArquivo: arquivo.name, orgId, competencia, competenciaFinal, executarEm,
+    atuais: await pedidosAtuais(supabase, orgId, executarEm) };
 }
 
 const SENHA_CIFRADA = /^v1:[A-Za-z0-9+/=]{100,2000}$/;
@@ -134,9 +136,10 @@ export async function confirmarAgendamento(previa: Previa): Promise<Previa> {
     const selecao=await carregarSelecaoSefaz(supabase,orgId,previa.empresasIds??[]);
     if("erro" in selecao)return {erro:selecao.erro};
     // Relê os cadastros na confirmação; não recria empresas removidas nem altera acessos.
-    const r=await db.rpc("xml_agendar_periodo",{p_org:orgId,p_criado_por:user.id,p_inicio:`${competencia}-01`,p_fim:`${competenciaFinal}-01`,p_executar:executarEm,p_origem:"sefaz",p_nome:"Empresas cadastradas",p_empresas:selecao.empresas.map((e)=>({id:e.id,tipos:e.tipos})),p_certificado:null});
-    if(r.error)return {erro:"Não foi possível agendar as empresas selecionadas. Confira os cadastros e tente novamente."};
-    const ids=(r.data??[]) as string[];
+    const r = await criarPedido(db, { orgId, usuario: user.id, competencia, competenciaFinal, executarEm, origem: "sefaz",
+      nome: "Empresas cadastradas", empresas: selecao.empresas.map((e) => ({ id: e.id, tipos: e.tipos })) }, previa);
+    if ("erro" in r) return r;
+    const { ids } = r;
     revalidatePath("/painel/agendamentos");
     return {ok:`${ids.length} competências agendadas para ${selecao.empresas.length} empresas.`,agendamentoId:ids[0],agendamentoIds:ids,competenciasAgendadas:competenciasPeriodo(competencia,competenciaFinal)};
   }
@@ -181,22 +184,23 @@ export async function confirmarAgendamento(previa: Previa): Promise<Previa> {
   const idPorIe = new Map((empresasDb ?? []).map((e) => [e.ie as string, e.id as string]));
 
   // 3) agendamento e uma tarefa por empresa
-  const { data: ids, error } = await db.rpc("xml_agendar_periodo", {
-    p_org: orgId, p_criado_por: user.id, p_inicio: `${competencia}-01`, p_fim: `${competenciaFinal}-01`,
-    p_executar: executarEm, p_origem: "sefaz", p_nome: previa.nomeArquivo ?? "",
-    p_empresas: empresas.map((e) => ({ id: idPorIe.get(e.ie), tipos: e.tipos })),
-    p_certificado: null,
-  });
-  if (error) return { erro: `Não consegui agendar o período: ${error.message}` };
-  const agendamentoIds = (ids ?? []) as string[];
+  const r = await criarPedido(db, { orgId, usuario: user.id, competencia, competenciaFinal, executarEm, origem: "sefaz",
+    nome: previa.nomeArquivo ?? "", empresas: empresas.map((e) => ({ id: idPorIe.get(e.ie), tipos: e.tipos })) }, previa);
+  if ("erro" in r) return r;
+  const agendamentoIds = r.ids;
   revalidatePath("/painel/agendamentos");
   revalidatePath("/painel/empresas");
   return { ok: `${agendamentoIds.length} ${agendamentoIds.length === 1 ? "competência agendada" : "competências agendadas"} para ${empresas.length} ${empresas.length === 1 ? "empresa" : "empresas"}.`, agendamentoId: agendamentoIds[0], agendamentoIds, competenciasAgendadas: competenciasPeriodo(competencia, competenciaFinal) };
 }
 
-export async function cancelarAgendamento(id: string) {
+export type EstadoCancelar = { erro?: string } | undefined;
+
+export async function cancelarAgendamento(_: EstadoCancelar, form: FormData): Promise<EstadoCancelar> {
   const { supabase } = await contexto();
-  await supabase.rpc("xml_cancelar_agendamento", { p_id: id });
+  const id = String(form.get("agendamento") ?? "");
+  if (!/^[\da-f-]{36}$/i.test(id)) return { erro: "Agendamento inválido." };
+  const { error } = await repetirSeCruzar(() => supabase.rpc("xml_cancelar_agendamento", { p_id: id }));
+  if (error) return { erro: "Não foi possível cancelar. O agendamento continua como estava. Tente de novo." };
   revalidatePath(`/painel/agendamentos/${id}`);
   revalidatePath("/painel/agendamentos");
 }

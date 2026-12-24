@@ -12,7 +12,7 @@ export default function AbasNfe({ atual }: { atual: "recebidas" | "emitidas" }) 
       {abas.map((a) => (
         <Link key={a.id} href={a.href} className="aba-nfe" aria-current={a.id === atual ? "page" : undefined}>
           <span className="aba-nfe-icone"><Icone nome={a.icone} tamanho={18} /></span>
-          <span className="aba-nfe-texto"><strong>{a.titulo}</strong><small>{a.texto}</small></span>
+          <span className="aba-nfe-texto"><strong>{a.titulo}{a.id === "emitidas" && <span className="selo-beta" title="Em teste: confira os totais">Beta</span>}</strong><small>{a.texto}</small></span>
           <span className="aba-nfe-marca" aria-hidden="true" />
         </Link>
       ))}

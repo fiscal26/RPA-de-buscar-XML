@@ -1,5 +1,9 @@
 # Handoff: LotiVisse XML (robô de XML + portal)
 
+> **Para retomar a V1.1, leia [STATE.md](STATE.md).** A sequência M01–M09 e as regras de revisão da V1.1 substituem o roteiro de trabalho deste registro histórico. Os IDs, as provas e as pendências continuam disponíveis.
+
+> Atualização de 23/12/2026 — [continuidade do PR #78 para Claude e equipe](docs/engineering/HANDOFF-CLAUDE-PR78.md). O texto abaixo registra a situação anterior.
+
 Situação em 14/11/2026. Este documento resume a conversa "Robô de busca XML Sefaz/PB" para quem continuar
 o trabalho (pessoa ou nova sessão do Claude).
 

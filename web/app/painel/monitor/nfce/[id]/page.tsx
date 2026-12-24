@@ -5,10 +5,13 @@ import Icone from "@/components/Icones";
 import BotaoRemover from "../../../empresas/BotaoRemover";
 import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
-import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce } from "@/lib/nfce-dados";
+import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce, avisosDaNumeracao, carregarSaltos } from "@/lib/nfce-dados";
 import { SITUACAO_EMPRESA_NFCE, competenciaBR, limitesMes, mesAnterior, mesDe, reais, resumir } from "@/lib/nfce";
+import { classificarVagos, hojeBR, parcialAteNumero, rotuloVagos, vagosQueExistem, vagosSemResposta } from "@/lib/vagos";
 import { consultarAgoraNfce, reconsultarNfce, removerNfce } from "../actions";
 import AdicionarNfce from "../AdicionarNfce";
+import IntervalosSerie from "../../IntervalosSerie";
+import SaltosSerie from "../../SaltosSerie";
 import TabelaNotasNfce from "./TabelaNotasNfce";
 import MensagemRobo from "@/components/ui/MensagemRobo";
 
@@ -34,9 +37,12 @@ export default async function NotasNfce({ params, searchParams }: {
   const serie = (filtros.serie ?? "").replace(/\D/g, "").slice(0, 3);
   const termo = (filtros.q ?? "").trim().slice(0, 60);
 
-  const [{ dados: empresas }, todas, series] = await Promise.all([
+  const [{ dados: empresas }, todas, series, saltos] = await Promise.all([
     carregarEmpresasNfce(supabase), carregarNotasNfce(supabase, de, ate, empresa), carregarSeriesNfce(supabase, empresa.id),
+    carregarSaltos(supabase, empresa.id),
   ]);
+  const mesmoMes = de.slice(0, 7) === ate.slice(0, 7);
+  const avisos = mesmoMes ? await avisosDaNumeracao(supabase, "xml_nfce_notas", empresa, de, series, todas) : {};
   todas.sort((a, b) => (b.emissao ?? "").localeCompare(a.emissao ?? "") || b.numero - a.numero);
   const digitos = termo.replace(/\D/g, "");
   const notas = todas.filter((n) => (!status || n.situacao === status) && (!serie || Number(n.serie) === Number(serie))
@@ -45,7 +51,6 @@ export default async function NotasNfce({ params, searchParams }: {
   const r = resumir(notas);
   const s = SITUACAO_EMPRESA_NFCE[empresa.status] ?? SITUACAO_EMPRESA_NFCE.fila;
   const mesDoFiltro = de.slice(0, 7);
-  const mesmoMes = mesDoFiltro === ate.slice(0, 7);
   const autorizadas = todas.filter((n) => n.situacao === "autorizada");
   const prontos = autorizadas.filter((n) => n.xml_pronto).length;
   const aConferir = autorizadas.length - prontos;
@@ -138,16 +143,33 @@ export default async function NotasNfce({ params, searchParams }: {
           <span key={x.serie} className="cobertura-serie">
             Série <strong>{x.serie}</strong>
             {x.maior_numero ? <> até o nº <strong>{x.maior_numero}</strong></> : " aguardando a primeira consulta"}
-            {x.vagos.length > 0 && (
-              <details className="detalhe-vago">
-                <summary className="status st-alerta">{x.vagos.length === 1 ? `nº ${x.vagos[0]} vago` : `${x.vagos.length} números vagos`}</summary>
-                <div className="menu-suspenso texto-vago">
-                  <p><strong>Série {x.serie}:</strong> {x.vagos.slice(0, 30).join(", ")}{x.vagos.length > 30 ? "…" : ""}</p>
-                  <p className="suave">A SEFAZ respondeu que estes números não existem. Costuma ser nota rejeitada e número pulado: o emitente deve
-                    inutilizar o número (confira no emissor ou na EFD, C100 com COD_SIT 05). O robô confere de novo a cada consulta.</p>
-                </div>
-              </details>
-            )}
+            <IntervalosSerie aviso={avisos[x.serie]} />
+            <SaltosSerie saltos={saltos} serie={x.serie} />
+            {mesmoMes && (() => {
+              const numeros = todas.filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero);
+              const ate_ = parcialAteNumero(x.menor_consultado, numeros);
+              return ate_ ? <span className="status st-alerta" title="A leitura da numeração ainda não chegou ao começo da competência. Só avisa: o robô continua de onde parou.">
+                competência parcial até o nº {ate_}</span> : null;
+            })()}
+            {(() => {
+              const sem = vagosSemResposta(x.vagos, x.vagos_estado, hojeBR()), existem = vagosQueExistem(x.vagos, x.vagos_estado);
+              const { pendentes, encerrados } = classificarVagos(x.vagos.filter((n) => !sem.includes(n) && !existem.includes(n)), x.vagos_estado, hojeBR());
+              if (!sem.length && !existem.length && !pendentes.length && !encerrados.length) return null;
+              return (
+                <details className="detalhe-vago">
+                  <summary className="status st-alerta">{rotuloVagos(pendentes, encerrados, sem, existem)}</summary>
+                  <div className="menu-suspenso texto-vago">
+                    {pendentes.length > 0 && <p><strong>Série {x.serie}, pendentes de reconsulta:</strong> {pendentes.slice(0, 30).join(", ")}{pendentes.length > 30 ? "…" : ""}</p>}
+                    {encerrados.length > 0 && <p><strong>Série {x.serie}, encerrados:</strong> {encerrados.slice(0, 30).join(", ")}{encerrados.length > 30 ? "…" : ""}</p>}
+                    {existem.length > 0 && <p><strong>Série {x.serie}, com nota sem chave:</strong> {existem.slice(0, 30).join(", ")}{existem.length > 30 ? "…" : ""}. A SEFAZ informou que a nota existe, mas não a chave dela. Informe a chave como nota de referência.</p>}
+                    {sem.length > 0 && <p><strong>Série {x.serie}, sem resposta da SEFAZ:</strong> {sem.slice(0, 30).join(", ")}{sem.length > 30 ? "…" : ""}. A nota pode existir: confira no emissor ou na EFD.</p>}
+                    {pendentes.length + encerrados.length > 0 && <p className="suave">A SEFAZ respondeu que os números pendentes e encerrados não existem. Costuma ser nota rejeitada e número pulado: o emitente deve
+                      inutilizar o número (confira no emissor ou na EFD, C100 com COD_SIT 05). O robô confere uma vez por dia até o fim da competência
+                      (visto nos dias 29 a 31, até o dia 2 do mês seguinte); depois o número fica encerrado.</p>}
+                  </div>
+                </details>
+              );
+            })()}
           </span>
         )) : <span className="suave">As séries aparecem depois da primeira consulta.</span>}
         {reaproveitadas.length > 0 && (
