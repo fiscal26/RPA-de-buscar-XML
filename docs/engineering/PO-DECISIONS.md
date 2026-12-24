@@ -62,3 +62,23 @@ Um trecho da mensagem de PO-78-09/10 sem relação com o
 projeto (frase sobre uma comissão de segurança de outro país, aparentemente resto de ditado) foi desconsiderado.
 
 PO-78-P2 foi respondida em PO-78-36. PO-78-P1 foi respondida em PO-78-22. A implementação e o ensaio da reconciliação no destino permanecem em RV78-11 e V1-B05.
+
+## V1.1 · Questões para a próxima sessão com a PO
+
+**Quem encaminha.** Claude consulta a PO na sessão em que ela estiver presente e registra aqui a resposta. Não há confirmação de que as questões pendentes já tenham sido apresentadas. Consultar a [rotina de mudança de direção](ENGINEERING-GUIDELINES.md) e o [modelo de decisão](../../.github/ISSUE_TEMPLATE/decisao-po.md).
+
+### Q-V11-01 · Retomada após liberação
+
+**Pendente de confirmação explícita · 24/12/2026 · M05.** Complementa PO-78-32. A resposta registrada aceitou parar ou cancelar o que está em andamento. A engenharia escolheu preservar a fila. O responsável pelo projeto orientou cancelar as coletas pendentes e em andamento, entregar o que já foi coletado após a liberação e exigir novo pedido para o restante (opção B). Essa orientação é distinta da resposta da PO. A prova local registrou uma reserva após a liberação, sem novo pedido.
+
+**Pergunta à PO.** Um escritório foi suspenso com um arquivo já coletado, uma coleta em andamento e outra aguardando. Ao liberar, o arquivo guardado deve seguir para o Drive. O que deve acontecer com as duas coletas incompletas?
+
+- **A.** Retomar automaticamente os pedidos preservados. Evita refazer pedidos e pode iniciar consultas fiscais sem nova ação do usuário. É a regra implementada hoje.
+- **B.** Manter as coletas canceladas e exigir novo pedido. Evita consulta inesperada e exige uma ação para completar o trabalho.
+- Se a regra diferir entre a fila e o trabalho em andamento, explicitar cada caso, inclusive a repetição automática das 22h.
+
+Recomendação para a consulta — opção B, para que o escritório controle a volta das consultas. Antes da suspensão, a confirmação deve explicar o efeito sobre a fila inteira e o destino dos arquivos coletados. Até a resposta, manter a regra vigente e a indicação da escolha técnica. Não bloquear a modelagem de M02–M03. Se mudar, revisar o banco, a fila, a confirmação na tela, a comunicação no portal, as provas de retomada e o tratamento de pedidos anteriores. Registrar uma nova entrada com referência a PO-78-32 e a esta pergunta.
+
+### Como registrar uma mudança
+
+Manter o ID anterior e acrescentar um novo registro com fonte, data, pergunta, resposta fiel e regra interpretada. Dizer o que foi substituído, por qual motivo, a partir de quando, quais correções e testes mudam, quem implementa e onde ficou a prova. Vincular o PR e atualizar STATE. Se faltar resposta, manter pendente. PO-78-36 já definiu o aviso de PDF refeito somente no portal. Não reabrir essa escolha sem informação nova.
