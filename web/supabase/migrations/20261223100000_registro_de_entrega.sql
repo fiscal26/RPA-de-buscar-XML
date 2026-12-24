@@ -50,13 +50,15 @@ create policy xml_entrega_tarefas_ler on public.xml_entrega_tarefas for select t
 revoke all on public.xml_entregas, public.xml_entrega_tarefas from public, anon, authenticated, service_role;
 grant select on public.xml_entregas, public.xml_entrega_tarefas to authenticated, service_role;
 
--- Agendamento ou tarefa apagados: a entrega que ninguém mais exige não fica pendente para sempre
+-- Agendamento ou tarefa apagados: a entrega que nenhuma tarefa em entrega exige não fica pendente para sempre, senão segura
+-- a fila da competência (a tarefa cancelada ou terminada que também a trouxe não vai enviar mais nada)
 create or replace function public.xml_entregas_sem_tarefa() returns trigger
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
   update public.xml_entregas e set estado = 'cancelada', motivo = 'sem_tarefa'
    where e.id in (select r.entrega_id from removidas r) and e.estado in ('pendente', 'conflito')
-     and not exists (select 1 from public.xml_entrega_tarefas v where v.entrega_id = e.id);
+     and not exists (select 1 from public.xml_entrega_tarefas v join public.xml_tarefas t on t.id = v.tarefa_id
+                      where v.entrega_id = e.id and t.status = 'entregando');
   return null;
 end $$;
 drop trigger if exists xml_entregas_sem_tarefa on public.xml_entrega_tarefas;

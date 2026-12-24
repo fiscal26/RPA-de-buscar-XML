@@ -146,18 +146,14 @@ def test_pedido_registrado_antes_da_troca_vai_inteiro_para_a_pasta_nova(cena):
     assert set(cena.vista()) == {"a.zip"} and cena.tarefa(t)["status"] == "concluido"
 
 
-@pytest.mark.parametrize("quebra, mensagem", [("sem_pasta", entrega_drive.SEM_PASTA), ("original", entrega_drive.LOCAL_MUDOU),
+@pytest.mark.parametrize("quebra, mensagem", [("sem_pasta", entrega_drive.SEM_PASTA),
                                               ("drive", entrega_drive.FALHA), ("defeito", entrega_drive.FALHA)])
 def test_o_que_impede_a_entrega_aparece_na_tarefa_e_depois_ela_termina(cena, monkeypatch, quebra, mensagem):
     cena.rota("preparando", "nova")
     t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])
-    [arquivo] = [p for p in cena.amb.raiz.rglob("a.zip")]
-    dados = arquivo.read_bytes()
     with monkeypatch.context() as m:
         if quebra == "sem_pasta":
             cena.amb.sql("delete from xml_pastas_entrega")
-        elif quebra == "original":
-            arquivo.unlink()
         else:
             def falhar(*a):
                 raise OSError("fora do ar") if quebra == "drive" else RuntimeError("defeito")
@@ -165,7 +161,6 @@ def test_o_que_impede_a_entrega_aparece_na_tarefa_e_depois_ela_termina(cena, mon
         cena.passada()
         assert (cena.tarefa(t)["status"], cena.tarefa(t)["mensagem"]) == ("entregando", mensagem)
         assert cena.amb.publicador._espera, "espera cada vez mais, sem insistir a cada 15 segundos"
-    arquivo.write_bytes(dados)
     cena.amb.sql(f"insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('{A}','{IE}','7','Padaria') on conflict do nothing")
     cena.passada()
     assert cena.tarefa(t)["status"] == "concluido" and set(cena.vista()) == {"a.zip"}
@@ -268,39 +263,64 @@ def _entregas(cena):
     return json.loads(cena.amb.sql("select coalesce(json_object_agg(reverse(split_part(reverse(caminho), '/', 1)) || ' ' || left(md5, 4), estado), '{}') from xml_entregas"))
 
 
-def test_arquivo_que_sumiu_da_vps_nao_segura_os_outros_nem_o_novo_pedido(cena):
+PERDIDO = "Um arquivo coletado se perdeu antes de chegar ao Drive. Peça esta competência de novo."
+
+
+def _some(cena, nome):
+    [a] = cena.amb.raiz.rglob(nome)
+    a.unlink()
+
+
+def test_arquivo_que_sumiu_da_vps_nao_segura_os_outros_e_encerra_o_pedido(cena):
     cena.rota("preparando", "nova")
     t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1))), ("b.zip", zipar(cena.nota(2)))], certidao=[("Certidão.pdf", b"%PDF-c")])
-    [b] = cena.amb.raiz.rglob("b.zip")
-    b.unlink()
+    _some(cena, "b.zip")
     cena.passada()
     assert set(cena.vista()) == {"a.zip", "Documentos/Certidão.pdf"}
     fim = cena.tarefa(t)
-    assert (fim["status"], fim["mensagem"], sorted(_entregas(cena).values())) == (
-        "entregando", entrega_drive.LOCAL_MUDOU, ["confirmada", "confirmada", "conflito"])
-    assert fim["detalhes"]["nfe_saida"]["mensagem"] == entrega_drive.LOCAL_MUDOU
-    # repetir o que falta não devolve o que o escritório apagou depois da entrega
+    assert (fim["status"], fim["mensagem"], sorted(_entregas(cena).values()), cena.fila()) == (
+        "erro", PERDIDO, ["cancelada", "confirmada", "confirmada"], []), "nada fica tentando para sempre"
+    assert (fim["detalhes"]["nfe_saida"]["situacao"], fim["detalhes"]["nfe_saida"]["mensagem"]) == ("erro", PERDIDO)
+    # o que o escritório apagar depois da entrega não volta sozinho
     cena.drive.f[cena.drive.achar("a.zip")]["lixeira"] = True
     cena.passada()
-    assert set(cena.vista()) == {"Documentos/Certidão.pdf"} and cena.tarefa(t)["mensagem"] == entrega_drive.LOCAL_MUDOU
-    # o que a mensagem pede funciona: a fila reserva a coleta nova, que traz o arquivo do pedido anterior
+    assert set(cena.vista()) == {"Documentos/Certidão.pdf"}
+    # o que a mensagem pede funciona, e a pasta não diz que faltou nota
     _dias_depois(cena)
-    novo = cena.coletar(nfe_saida=[("b.zip", zipar(cena.nota(2), cena.nota(3)))])
-    for _ in range(3):  # o pedido antigo espera o novo entregar e sai da fila na volta seguinte
-        cena.passada()
-    assert (cena.tarefa(novo)["status"], cena.tarefa(t)["status"], cena.fila()) == ("concluido", "concluido", [])
-    assert {"b.zip", "Documentos/Certidão.pdf"} <= set(cena.vista()) and "a.zip" not in cena.vista()
+    novo = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1))), ("b.zip", zipar(cena.nota(2), cena.nota(3)))])
+    cena.passada()
+    assert (cena.tarefa(novo)["status"], cena.fila()) == ("concluido", [])
+    assert set(cena.vista()) == {"a.zip", "b.zip", "Documentos/Certidão.pdf"}
 
 
 def test_pedido_que_so_tinha_o_arquivo_sumido_tambem_solta_a_fila(cena):
     cena.rota("preparando", "nova")
     t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])
-    [a] = cena.amb.raiz.rglob("a.zip")
-    a.unlink()
+    _some(cena, "a.zip")
     cena.passada()
-    assert list(_entregas(cena).values()) == ["conflito"] and cena.tarefa(t)["mensagem"] == entrega_drive.LOCAL_MUDOU
+    assert (cena.tarefa(t)["status"], list(_entregas(cena).values()), cena.fila()) == ("erro", ["cancelada"], [])
     _dias_depois(cena)
-    cena.coletar(nfe_saida=[("b.zip", zipar(cena.nota(1)))])
+    novo = cena.coletar(nfe_saida=[("b.zip", zipar(cena.nota(1)))])
+    cena.passada()
+    assert (cena.tarefa(novo)["status"], set(cena.vista())) == ("concluido", {"b.zip"})
+
+
+def test_sumiu_e_o_pedido_seguinte_foi_cancelado_a_competencia_segue_livre(cena):
+    """R1 da revisão: o pedido antigo ficava tentando para sempre e ninguém conseguia coletar a competência."""
+    cena.rota("preparando", "nova")
+    cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1))), ("b.zip", zipar(cena.nota(2)))])
+    _some(cena, "b.zip")
+    cena.passada()
+    _dias_depois(cena)
+    outro = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1))), ("b.zip", zipar(cena.nota(2), cena.nota(3)))])
+    cena.amb.sql(f"select xml_cancelar_agendamento(agendamento_id) from xml_tarefas where id='{outro['id']}'")
+    cena.passada()
+    assert (cena.tarefa(outro)["status"], cena.fila()) == ("cancelado", [])
+    assert "pendente" not in _entregas(cena).values() and "conflito" not in _entregas(cena).values()
+    _dias_depois(cena)
+    novo = cena.coletar(nfe_saida=[("b.zip", zipar(cena.nota(2), cena.nota(3)))])
+    cena.passada()
+    assert cena.tarefa(novo)["status"] == "concluido"
 
 
 @pytest.mark.parametrize("fim", ["cancelado", "excluido"])

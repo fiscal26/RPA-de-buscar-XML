@@ -265,19 +265,13 @@ class EntregaDrive:
             if pedido['destino'] != self.destino:
                 aviso = DESTINO_MUDOU
             else:
-                feitos = set(pedido.get('na_pasta', []))
-                recebidos = [(tipo, relativo, md5) for relativo, md5, tipo in self._a_entregar(pedido, feitos)]
+                recebidos = [(tipo, relativo, md5) for relativo, md5, tipo in self._a_entregar(pedido, set())]
                 arquivos = self._pasta(banco).entregar({**escopo, **tarefa}, escopo['data_inicio'][:7], recebidos)
-                presentes = {c for c, a in arquivos.items() if a['estado'] != 'ausente'}
-                if not banco.entrega_encerrar(tarefa, arquivos):
-                    aviso = OCUPADA
-                elif len(presentes) == len(arquivos):
+                if banco.entrega_encerrar(tarefa, arquivos):  # com arquivo que sumiu, o banco encerra o pedido com erro
                     caminho.unlink(missing_ok=True)
                     self._espera.pop(caminho.name, None)
                     return
-                else:  # as próximas voltas só procuram o que sumiu: o resto já foi, e o que o escritório apagar depois não volta
-                    aviso, pedido['na_pasta'] = LOCAL_MUDOU, sorted(feitos | presentes)
-                    gravar_json_atomico(caminho, pedido)
+                aviso = OCUPADA
         except Pendente as erro:
             log.warning('Entrega %s pela pasta: %s', tarefa['id'], erro)
             aviso = {'ocupado': OCUPADA, 'sem_pasta': SEM_PASTA, 'original_ausente': LOCAL_MUDOU}.get(erro.motivo, FALHA)

@@ -123,24 +123,52 @@ test("arquivo registrado de novo com outro conteúdo não é dado como entregue 
   assert.deepEqual([await status(T1), await status(T2), await estados()], ["concluido", "entregando", { 1: "confirmada", mei: "confirmada" }]);
 });
 
-test("arquivo que sumiu da VPS: os outros são entregues, o pedido espera e a coleta nova o encerra", async () => {
+const PERDIDO = "Um arquivo coletado se perdeu antes de chegar ao Drive. Peça esta competência de novo.";
+const ligados = async (t) => um("select count(*)::int from xml_entrega_tarefas where tarefa_id=$1", [t]);
+test("arquivo que sumiu da VPS: os outros são entregues e o pedido termina com erro, sem ficar tentando", async () => {
   await ligar();
   await registrar(T1, [arq(1), arq(2)]);
   assert.equal(await encerrar(T1, { "acervo/2": null }), false, "o robô precisa dizer o que houve com cada um");
   assert.equal(await encerrar(T1, como(2, "ausente")), true);
-  assert.deepEqual([await status(T1), await estados()], ["entregando", { 1: "confirmada", 2: "conflito" }]);
-  assert.equal(await um("select motivo from xml_entregas where estado='conflito'"), "arquivo_local_indisponivel");
-  // nas voltas seguintes o robô só fala do que falta; o arquivo que reapareceu é entregue
-  assert.equal(await encerrar(T1, { "acervo/1": null, ...como(2, "ausente") }), true);
-  assert.equal(await status(T1), "entregando");
-  await registrar(T2, [arq(2, 9)]);
-  assert.equal(await encerrar(T1, { "acervo/1": null, ...como(2, "ausente") }), false, "o conteúdo novo é do outro pedido e não vira conflito");
-  assert.deepEqual(await estados(), { 1: "confirmada", 2: "pendente" });
+  assert.deepEqual([await status(T1), await estados()], ["erro", { 1: "confirmada" }]);
+  assert.equal(await um("select mensagem from xml_tarefas where id=$1", [T1]), PERDIDO);
+  assert.deepEqual((await um("select detalhes->'nfe_saida' from xml_tarefas where id=$1", [T1])).situacao, "erro");
+  // não é um pedido cancelado: se o arquivo reaparecer, a pasta ainda pode começar com ele
+  assert.equal(await um("select motivo from xml_entregas where estado='cancelada'"), "arquivo_local_indisponivel");
+  assert.equal(await encerrar(T1, como(2, "ausente")), true, "resposta perdida: repetir dá o mesmo resultado");
+  assert.equal(await status(T1), "erro");
+  await registrar(T2, [arq(2)]);
   assert.equal(await encerrar(T2), true);
-  await um("select xml_entrega_anotar($1,$2,'x')", [T1, TENT]);
-  assert.deepEqual([await status(T1), await status(T2)], ["concluido", "concluido"]);
+  assert.deepEqual([await status(T2), await estados()], ["concluido", { 1: "confirmada", 2: "confirmada" }]);
+});
+test("sumiu e já foi coletado de novo: o pedido antigo termina e o novo segue dono do arquivo", async () => {
+  await ligar();
+  await registrar(T1, [arq(1), arq(2)]);
+  await registrar(T2, [arq(2, 9)]);
+  assert.equal(await encerrar(T1, como(2, "ausente")), true, "o md5 é o que o pedido antigo esperava");
+  assert.deepEqual([await status(T1), await status(T2), await ligados(T2)], ["erro", "entregando", 1]);
+  assert.equal(await um("select estado from xml_entregas where caminho='acervo/2' and md5=$1", [arq(2, 9).md5]), "pendente");
+  assert.equal(await encerrar(T2), true);
+  assert.equal(await status(T2), "concluido");
+});
+test("sumiu, foi coletado de novo e esse outro pedido foi cancelado: nada fica preso", async () => {
+  await ligar();
+  await registrar(T1, [arq(1), arq(2)]);
+  await registrar(T2, [arq(2, 9)]);
+  await um("update xml_tarefas set status='cancelado' where id=$1", [T2]);
+  assert.equal(await encerrar(T1, como(2, "ausente")), true);
+  assert.equal(await status(T1), "erro");
+  assert.equal(await um("select count(*)::int from xml_entregas where estado in ('pendente','conflito')"), 0);
 });
 
+test("pedido excluído solta o arquivo mesmo quando um pedido já terminado também o trouxe", async () => {
+  await ligar();
+  await registrar(T1, [arq(1)]); await encerrar(T1);
+  await registrar(T2, [arq(1)]);
+  assert.deepEqual([await status(T1), await estados()], ["concluido", { 1: "pendente" }]);
+  await um("delete from xml_tarefas where id=$1", [T2]);
+  assert.equal(await um("select count(*)::int from xml_entregas where estado in ('pendente','conflito')"), 0, "ninguém mais entrega: não pode segurar a fila");
+});
 test("ausente para um pedido não desfaz a entrega que outro confirmou", async () => {
   await ligar();
   await registrar(T1, [arq(1)]); await registrar(T2, [arq(1)]);

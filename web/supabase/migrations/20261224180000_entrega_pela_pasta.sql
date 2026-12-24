@@ -147,13 +147,15 @@ end $$;
 
 -- A pasta da competência e, se houver, a do Dossiê MEI terminaram: encerra todos os arquivos do pedido juntos. Um a um,
 -- encerraria outro pedido que divide um arquivo com este e ainda não terminou. p_arquivos: caminho -> {"estado", "md5"}.
--- estado: confirmada (está na pasta), so_na_vps (não foi inteiro para a pasta) ou ausente (sumiu da VPS antes do envio: fica
--- em conflito, o pedido continua aberto e a competência pode ser pedida de novo). md5: o do pedido e o que foi lido; se o
--- arquivo foi refeito e registrado de novo no meio, nada é encerrado e o robô repete. Fora de p_arquivos só pode ficar o que
--- já foi encerrado antes. Repetir depois de perder a resposta devolve o mesmo resultado.
+-- estado: confirmada (está na pasta), so_na_vps (não foi inteiro para a pasta) ou ausente (sumiu da VPS antes do envio: não há
+-- o que tentar de novo; o pedido abre mão dele e termina com erro, para a competência ser pedida outra vez). md5: o do pedido
+-- e o que foi lido; se o arquivo foi refeito e registrado de novo no meio, nada é encerrado e o robô repete. Todo arquivo ainda
+-- em aberto precisa vir em p_arquivos. Repetir depois de perder a resposta devolve o mesmo resultado.
 create or replace function public.xml_entrega_encerrar(p_tarefa uuid, p_tentativa uuid, p_arquivos jsonb)
 returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare v_tarefa public.xml_tarefas; v_mes date;
+declare
+  v_tarefa public.xml_tarefas; v_mes date; v_perdidas uuid[]; v_servicos text[];
+  c_perdido constant text := 'Um arquivo coletado se perdeu antes de chegar ao Drive. Peça esta competência de novo.';
 begin
   if jsonb_typeof(p_arquivos) is distinct from 'object' then
     raise exception 'Lista de arquivos inválida no fim da entrega.' using errcode = '22023';
@@ -175,17 +177,32 @@ begin
                 and b.competencia in (v_mes, make_date(extract(year from v_mes)::integer, 12, 31))) then return false; end if;
   if exists (select 1 from public.xml_entrega_tarefas v join public.xml_entregas e on e.id = v.entrega_id
               where v.tarefa_id = p_tarefa and e.estado <> 'cancelada'
-                and case when p_arquivos ? e.caminho then not p_arquivos->e.caminho->'md5' ? e.md5
+                and case when p_arquivos->e.caminho->>'estado' = 'ausente' then false
+                         when p_arquivos ? e.caminho then not p_arquivos->e.caminho->'md5' ? e.md5
                          else e.estado in ('pendente', 'conflito') end) then return false; end if;
   update public.xml_entregas e
-     set estado = x.estado, motivo = case when x.estado = 'conflito' then 'arquivo_local_indisponivel' else '' end, md5_observado = null,
-         confirmada_em = case when x.estado = 'confirmada' then coalesce(e.confirmada_em, clock_timestamp()) end
-    from (select v.entrega_id, case when p_arquivos->n.caminho->>'estado' = 'ausente' then 'conflito'
-                                    else p_arquivos->n.caminho->>'estado' end as estado
-            from public.xml_entrega_tarefas v join public.xml_entregas n on n.id = v.entrega_id
-           where v.tarefa_id = p_tarefa and p_arquivos ? n.caminho) x
-   where e.id = x.entrega_id and e.estado <> 'cancelada'
-     and (x.estado <> 'conflito' or e.estado = 'pendente');  -- o que outro pedido já levou continua entregue
+     set estado = p_arquivos->e.caminho->>'estado', motivo = '', md5_observado = null,
+         confirmada_em = case when p_arquivos->e.caminho->>'estado' = 'confirmada' then coalesce(e.confirmada_em, clock_timestamp()) end
+    from public.xml_entrega_tarefas v
+   where v.tarefa_id = p_tarefa and e.id = v.entrega_id and e.estado <> 'cancelada'
+     and p_arquivos->e.caminho->>'estado' in ('confirmada', 'so_na_vps');
+
+  -- o que sumiu e nenhum outro pedido levou; se outro pedido ainda espera o arquivo, ele continua sendo só daquele
+  select array_agg(e.id), array_agg(distinct e.servico) into v_perdidas, v_servicos
+    from public.xml_entrega_tarefas v join public.xml_entregas e on e.id = v.entrega_id
+   where v.tarefa_id = p_tarefa and e.estado in ('pendente', 'conflito') and p_arquivos->e.caminho->>'estado' = 'ausente';
+  if v_perdidas is not null then
+    update public.xml_tarefas t set entrega_desfecho = t.entrega_desfecho || jsonb_build_object('status', 'erro', 'mensagem', c_perdido,
+        'detalhes', (t.entrega_desfecho->'detalhes') || (
+          select jsonb_object_agg(s, coalesce(t.entrega_desfecho->'detalhes'->s, '{}'::jsonb) || jsonb_build_object('situacao', 'erro',
+                   'mensagem', left(concat_ws(' ', case when t.entrega_desfecho->'detalhes'->s->>'situacao' = 'erro'
+                                              then nullif(t.entrega_desfecho->'detalhes'->s->>'mensagem', '') end, c_perdido), 500)))
+            from unnest(v_servicos) s))
+     where t.id = p_tarefa;
+    delete from public.xml_entrega_tarefas v where v.tarefa_id = p_tarefa and v.entrega_id = any(v_perdidas);
+    update public.xml_entregas e set motivo = 'arquivo_local_indisponivel'  -- não foi alguém que cancelou o pedido
+     where e.id = any(v_perdidas) and e.estado = 'cancelada';
+  end if;
   perform public.xml_entrega_fechar(p_tarefa);
   return true;
 end $$;
