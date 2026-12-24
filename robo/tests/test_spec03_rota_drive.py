@@ -6,7 +6,7 @@ import json
 import os
 import time
 import urllib.error
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -19,10 +19,14 @@ import suspensos
 import suspensos_banco
 from armazenamento import (ContextoArmazenamento, abrir_empresa, criar_subpasta_validada, pasta_da_competencia,
                            registrar_versao_anterior)
+from drive_de_mentira import DriveDeMentira
 from observar_entregas import observar
+from publicador_pasta import PublicadorPasta
 from test_spec01_s6_c import _Banco, _casa, _rodar, precisa
 from test_spec02_entrega_e2e_pg import A, _coleta, _estados, _passada, _status, amb, pg  # noqa: F401
 from test_spec02_entrega_e2e_pg import pytestmark as com_pg
+from test_spec03_publicador_pg import CNPJ, OUTRO
+from util import nfe
 
 B = "00000000-0000-4000-8000-0000000000b2"
 
@@ -56,12 +60,6 @@ def lab(amb, tmp_path):  # noqa: F811
     amb.rodar, amb.banco = rodar, banco
     amb.rota = lambda valor: amb.sql(f"update organizacoes set drive_rotas="
                                      f"{'null' if valor is None else repr(json.dumps({'sefaz_pb': valor}))} where id='{A}'")
-    def rota_futura(valor):
-        """"nova" e "pausada": o banco ainda não deixa ligar (falta a entrega dos avisos e dos outros documentos)."""
-        amb.sql("alter table organizacoes disable trigger xml_drive_rota_mudar")
-        amb.rota(valor)
-        amb.sql("alter table organizacoes enable trigger xml_drive_rota_mudar")
-    amb.rota_futura = rota_futura
     amb.no_drive = lambda rel: (amb.drive / rel).is_file()
     yield amb
     banco.parar()
@@ -75,52 +73,58 @@ def _cancelar(amb, t):  # noqa: F811
 @com_pg
 @precisa
 def test_corte_de_um_escritorio_cancelado_fica_fora_autorizado_chega_uma_vez_e_o_resto_continua(lab):
+    nova = DriveDeMentira()  # a pasta do escritório, só da entrega nova
+    nova.pastas(f"pasta/Arquivos por empresa v2/portal/org_{A}--Contábil")
+    lab.publicador.pasta = PublicadorPasta(lab.raiz, "gdrive:pasta", nova, lab.portal)
+    lab.sql(f"insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('{A}','160100003','7','Padaria')")
+    hoje = date.today()
+    nota = lambda n, atras=0: nfe(CNPJ, OUTRO, n, data=f"{(hoje.replace(day=1) - timedelta(days=28 * atras)):%Y-%m}-01")  # noqa: E731
+    na_nova = lambda: [d for _, copias in sorted(nova.arvore().items()) for d in copias]  # noqa: E731
     outras = [_arquivo(lab.raiz, A, o, f"{o}.xml") for o in ("nfse_nacional", "nfe_emitidas")]
     vizinho = _arquivo(lab.raiz, B, "sefaz_pb", "vizinho.xml")
 
     # 1. preparando: ninguém escreve na pasta do ATF; o resto continua
     lab.rota("preparando")
-    cancelada, [rel_c] = _coleta(lab, meses_atras=1)
+    cancelada, [rel_c] = _coleta(lab, meses_atras=1, conteudo=nota(1, 1))
     _cancelar(lab, cancelada)
-    valida, [rel_v] = _coleta(lab)
+    valida, [rel_v] = _coleta(lab, conteudo=nota(2))
     for rel in (rel_c, rel_v):
         _envelhecer(lab.raiz / rel)
     _passada(lab)
     lab.rodar()
-    assert not lab.no_drive(rel_c) and not lab.no_drive(rel_v)
+    assert not lab.no_drive(rel_c) and not lab.no_drive(rel_v) and na_nova() == []
     assert all(map(lab.no_drive, [*outras, vizinho]))
     assert _status(lab, valida) == "entregando"
     registros = json.loads(lab.sql("select json_agg(e)::text from xml_entregas e"))
     assert observar(lab.raiz, A, registros) == {"total": 2, "sem_registro": [], "cancelados_em_disco": [rel_c]}
 
-    # 2. nova: só a entrega por tarefa escreve, e uma vez
-    lab.rota_futura("nova")
+    # 2. nova: só a entrega nova escreve, na pasta do escritório, e uma vez
+    lab.rota("nova")
     lab.rodar()
-    assert not lab.no_drive(rel_v), "a cópia periódica não escreve mais na pasta"
+    assert not lab.no_drive(rel_v) and na_nova() == [], "a cópia periódica não escreve mais na pasta"
     _passada(lab)
-    assert lab.no_drive(rel_v) and not lab.no_drive(rel_c)
+    assert na_nova() == [nota(2)] and not lab.no_drive(rel_v) and not lab.no_drive(rel_c)
     assert (_status(lab, valida), _estados(lab)) in {("concluido", "cancelada,confirmada"), ("concluido", "confirmada,cancelada")}
-    antes = (lab.drive / rel_v).stat().st_mtime_ns
     _passada(lab)
     lab.rodar()
-    assert (lab.drive / rel_v).stat().st_mtime_ns == antes and not lab.no_drive(rel_c)
+    assert na_nova() == [nota(2)] and not lab.no_drive(rel_v) and not lab.no_drive(rel_c)
 
     # 3. pausada: o pedido espera; reaberta, segue
-    lab.rota_futura("pausada")
-    t2, [rel2] = _coleta(lab, meses_atras=2)
+    lab.rota("pausada")
+    t2, [rel2] = _coleta(lab, meses_atras=2, conteudo=nota(3, 2))
     _envelhecer(lab.raiz / rel2)
     _passada(lab)
     lab.rodar()
-    assert not lab.no_drive(rel2) and _status(lab, t2) == "entregando"
+    assert not lab.no_drive(rel2) and na_nova() == [nota(2)] and _status(lab, t2) == "entregando"
     for _ in range(4):  # pausa longa: a espera entre as tentativas não cresce como na falha do Drive
         lab.publicador._espera = {nome: (falhas, 0.0) for nome, (falhas, _) in lab.publicador._espera.items()}
         lab.publicador.processar(lab.portal.atualizar_tarefa_reservada, motivo=lab.portal.motivo_recusa, banco=lab.portal)
     [(_, volta)] = lab.publicador._espera.values()
     assert volta - time.monotonic() <= 60, "a retomada demoraria a aparecer na tela"
     assert "em pausa" in lab.sql(f"select mensagem from xml_tarefas where id='{t2['id']}'")
-    lab.rota_futura("nova")
+    lab.rota("nova")
     _passada(lab)
-    assert lab.no_drive(rel2) and _status(lab, t2) == "concluido"
+    assert sorted(na_nova()) == sorted([nota(2), nota(3, 2)]) and not lab.no_drive(rel2) and _status(lab, t2) == "concluido"
 
 
 @com_pg
@@ -143,7 +147,8 @@ def test_escritorio_sem_rota_continua_como_antes(lab):
 @com_pg
 @precisa
 def test_reativado_com_rota_recebe_as_outras_origens_e_nao_o_atf(lab):
-    lab.rota_futura("nova")
+    lab.rota("preparando")
+    lab.rota("nova")
     lab.sql(f"update organizacoes set ativo=false where id='{A}'")
     lab.rodar()
     atf, nfse = _arquivo(lab.raiz, A, "sefaz_pb", "retido.xml", 40), _arquivo(lab.raiz, A, "nfse_nacional", "retido.xml", 40)
@@ -220,12 +225,10 @@ def test_banco_so_aceita_as_mudancas_de_rota_previstas(lab):
         with pytest.raises(RuntimeError):
             lab.rota(proibida)
     lab.rota("preparando")
-    with pytest.raises(RuntimeError, match="ainda não pode ser ligada"):
-        lab.rota("nova")
     with pytest.raises(RuntimeError):
         lab.rota("pausada")
     for ligada in ("nova", "pausada"):
-        lab.rota_futura(ligada)
+        lab.rota(ligada)
         for volta in (None, "preparando"):
             with pytest.raises(RuntimeError, match="permitido"):
                 lab.rota(volta)

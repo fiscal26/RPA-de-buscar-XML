@@ -25,11 +25,12 @@ end $$;
 
 -- A rota da pasta deste pedido: vazia (como antes), preparando, nova ou pausada. Nulo: a tentativa não é mais a da tarefa.
 create or replace function public.xml_entrega_rota(p_tarefa uuid, p_tentativa uuid) returns text
-language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-  select case when t.nfse_empresa_id is null then coalesce(o.drive_rotas->>'sefaz_pb', '') else '' end
-    from public.xml_tarefas t join public.organizacoes o on o.id = t.org_id
-   where t.id = p_tarefa and t.tentativa_id = p_tentativa;
-$$;
+language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  return (select case when t.nfse_empresa_id is null then coalesce(o.drive_rotas->>'sefaz_pb', '') else '' end
+            from public.xml_tarefas t join public.organizacoes o on o.id = t.org_id
+           where t.id = p_tarefa and t.tentativa_id = p_tentativa);
+end $$;
 
 -- Pergunta da entrega por tarefa antes de cada arquivo. Com rota, quem escreve na pasta é outro: nem um robô antigo publica.
 create or replace function public.xml_entrega_autorizar(p_tarefa uuid, p_tentativa uuid)

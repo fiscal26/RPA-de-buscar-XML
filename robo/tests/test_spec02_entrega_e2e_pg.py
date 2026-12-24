@@ -153,7 +153,7 @@ def _agendar(amb, meses_atras: int):
       (select jsonb_agg(jsonb_build_object('id', id, 'tipos', array['nfe_saida'])) from xml_empresas where org_id='{A}'), null)""")
 
 
-def _coleta(amb, meses_atras: int = 0, n: int = 1, levar: bool = True) -> tuple[dict, list[str]]:
+def _coleta(amb, meses_atras: int = 0, n: int = 1, levar: bool = True, conteudo: bytes = b"") -> tuple[dict, list[str]]:
     """Agenda, reserva pelo banco e registra os documentos como no fim da coleta."""
     _agendar(amb, meses_atras)
     linha = json.loads(amb.sql("select row_to_json(r)::text from xml_atf_reservar_lote('r1', '', 15) r"))
@@ -164,7 +164,7 @@ def _coleta(amb, meses_atras: int = 0, n: int = 1, levar: bool = True) -> tuple[
     rels = {}
     for i in range(n):
         arq = pasta / f"n{i}.xml"
-        arq.write_bytes(f"<nfe>{linha['data_inicio']} {i}</nfe>".encode())
+        arq.write_bytes(conteudo or f"<nfe>{linha['data_inicio']} {i}</nfe>".encode())
         rels[arq.relative_to(amb.raiz).as_posix()] = assinatura(arq)
     campos = {"status": "concluido", "mensagem": "Coleta concluída.", "qtd_xml": n,
               "detalhes": {"nfe_saida": {"situacao": "concluido", "arquivos": n}}}
