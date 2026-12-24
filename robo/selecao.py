@@ -210,9 +210,9 @@ def comparar(atual: Item, novo: Item, conferencia: Conferencia | None = None) ->
 
 
 def cancela(item: Item) -> bool:
-    """Evento de cancelamento aceito, ou que veio sem a resposta do fisco."""
+    """Evento de cancelamento de CT-e. O fisco só distribui o que registrou; a resposta dele não é lida no CT-e."""
     tipo, _, resto = item.id.partition(":")
-    return tipo == "evento" and resto.split(":")[1] in arquivos._EVENTOS_CANCELAMENTO and item.situacao in ("", *arquivos._RETORNOS_CANCELAMENTO)
+    return tipo == "evento" and resto.split(":")[1] in arquivos._EVENTOS_CANCELAMENTO
 
 
 def em_conflito(lidos: Sequence[Lido], conferencias: Mapping[str, Conferencia]) -> set[str]:

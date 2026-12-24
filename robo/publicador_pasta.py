@@ -183,9 +183,11 @@ class PublicadorPasta:
             lidos.append((lido, caminho))
         self._decidir(mes, lidos, tarefa, documentos, avisos)
         self._convergir(mes)
-        em_conferencia = {v["origem"] for c in mes.d["conferencias"].values() if not c["vale"] for v in c["versoes"]}
         na_pasta = {(i["id"], a["origem"]) for a in mes.d["arquivos"] for i in a["itens"]}
-        fora |= {caminho for lido, caminho in lidos if lido.sha256 in em_conferencia}
+        versoes = {_item(i) for a in mes.d["arquivos"] for i in a["itens"]}
+        # nota que tem conferência, aberta ou decidida: a versão que não está na pasta só existe neste arquivo
+        fora |= {caminho for lido, caminho in lidos for i in (*lido.itens.values(), *(v for vs in lido.divergentes.values() for v in vs))
+                 if i.id in mes.d["conferencias"] and i not in versoes}
         fora |= {d.caminho for d in documentos if (d.id, d.sha256) not in na_pasta}
         return fora & do_pedido
 
@@ -402,9 +404,8 @@ class PublicadorPasta:
         if (not (recalculo or novos or docs_novos or saem or conferencias)
                 and (ausentes, avisos) == (mes.d["ausentes"], mes.d["avisos"])):
             return None
-        nomes = {a["nome"].lower() for a in ficam if not a["subpasta"]} | {aviso_pasta.NOME.lower()}
-        trocaveis = [a for a in atuais.values() if a in saem]
-        entram = [self._linha(mes, p, fontes[p.origem], abertos, trocaveis, nomes) for p in novos]
+        nomes = {a["nome"].lower() for a in ficam}
+        entram = [self._linha(mes, p, fontes[p.origem], abertos, saem, nomes) for p in novos]
         entram += [self._linha_do_documento(mes, d, docs.get(d.id)) for d in docs_novos]
         for linha, id_ in zip(entram, self.drive.novos_ids(len(entram)), strict=True):
             linha["drive_id"] = id_  # o banco usa o do arquivo antigo quando há troca

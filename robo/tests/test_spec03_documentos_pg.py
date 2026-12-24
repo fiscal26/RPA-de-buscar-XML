@@ -242,6 +242,77 @@ def test_primeira_entrega_nao_leva_o_que_so_veio_em_pedido_cancelado(lab):  # no
     assert lab.notas() == Counter("12")
 
 
+def test_primeira_entrega_nao_leva_arquivo_que_nao_e_do_robo_nem_repete_o_do_pedido(lab):  # noqa: F811
+    documento(lab, "rascunho.pdf", b"%PDF-r")
+    x, ch = um_cte(1)
+    lab.acervo("CT-e Remetente 2026-09.zip", zipar(x))
+    dacte(lab, ch, b"%PDF-1")
+    lab.acervo("copia.pdf", b"%PDF-2", "CT-e Remetente/PDF")
+    ruim = lab.acervo("NF-e Saida 2026-09.zip", zipar(nota(1))[:-30])
+    entregar(lab, registro(lab, "nfe_saida", ruim))
+    assert sorted(tudo(lab)) == [f"092026/{AVISO}", "092026/CT-e Remetente 2026-09.zip", f"092026/PDF CT-e/{ch}.pdf"]
+    assert lab.sql("select avisos->'nfe_saida' from xml_pasta_meses") == '{"ilegiveis": ["NF-e Saida 2026-09.zip"]}'
+
+
+# ------------------------------------------------------------------------------------------------ o que ficou só na VPS
+def test_versao_fora_da_pasta_nunca_conta_como_entregue(lab):  # noqa: F811
+    """O arquivo dado como entregue é apagado da VPS 60 dias depois."""
+    outra = nota(1, valor=999.0)
+    lab.entregar(("a.zip", zipar(nota(1))))
+    b, c = lab.pedido(("b.zip", zipar(outra)))[0], lab.pedido(("c.zip", zipar(outra, nota(2))))[0]
+    assert entregar(lab, b) == [b[1]]
+    assert entregar(lab, c) == [c[1]], "a mesma versão, em outro arquivo"
+    lab.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao') from xml_pasta_conferencias")
+    lab.robo.retomar()
+    assert sorted(entregar(lab, b, c)) == sorted([b[1], c[1]]), "a que a LotiVisse não escolheu"
+    assert entregar(lab, *lab.pedido(("a.zip", zipar(nota(1))))) == [] and lab.notas() == Counter("12")
+
+
+# ------------------------------------------------------------------------------------------------ PDF de CT-e e aviso
+def test_dacte_de_cte_cancelado_no_mesmo_pedido_nao_entra_nem_faz_falta(lab):  # noqa: F811
+    x, ch = um_cte(1, status="101")
+    d = dacte(lab, ch, b"%PDF-1")
+    assert entregar(lab, *lab.pedido(("c.zip", zipar(x)), servico="cte_rem"), d) == [d[1]]
+    assert list(tudo(lab)) == ["092026/c.zip"]
+
+
+def test_dacte_de_versao_anterior_do_cte_sai_e_o_aviso_diz(lab, monkeypatch):  # noqa: F811
+    x, ch = um_cte(1)
+    entregar(lab, *lab.pedido(("c.zip", zipar(x.replace(b"<cStat>", b"<dhRecbto>2026-09-15T10:00:00-03:00</dhRecbto><cStat>"))),
+                              servico="cte_rem"), dacte(lab, ch, b"%PDF-1"))
+    novo = zipar(x.replace(b"<cStat>100", b"<dhRecbto>2026-09-16T10:00:00-03:00</dhRecbto><cStat>150"))
+    pedido = lab.pedido(("d.zip", novo), servico="cte_rem")
+    entregar(lab, *pedido)
+    assert sorted(tudo(lab)) == [f"092026/{AVISO}", "092026/c.zip"] and ch in aviso(lab)
+    # sem geração de PDF, o aviso não tem mais por que existir, e só ele sai
+    monkeypatch.setattr(arquivos, "GERAR_PDF", False)
+    entregar(lab, *pedido)
+    assert tudo(lab) == {"092026/c.zip": novo}
+
+
+RESPOSTA = b"</infEvento></eventoCTe><retEventoCTe><infEvento><cStat>135</cStat><chCTe>%s</chCTe><tpEvento>110111</tpEvento></infEvento></retEventoCTe>"
+
+
+@pytest.mark.parametrize("ev, sai", [(lambda e, ch: e, True),
+                                     (lambda e, ch: e.replace(b"</infEvento></eventoCTe>", RESPOSTA % ch.encode()), True),
+                                     (lambda e, ch: e.replace(b"110111", b"110110"), False)],
+                         ids=["sem_resposta", "com_resposta", "carta_de_correcao"])
+def test_so_o_cancelamento_tira_o_dacte(lab, ev, sai):  # noqa: F811
+    x, ch = um_cte(1)
+    entregar(lab, *lab.pedido(("c.zip", zipar(x)), servico="cte_rem"), dacte(lab, ch, b"%PDF-1"))
+    entregar(lab, *lab.pedido(("e.zip", zipar(ev(evento_cte(OUTRO, ch), ch))), servico="cte_rem"))
+    assert (f"092026/PDF CT-e/{ch}.pdf" not in tudo(lab)) is sai
+
+
+def test_o_que_ha_para_avisar_e_guardado_mesmo_que_o_texto_nao_mude(lab):  # noqa: F811
+    ruim, estado = zipar(nota(1))[:-30], lambda: lab.sql("select avisos from xml_pasta_meses")
+    entregar(lab, *lab.pedido(("x.zip", ruim)), *lab.pedido(("x.zip", ruim), servico="nfe_entrada"))
+    lab.entregar(("b.zip", zipar(nota(1))))
+    assert "x.zip" in aviso(lab) and estado() == '{"nfe_entrada": {"ilegiveis": ["x.zip"]}}'
+    entregar(lab, *lab.pedido(("c.zip", zipar(nota(2, valor=3.0))), servico="nfe_entrada"))
+    assert estado() == "{}" and "x.zip" not in aviso(lab)
+
+
 # ------------------------------------------------------------------------------------------------ queda
 @pytest.mark.parametrize("depois", [False, True], ids=["antes", "depois"])
 def test_queda_com_documentos_em_qualquer_chamada(lab, depois):  # noqa: F811

@@ -127,8 +127,9 @@ def test_pausada_e_preparando_esperam_e_a_volta_termina(cena):
     cena.passada()
     assert (cena.tarefa(t)["mensagem"], cena.drive.arvore(), cena.amb.drive.exists()) == (entrega_drive.PAUSADA, {}, False)
     cena.rota("nova", "pausada")
+    cena.amb.sql("update xml_tarefas set mensagem=''")
     cena.passada()
-    assert cena.tarefa(t)["status"] == "entregando" and cena.drive.arvore() == {}
+    assert (cena.tarefa(t)["mensagem"], cena.tarefa(t)["status"], cena.drive.arvore()) == (entrega_drive.PAUSADA, "entregando", {})
     cena.rota("nova")
     cena.passada()
     assert cena.tarefa(t)["status"] == "concluido" and set(cena.vista()) == {"a.zip", "Documentos/Certidão.pdf"}
@@ -224,6 +225,33 @@ def test_a_entrega_pela_pasta_nao_segura_a_trava_da_publicacao(cena):
     with entrega_drive.trava_publicacao(cena.amb.raiz):
         cena.passada()
     assert cena.tarefa(t)["status"] == "concluido"
+
+
+def test_encerramento_recusado_e_pasta_ocupada_tentam_de_novo_logo(cena, monkeypatch):
+    cena.rota("preparando", "nova")
+    t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])
+    with monkeypatch.context() as m:
+        m.setattr(cena.amb.portal, "entrega_encerrar", lambda *a: False)
+        cena.passada()
+    assert (cena.tarefa(t)["mensagem"], len(cena.fila())) == (entrega_drive.OCUPADA, 1)
+    reserva = cena.amb.sql(f"select xml_publicador_reservar('{A}')")
+    for _ in range(3):
+        cena.amb.publicador._espera = {n: (falhas, 0.0) for n, (falhas, _) in cena.amb.publicador._espera.items()}
+        cena.amb.publicador.processar(cena.amb.portal.atualizar_tarefa_reservada, motivo=cena.amb.portal.motivo_recusa, banco=cena.amb.portal)
+    [(falhas, _)] = cena.amb.publicador._espera.values()
+    assert (cena.tarefa(t)["mensagem"], falhas) == (entrega_drive.OCUPADA, 0)
+    cena.amb.sql(f"select xml_publicador_soltar('{A}', '{reserva}')")
+    cena.passada()
+    assert (cena.tarefa(t)["status"], cena.fila()) == ("concluido", [])
+
+
+def test_pedido_de_outro_destino_nao_vai_para_a_pasta(cena):
+    cena.rota("preparando", "nova")
+    t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])
+    caminho, = cena.amb.publicador.registradas.glob("*.json")
+    caminho.write_text(json.dumps({**json.loads(caminho.read_text()), "destino": "gdrive:outra"}))
+    cena.passada()
+    assert (cena.tarefa(t)["mensagem"], cena.drive.arvore(), len(cena.fila())) == (entrega_drive.DESTINO_MUDOU, {}, 1)
 
 
 def test_banco_antigo_sem_as_funcoes_novas_segue_como_antes(cena):
