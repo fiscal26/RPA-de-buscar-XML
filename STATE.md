@@ -8,13 +8,13 @@
 | Base desta revisão | [7b332f4](https://github.com/fiscal26/RPA-de-buscar-XML/commit/7b332f4ef0234f913a40fae96771cf345c76fea4) · último código examinado em `9f18dee`. Confira a ponta antes de continuar. |
 | Trabalho anterior | `38af47a` do [#80](https://github.com/fiscal26/RPA-de-buscar-XML/pull/80) já entrou no #78 em `2ce8643`. Decisões posteriores mudaram parte dele. |
 | Objetivo | Resolver os impeditivos para os primeiros clientes reais. [Critérios](docs/engineering/RELEASE-CRITERIA.md) |
-| Próximo recorte | **M02** · Claude implementa o fluxo mínimo da origem `sefaz_pb`. Codex revisa o contrato e a prova independente. Atribuições propostas até o responsável registrar o início. |
+| Em curso | **M02 e M03** da origem `sefaz_pb` · Claude. Banco, seleção, publicador, documentos, avisos e encerramento programados e provados com PostgreSQL real e Drive simulado. Faltam a revisão independente, o ensaio com Drive real e a suíte do candidato. Ver [pareceres](docs/engineering/V1.0.0-ESTABILIZACAO-PARECERES.md), "Spec 03, passo 4". |
 
 ## Comece aqui
 
 1. Leia [arquitetura](docs/architecture/ARCHITECTURE-V1.1.md), [M02](docs/architecture/MIGRATION-PLAN.md#m02-fluxo-mínimo), [decisões da PO](docs/engineering/PO-DECISIONS.md) e [regras da equipe](docs/engineering/ENGINEERING-GUIDELINES.md).
-2. Retome o passo 2 da [Spec 03](docs/engineering/V1.0.0-SPEC03-DESENHO.md#7-ordem-de-implementação). Modele a pasta, os itens e a intenção de publicação usando os registros existentes. Em seguida integre a seleção e o publicador. Comece com uma empresa e uma competência fictícias, em destino isolado.
-3. Antes de habilitar a rota no escritório piloto, conclua M03, confira o inventário e demonstre a exclusão dos caminhos antigos. O banco hoje recusa `nova` por uma razão válida. Mantenha a trava até que os documentos dependentes tenham dono.
+2. A rota nova já é aceita pelo banco (`preparando → nova ↔ pausada`), sem desligar gatilho, e nenhum escritório está nela. Com rota, só o publicador da pasta escreve: a entrega por arquivo e a cópia periódica ficam fora daquela origem.
+3. Próximo recorte: telas do portal (apelido da pasta, bloqueios, conferência de versões). Antes do piloto: inventário da pasta atual, ensaio com Drive real em conta de teste e a ordem de implantação (banco, robô, `drive.sh`, portal).
 4. Na próxima sessão com a PO, encaminhe **Q-V11-01** do [registro](docs/engineering/PO-DECISIONS.md). A modelagem dos documentos pode avançar independentemente da resposta.
 
 ## Evidência que muda o trabalho
