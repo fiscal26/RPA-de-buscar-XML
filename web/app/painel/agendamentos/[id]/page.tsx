@@ -84,7 +84,7 @@ export default async function DetalheAgendamento({ params, searchParams }: {
   const pendentes = empresas.filter((t) => t.status === "pendente").length;
   const entregando = empresas.filter((t) => t.status === "entregando").length;
   const coletando = empresas.filter((t) => t.status === "processando").length;
-  const suspensas = empresas.filter((t) => t.status === "cancelado" && t.mensagem === CANCELADA_PELA_SUSPENSAO).length;
+  const suspensas = empresas.filter((t) => t.mensagem === CANCELADA_PELA_SUSPENSAO).length;
   const empresasTexto = (n: number, um: string, varios: string) => (n === 1 ? `1 empresa ${um}` : `${n} empresas ${varios}`);
   const efeitos = [
     pendentes > 0 && empresasTexto(pendentes, "não será coletada", "não serão coletadas"),

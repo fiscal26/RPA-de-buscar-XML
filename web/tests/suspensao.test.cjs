@@ -35,6 +35,13 @@ test('a frase da coleta cancelada pela suspensão é a mesma no banco e no porta
   assert.ok(migracao.includes(`'${CANCELADA_PELA_SUSPENSAO}'`));
 });
 
+test('suspender, cancelar e reprocessar repetem depois de um impasse, e o escritório suspenso tem mensagem própria', () => {
+  const fonte = (f) => fs.readFileSync(require.resolve(`../app/painel/${f}`), 'utf8');
+  assert.match(fonte('equipe/actions.ts'), /repetirSeCruzar\(\(\) => clienteAdmin\(\)\.from\("organizacoes"\)\.update\(\{ ativo \}\)/);
+  assert.match(fonte('actions.ts'), /repetirSeCruzar\(\(\) => supabase\.rpc\("xml_cancelar_agendamento"/);
+  assert.match(fonte('agendamentos/[id]/reprocessar.ts'), /"PT423"\) return \{ erro: "O escritório está suspenso\./);
+});
+
 test('a tela da equipe usa a confirmação e a ação explícita', () => {
   const pagina = fs.readFileSync(require.resolve('../app/painel/equipe/Formularios.tsx'), 'utf8');
   const acoes = fs.readFileSync(require.resolve('../app/painel/equipe/actions.ts'), 'utf8');

@@ -4,6 +4,14 @@
 -- Aplicar depois da 20261224180000 e depois do robô novo: o antigo não conhece o motivo "suspensa".
 begin;
 
+-- As anteriores mudaram antes de serem aplicadas. Com a versão antiga delas, esta entraria e toda suspensão falharia depois. Reaplicar só algumas
+-- também não serve: uma mais velha desfaz a função que outra mais nova trocou.
+do $$ begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'xml_tarefas' and column_name = 'suspensa_em') then
+    raise exception 'Reaplique, em ordem, todas as migrações desde a 20261218100000 antes desta.';
+  end if;
+end $$;
+
 -- A fila antes do escritório: quem reserva trava a tarefa e depois o escritório. Por comando, porque o gatilho da linha
 -- já roda com o escritório travado.
 create or replace function public.xml_suspensao_travar_fila() returns trigger

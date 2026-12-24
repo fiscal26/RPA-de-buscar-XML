@@ -72,6 +72,7 @@ test("suspender cancela em coleta, na fila, pausado e marcado para depois; o out
   assert.ok(parada.parada_ate > new Date());
   assert.deepEqual(await doPedido(daB), antesB);
   assert.equal(antesB[0].status, "processando");
+  assert.equal(await um("select bool_and(repete_erros) from xml_agendamentos where id=$1", [daB]), true, "a repetição das 22h do outro continua");
 });
 
 test("liberar não retoma nada; o pedido novo segue normalmente", async () => {
@@ -160,6 +161,7 @@ test("pessoa que cancela depois da suspensão encerra de vez: nada é entregue",
   await ativar(A, false); await ativar(A, true);
   await um("select xml_pedido_cancelar($1,$2)", [ag, A]);
   assert.deepEqual([await motivo(t), await registrar(t)], ["cancelada", false]);
+  assert.equal((await tarefa(t.id)).mensagem, "Cancelado pelo usuário.", "a página não promete entregar o que tinha sido coletado");
 });
 
 test("pedido cancelado pela pessoa antes da suspensão não vira entrega", async () => {
@@ -191,22 +193,67 @@ test("registro atrasado: só o pedido mais novo do mesmo mês fica na frente del
   const doc = (n, nome = "anual") => JSON.stringify([{ servico: "faturas", caminho: `acervo/${nome}`, md5: md5(n), tamanho: 1 }]);
   const estado = (n) => um("select estado from xml_entregas where caminho='acervo/anual' and md5=$1", [md5(n)]);
   const reserva = await um("select xml_publicador_reservar($1)", [A]);
-  const atrasado = (t) => um("select xml_pasta_ler($1,$2,'160123451',$3,$4)->'atrasado'", [A, reserva, mes(), t.id]);
+  const refeitos = (t) => um("select xml_pasta_ler($1,$2,'160123451',$3,$4)->'ja_refeitos'", [A, reserva, mes(), t.id]);
   const coletar = async (n) => { await pedir(A, n); return (await reservar())[0]; };
   const velho = await coletar(1); await registrar(velho, campos(), doc(1));  // a planilha anual do MEI é a mesma em todos os meses
   const suspenso = await coletar(0);
   await ativar(A, false); await ativar(A, true);
   await registrar(await coletar(2), campos(), doc(9, "outro"));
-  assert.equal(await atrasado(suspenso), false, "pedido de outro mês não conta");
+  assert.deepEqual(await refeitos(suspenso), [], "pedido de outro mês não conta");
   await registrar(suspenso, campos(), doc(2));
   assert.deepEqual([await estado(1), await estado(2)], ["cancelada", "pendente"], "o conteúdo do mais velho é trocado normalmente");
   await db.exec("update xml_entregas set estado='confirmada', confirmada_em=now(); update xml_agendamentos set criado_em = criado_em - interval '2 hours'");
   await db.query("update xml_tarefas set status='concluido' where id=$1", [suspenso.id]);
-  assert.equal(await atrasado(suspenso), false, "o próprio pedido não conta");
+  assert.deepEqual(await refeitos(suspenso), [], "o próprio pedido não conta");
   const novo = await coletar(0);
-  assert.equal(await atrasado(suspenso), false, "coleta ainda sem resultado não conta");
+  assert.deepEqual(await refeitos(suspenso), [], "coleta ainda sem resultado não conta");
   await registrar(novo, campos(), doc(4));
-  assert.deepEqual([await atrasado(suspenso), await atrasado(novo), await atrasado(velho)], [true, false, false]);
+  assert.deepEqual([await refeitos(suspenso), await refeitos(novo), await refeitos(velho)], [["faturas", "nfe_saida"], [], []]);
+  await um("select xml_pedido_cancelar(agendamento_id, org_id) from xml_tarefas where id=$1", [novo.id]);
+  assert.deepEqual(await refeitos(suspenso), [], "o que uma pessoa cancelou não conta");
+});
+
+test("arquivo refeito por pedido que uma pessoa cancelou não some do registro atrasado", async () => {
+  const doc = (n) => JSON.stringify([{ servico: "faturas", caminho: "acervo/anual", md5: String(n).padStart(32, "0"), tamanho: 1 }]);
+  await pedir(A); const [suspenso] = await reservar();
+  await ativar(A, false); await ativar(A, true);
+  const ag = await pedir(A); const [novo] = await reservar(); await registrar(novo, campos(), doc(2));
+  await um("select xml_pedido_cancelar($1,$2)", [ag, A]);
+  await registrar(suspenso, campos(), doc(1));
+  assert.equal((await tarefa(suspenso.id)).status, "entregando", "não pode terminar como concluído sem ter o que entregar");
+});
+
+test("tentativa vencida e substituída não toma a tarefa depois da liberação", async () => {
+  await pedir(A); const [vencida] = await reservar();
+  await db.exec("update xml_tarefas set reserva_ate = now() - interval '1 minute'");
+  const [atual] = await reservar();
+  assert.equal(atual.id, vencida.id);
+  await ativar(A, false); await ativar(A, true);
+  assert.equal(await registrar(vencida), false);
+  assert.equal(await registrar(atual), true);
+});
+
+test("lote de três empresas: a pronta segue, a interrompida entrega o que terminou, a terceira para, e o mês aceita pedido novo", async () => {
+  for (const n of [3, 4]) await db.exec(`insert into xml_empresas(org_id,ie,cnpj,nome,acesso_id,tipos) select '${A}','16012345${n}','1122233300018${n}','Emp ${n}',id,'{nfe_saida}' from xml_acessos where org_id='${A}'`);
+  await pedir(A); const [pronta, meio, parada] = await reservar();
+  const confirmar = (t, n) => um("select xml_entrega_confirmar($1,$2,$3,$4)", [t.id, t.tentativa_id, `acervo/${n}`, String(n).padStart(32, "0")]);
+  await registrar(pronta, campos(), arqs(1));
+  await ativar(A, false);
+  assert.deepEqual([(await tarefa(pronta.id)).status, (await tarefa(meio.id)).status, (await tarefa(parada.id)).status], ["entregando", "cancelado", "cancelado"]);
+  await ativar(A, true);
+  await registrar(meio, campos({ status: "cancelado", detalhes: { nfe_saida: { situacao: "cancelado" }, faturas: { situacao: "concluido" } } }), arqs(2));
+  await confirmar(pronta, 1);
+  assert.deepEqual(await reservar(), [], "nada voltou à fila");
+  await ativar(A, false); await ativar(A, true);  // suspenso de novo, com uma entrega aberta
+  assert.equal((await tarefa(meio.id)).status, "entregando");
+  await confirmar(meio, 2);
+  assert.deepEqual([(await tarefa(pronta.id)).status, (await tarefa(meio.id)).status, (await tarefa(meio.id)).mensagem], ["concluido", "cancelado", AVISO]);
+  await pedir(A); assert.equal((await reservar()).length, 3);
+});
+
+test("sem as migrações anteriores atualizadas, esta recusa entrar em vez de quebrar toda suspensão", async () => {
+  await db.exec("alter table xml_tarefas rename column suspensa_em to antes");
+  try { await assert.rejects(db.exec(migracao), /desde a 20261218100000/); } finally { await db.exec("rollback; alter table xml_tarefas rename column antes to suspensa_em"); }
 });
 
 test("nenhuma chamada antiga do robô mexe na tarefa cancelada pela suspensão", async () => {

@@ -123,6 +123,23 @@ def test_servico_que_chegou_enquanto_o_outro_espera_a_releitura_da_caixa(cena, m
     assert (cena.tarefa(t)["status"], detalhes["nfe_saida"]["situacao"], detalhes["nfe_entrada"]["situacao"]) == ("cancelado", fim, "cancelado")
 
 
+def test_dossie_mei_que_o_banco_recusou_nao_conta_como_terminado(cena, monkeypatch):  # noqa: F811
+    """O arquivo já estava pronto, mas o histórico do ano não foi gravado: o pedido novo refaz os dois juntos."""
+    cena.rota("preparando", "nova")
+
+    def passos(e, w):
+        _faturas(e, w)
+        w.gravados["mei"] = {"x": "1"}
+        cena.amb.sql(SUSPENDER)
+        cena.robo._mei(w, {"historico": {}})
+        e._progresso(w, "mei", "concluido", "ok")
+        return robo_xml.Resultado("erro", "Reserva ATF encerrada.")
+    t, _ = _rodada(cena, monkeypatch, ["faturas", "mei"], passos)
+    cena.amb.sql(LIBERAR)
+    cena.passada()
+    assert set(cena.vista()) == {FATURAS} and cena.tarefa(t)["detalhes"]["mei"]["situacao"] == "cancelado"
+
+
 def test_nada_terminado_nada_e_registrado(cena, monkeypatch):  # noqa: F811
     cena.rota("preparando", "nova")
 
@@ -214,9 +231,10 @@ def test_motivo_que_falhou_na_hora_e_perguntado_de_novo_no_fim(cena, monkeypatch
     assert set(cena.vista()) == {FATURAS} and cena.tarefa(t)["status"] == "cancelado"
 
 
-def _guardada_ate_a_coleta_nova(c, monkeypatch, primeira, segunda, ja_entregue=True):
+def _guardada_ate_a_coleta_nova(c, monkeypatch, primeira, segunda, ja_entregue=True, rota=True):
     """O registro do pedido suspenso só chega ao banco depois da coleta de um pedido novo do mesmo mês, já entregue ou não."""
-    c.rota("preparando", "nova")
+    if rota:
+        c.rota("preparando", "nova")
     original = c.robo._finalizar
     monkeypatch.setattr(c.robo, "_finalizar", lambda *a: (c.amb.sql(SUSPENDER), original(*a))[1])
     antigo = c.coletar(**primeira)
@@ -228,6 +246,7 @@ def _guardada_ate_a_coleta_nova(c, monkeypatch, primeira, segunda, ja_entregue=T
     p._suspensas_em = float("inf")
     _dias_depois(c)
     novo = c.coletar(**segunda)
+    c.amb.sql(f"update xml_tarefas set tipos=array{list(segunda)} where id='{novo['id']}'")  # coletar() agenda sempre NF-e
     if ja_entregue:  # sem isso, a ordem entre os dois na mesma passada é a do nome do arquivo, que é sorteado
         c.passada()
     p._suspensas_em = 0
@@ -249,6 +268,16 @@ def test_registro_atrasado_nao_atropela_o_pedido_novo(cena, monkeypatch, mesmo_n
     assert cena.coletar(nfe_saida=[("NF-e Saida (3).zip", zipar(cena.nota(1), cena.nota(2), cena.nota(3)))])
 
 
+def test_pedido_novo_de_outro_servico_nao_cala_o_aviso_do_que_esperou(cena, monkeypatch):  # noqa: F811
+    cena.rota("preparando", "nova")
+    cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1), cena.nota(2)))])
+    cena.passada()
+    _dias_depois(cena)
+    _guardada_ate_a_coleta_nova(cena, monkeypatch, {"nfe_saida": [("b.zip", zipar(cena.nota(1)))]}, {"faturas": [("Faturas.pdf", b"%PDF-1")]}, rota=False)
+    [aviso] = [d for c, d in cena.vista().items() if "Aviso" in c]
+    assert "NF-e Saida: 1" in aviso.decode("utf-8-sig"), "a nota 2 deixou de vir"
+
+
 def test_documento_atrasado_nao_troca_o_mais_novo(cena, monkeypatch):  # noqa: F811
     antigo, novo = _guardada_ate_a_coleta_nova(cena, monkeypatch, {"faturas": [("Faturas.pdf", b"%PDF-1")]}, {"faturas": [("Faturas.pdf", b"%PDF-2")]})
     assert (antigo["status"], novo["status"], cena.vista()) == ("concluido", "concluido", {"Documentos/Faturas.pdf": b"%PDF-2"})
@@ -268,6 +297,7 @@ def test_banco_ainda_sem_a_regra_devolve_a_coleta_a_fila_e_ela_recomeca(cena, mo
     cena.amb.sql(LIBERAR)
     cena.passada()
     cena.amb.sql("update xml_tarefas set reserva_ate=now()-interval '1 minute'")
+    cena.amb.sql("update xml_empresas set cnpj='11222333000262'")  # cadastro corrigido nesse meio tempo
     nova = json.loads(cena.amb.sql("select row_to_json(r)::text from xml_atf_reservar_lote('r1', '', 15) r"))
     assert nova["id"] == t["id"]
     contexto = ContextoArmazenamento("portal", A, "sefaz_pb", "ie", IE, "Padaria", "15", "Contábil")
@@ -280,6 +310,7 @@ def test_banco_ainda_sem_a_regra_devolve_a_coleta_a_fila_e_ela_recomeca(cena, mo
     ({"nfe_saida": "erro", "faturas": "erro"}, {}, ("erro", ["faturas", "nfe_saida"])),
     ({"nfe_saida": "sem_movimento", "faturas": "sem_movimento"}, {}, ("sem_notas", ["faturas", "nfe_saida"])),
     ({"faturas": "concluido"}, {"nfe_saida": "erro"}, ("cancelado", ["faturas"])),
+    ({}, {"nfe_saida": "concluido", "faturas": "sem_movimento"}, ("concluido", ["faturas", "nfe_saida"])),
     ({"nfe_saida": "aguardando"}, {}, ("cancelado", []))])
 def test_situacao_do_pedido_interrompido(andamento, detalhes, esperado):
     r = robo_xml.Resultado("erro", "x", 3, {k: {"situacao": v} for k, v in detalhes.items()},

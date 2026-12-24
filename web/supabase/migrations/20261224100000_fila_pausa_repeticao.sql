@@ -226,7 +226,7 @@ begin
       or (a.reprocessamento_de = p_id and a.reprocessamento_automatico
           and not exists (select 1 from public.xml_tarefas t where t.agendamento_id = a.id and t.status not in ('pendente', 'cancelado'))));
   -- cancelada antes pela suspensão: agora foi uma pessoa, e o que tinha sido coletado não é mais entregue
-  update public.xml_tarefas t set suspensa_em = null
+  update public.xml_tarefas t set suspensa_em = null, mensagem = 'Cancelado pelo usuário.'
    where t.agendamento_id = any(v_pedidos) and t.org_id = p_org and t.suspensa_em is not null and t.entrega_desfecho is null;
   update public.xml_tarefas t set status = 'cancelado', concluido_em = now(), mensagem = 'Cancelado pelo usuário.', suspensa_em = null,
          parada_tentativa = case when t.status = 'processando' then t.tentativa_id end,

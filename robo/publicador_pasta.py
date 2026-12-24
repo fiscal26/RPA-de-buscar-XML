@@ -396,7 +396,7 @@ class PublicadorPasta:
                 conferencias[i] = [versoes[i, v.versao] for v in vistas]
 
         ausentes = dict(mes.d["ausentes"])
-        for servico in () if recalculo or mes.d["atrasado"] else {lido.servico for lido, _ in lidos if any(i.startswith("nota:") for i in (*lido.itens, *lido.divergentes))} - set(incompletos):
+        for servico in () if recalculo else {lido.servico for lido, _ in lidos if any(i.startswith("nota:") for i in (*lido.itens, *lido.divergentes))} - {*incompletos, *mes.d["ja_refeitos"]}:
             vieram = {i for lido, _ in lidos if lido.servico == servico for i in (*lido.itens, *lido.divergentes)}
             faltam = {i.id for p in atuais if p.servico == servico for i in p.itens if i.id.startswith("nota:")} - vieram
             ausentes.pop(servico, None)

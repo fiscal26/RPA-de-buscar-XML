@@ -5843,7 +5843,7 @@ begin
       or (a.reprocessamento_de = p_id and a.reprocessamento_automatico
           and not exists (select 1 from public.xml_tarefas t where t.agendamento_id = a.id and t.status not in ('pendente', 'cancelado'))));
   -- cancelada antes pela suspensão: agora foi uma pessoa, e o que tinha sido coletado não é mais entregue
-  update public.xml_tarefas t set suspensa_em = null
+  update public.xml_tarefas t set suspensa_em = null, mensagem = 'Cancelado pelo usuário.'
    where t.agendamento_id = any(v_pedidos) and t.org_id = p_org and t.suspensa_em is not null and t.entrega_desfecho is null;
   update public.xml_tarefas t set status = 'cancelado', concluido_em = now(), mensagem = 'Cancelado pelo usuário.', suspensa_em = null,
          parada_tentativa = case when t.status = 'processando' then t.tentativa_id end,
@@ -7007,7 +7007,8 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
     join public.organizacoes o on o.id = p.org_id and o.ativo and o.drive_rotas->>'sefaz_pb' = 'nova' order by 1, 2, 3;
 $$;
 
--- Como a pasta está. "atrasado": a entrega esperou uma suspensão, e um pedido mais novo do mesmo mês já registrou a dele. Nulo: reserva perdida. {"bloqueio": "sem_pasta"}: falta o código e o apelido confirmados.
+-- Como a pasta está. "ja_refeitos": a entrega esperou uma suspensão, e um pedido mais novo do mesmo mês já trouxe estes serviços. Nulo: reserva perdida. {"bloqueio": "sem_pasta"}: falta o código e o apelido confirmados.
+drop function if exists public.xml_pasta_ler(uuid, uuid, text, date);
 create or replace function public.xml_pasta_ler(p_org uuid, p_reserva uuid, p_ie text, p_competencia date, p_tarefa uuid default null) returns jsonb
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare v_pasta public.xml_pastas_entrega;
@@ -7016,10 +7017,10 @@ begin
   select p.* into v_pasta from public.xml_pastas_entrega p where p.org_id = p_org and p.ie = p_ie;
   if v_pasta.id is null then return '{"bloqueio": "sem_pasta"}'::jsonb; end if;
   return jsonb_build_object('pasta_id', v_pasta.id, 'nome', v_pasta.nome,
-    'atrasado', exists (select 1 from public.xml_tarefas t join public.xml_agendamentos a on a.id = t.agendamento_id
-                          join public.xml_tarefas n on n.org_id = t.org_id and n.ie = t.ie and n.criado_em > t.suspensa_em and n.entrega_desfecho is not null
-                          join public.xml_agendamentos b on b.id = n.agendamento_id and b.data_inicio = a.data_inicio
-                         where t.id = p_tarefa),
+    'ja_refeitos', coalesce((select jsonb_agg(distinct s.servico) from public.xml_tarefas t join public.xml_agendamentos a on a.id = t.agendamento_id
+      join public.xml_tarefas n on n.org_id = t.org_id and n.ie = t.ie and n.criado_em > t.suspensa_em and n.status <> 'cancelado' and n.entrega_desfecho is not null
+      join public.xml_agendamentos b on b.id = n.agendamento_id and b.data_inicio = a.data_inicio
+      cross join unnest(public.xml_tipos_expandidos(n.tipos)) s(servico) where t.id = p_tarefa), '[]'::jsonb),
     'versao', coalesce((select m.versao from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), 0),
     'ausentes', coalesce((select m.ausentes from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
     'avisos', coalesce((select m.avisos from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
@@ -7321,7 +7322,7 @@ begin
     select coalesce(jsonb_agg(a.valor), '[]'::jsonb) into p_arquivos from jsonb_array_elements(p_arquivos) a(valor)
      where not exists (select 1 from public.xml_entregas e join public.xml_entrega_tarefas v on v.entrega_id = e.id
                          join public.xml_tarefas n on n.id = v.tarefa_id and n.criado_em > v_tarefa.suspensa_em
-                        where e.org_id = v_tarefa.org_id and e.caminho = a.valor->>'caminho' and e.md5 <> a.valor->>'md5');
+                        where e.org_id = v_tarefa.org_id and e.caminho = a.valor->>'caminho' and e.md5 <> a.valor->>'md5' and e.estado <> 'cancelada');
   end if;
 
   -- conteúdo novo no mesmo caminho: o anterior que ainda não chegou ao Drive não vai mais
@@ -7479,6 +7480,14 @@ commit;
 -- Vale para os pedidos (ATF, NFS-e e reprocessamentos). Monitor Fiscal, NFC-e, NF-e emitidas e MEI têm filas próprias.
 -- Aplicar depois da 20261224180000 e depois do robô novo: o antigo não conhece o motivo "suspensa".
 begin;
+
+-- As anteriores mudaram antes de serem aplicadas. Com a versão antiga delas, esta entraria e toda suspensão falharia depois. Reaplicar só algumas
+-- também não serve: uma mais velha desfaz a função que outra mais nova trocou.
+do $$ begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'xml_tarefas' and column_name = 'suspensa_em') then
+    raise exception 'Reaplique, em ordem, todas as migrações desde a 20261218100000 antes desta.';
+  end if;
+end $$;
 
 -- A fila antes do escritório: quem reserva trava a tarefa e depois o escritório. Por comando, porque o gatilho da linha
 -- já roda com o escritório travado.

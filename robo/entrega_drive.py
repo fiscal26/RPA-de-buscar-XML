@@ -172,6 +172,11 @@ class EntregaDrive:
             identidade = pedido.get('tarefa') if isinstance(pedido, dict) else None
             if not isinstance(identidade, dict) or identidade.get('id') != tarefa_id:
                 continue
+            if pedido['campos'].get('status') == 'cancelado':
+                # coleta interrompida pela suspensão, que o banco ainda sem a PO-78-38 devolveu à fila: recomeça inteira
+                ativa.unlink(missing_ok=True)
+                suspensa.unlink(missing_ok=True)
+                return False
             escopo = pedido.get('escopo')
             if escopo is None:
                 # Pedidos anteriores guardavam somente a pasta e os caminhos do lote.
@@ -184,11 +189,6 @@ class EntregaDrive:
                 mesmos_dados = escopo == _escopo_tarefa(tarefa)
             if not mesmos_dados or pedido['destino'] != self.destino:
                 raise ValueError('O pedido anterior pertence a outro contexto de entrega.')
-            if pedido['campos'].get('status') == 'cancelado':
-                # coleta interrompida pela suspensão, que o banco ainda sem a PO-78-38 devolveu à fila: recomeça inteira
-                ativa.unlink(missing_ok=True)
-                suspensa.unlink(missing_ok=True)
-                return False
             pedido['tarefa']['tentativa_id'] = tentativa
             pedido['escopo'] = _escopo_tarefa(tarefa)
             gravar_json_atomico(nova, pedido)
