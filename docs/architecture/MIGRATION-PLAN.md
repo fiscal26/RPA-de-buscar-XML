@@ -45,7 +45,7 @@ Usar `robo/observar_entregas.py` no laboratório. Comparar inventário local, re
 ## M04 a M09 · Pendências a transportar
 
 - **M04** · R32 e PO-78-34/35. NFS-e com lote importável e notas individuais à parte. Código único e apelido. Validar as pastas por origem e o cadastro da filial. R41–R47 têm prova local, manter os contratos dos monitores.
-- **M05** · N1, N2, N3, N5 e T05. Diferenciar pedido cancelado de nota fiscal cancelada. Confirmar Q-V11-01 antes de mudar a retomada automática.
+- **M05** · N1, N2, N3, N5 e T05. Diferenciar pedido cancelado de nota fiscal cancelada. Q-V11-01 respondida: a suspensão cancela as coletas e a liberação exige novo pedido (PO-78-38).
 - **M06** · R35/T08, R49 e PO-78-36/37. Conferir erro de ciência na tela mesmo com correção local no robô. Verificar a ciência de saltos por usuário do escritório.
 - **M07** · R09, R11/N4, N7 e N8. Sem sucesso falso, duplicação ou descarte de pendências. Rever os limites da busca por número sem reabrir o motor inteiro.
 - **M08** · Matriz 06 e V08. Homologar ATF, SEFAZ/SVRS, Supabase, VPS, agendador, Drive e importação no Domínio conforme o escopo autorizado. Conferir duas filas reais, cancelamento, retenção, resposta 526 e recuperação. P3/P4 do registro da PO permanecem identificadas até decisão.

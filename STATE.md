@@ -15,7 +15,7 @@
 1. Leia [arquitetura](docs/architecture/ARCHITECTURE-V1.1.md), [M02](docs/architecture/MIGRATION-PLAN.md#m02-fluxo-mínimo), [decisões da PO](docs/engineering/PO-DECISIONS.md) e [regras da equipe](docs/engineering/ENGINEERING-GUIDELINES.md).
 2. A rota nova já é aceita pelo banco (`preparando → nova ↔ pausada`), sem desligar gatilho, e nenhum escritório está nela. Com rota, só o publicador da pasta escreve: a entrega por arquivo e a cópia periódica ficam fora daquela origem.
 3. Próximo recorte: telas do portal (apelido da pasta, bloqueios, conferência de versões). Antes do piloto: inventário da pasta atual, ensaio com Drive real em conta de teste e a ordem de implantação (banco, robô, `drive.sh`, portal).
-4. Na próxima sessão com a PO, encaminhe **Q-V11-01** do [registro](docs/engineering/PO-DECISIONS.md). A modelagem dos documentos pode avançar independentemente da resposta.
+4. **Q-V11-01** foi respondida em 24/12: ao liberar, exigir novo pedido ([PO-78-38](docs/engineering/PO-DECISIONS.md)). Desenho no complemento de 24/12 da [Spec 02](docs/engineering/V1.0.0-SPEC02-DESENHO.md); a implementação está em curso.
 
 ## Evidência que muda o trabalho
 
