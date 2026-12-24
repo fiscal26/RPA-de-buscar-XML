@@ -1,5 +1,7 @@
 # Continuidade do PR #78 para Claude e equipe • 23/12/2026
 
+> **Para retomar a V1.1, leia [STATE.md](../../STATE.md).** A sequência M01–M09 e as regras de revisão da V1.1 substituem o roteiro de trabalho deste registro histórico. Os IDs, as provas e as pendências continuam disponíveis.
+
 **Próxima etapa da V1.1 — Frente 03, pastas e ZIPs.** Antes de mudar a rota de entrega, fechar o conflito entre o robô e a cópia periódica (02-F) no piloto. O PR #78 continua sendo a estabilização V1.0.0. Sem autorização para merge ou produção.
 
 > **Decisões da PO em 23/12, posteriores a este texto:** suspender para as coletas sem cancelar (PO-78-32), e o PDF refeito é avisado só no
