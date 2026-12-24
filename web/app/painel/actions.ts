@@ -11,7 +11,7 @@ import { normalizarDocumento, normalizarIe } from "@/lib/documentos";
 import { IDS_TIPOS } from "@/lib/xml";
 import { carregarSelecaoSefaz } from "@/lib/cadastro-sefaz";
 import { corrigirNome } from "@/lib/nomes";
-import { criarPedido, pedidosAtuais, type PedidosDaPrevia } from "@/lib/pedido";
+import { criarPedido, pedidosAtuais, repetirSeCruzar, type PedidosDaPrevia } from "@/lib/pedido";
 
 /** Empresa da conferência (sem senha nenhuma: as senhas vão à parte, cifradas, por login). */
 export type ItemAgendamento = {
@@ -199,7 +199,7 @@ export async function cancelarAgendamento(_: EstadoCancelar, form: FormData): Pr
   const { supabase } = await contexto();
   const id = String(form.get("agendamento") ?? "");
   if (!/^[\da-f-]{36}$/i.test(id)) return { erro: "Agendamento inválido." };
-  const { error } = await supabase.rpc("xml_cancelar_agendamento", { p_id: id });
+  const { error } = await repetirSeCruzar(() => supabase.rpc("xml_cancelar_agendamento", { p_id: id }));
   if (error) return { erro: "Não foi possível cancelar. O agendamento continua como estava. Tente de novo." };
   revalidatePath(`/painel/agendamentos/${id}`);
   revalidatePath("/painel/agendamentos");

@@ -7,6 +7,7 @@ import AutoRefresh from "@/components/AutoRefresh";
 import { contexto } from "@/lib/sessao";
 import { competenciaBR, dataHoraBR } from "@/lib/documentos";
 import { ORDEM_TAREFAS, SITUACAO, SITUACOES_ABERTAS, expandirTipos, situacaoTarefa } from "@/lib/xml";
+import { CANCELADA_PELA_SUSPENSAO } from "@/lib/suspensao";
 import Cancelar from "./Cancelar";
 import Pausa from "./Pausa";
 
@@ -83,6 +84,7 @@ export default async function DetalheAgendamento({ params, searchParams }: {
   const pendentes = empresas.filter((t) => t.status === "pendente").length;
   const entregando = empresas.filter((t) => t.status === "entregando").length;
   const coletando = empresas.filter((t) => t.status === "processando").length;
+  const suspensas = empresas.filter((t) => t.status === "cancelado" && t.mensagem === CANCELADA_PELA_SUSPENSAO).length;
   const empresasTexto = (n: number, um: string, varios: string) => (n === 1 ? `1 empresa ${um}` : `${n} empresas ${varios}`);
   const efeitos = [
     pendentes > 0 && empresasTexto(pendentes, "não será coletada", "não serão coletadas"),
@@ -128,6 +130,13 @@ export default async function DetalheAgendamento({ params, searchParams }: {
             : `Pausado em ${dataHoraBR(ag.pausado_em)}. `}
           {pendentes > 0 && `${empresasTexto(pendentes, "espera", "esperam")} você retomar. `}
           As entregas no Drive continuam.
+        </p>
+      )}
+
+      {suspensas > 0 && (
+        <p className="faixa alerta" role="status">
+          {`A coleta de ${empresasTexto(suspensas, "foi cancelada", "foi cancelada")} porque o escritório foi suspenso. `}
+          O que já tinha sido coletado não se perde. Para buscar o restante, <Link href="/painel/agendar">faça um novo pedido</Link>.
         </p>
       )}
 

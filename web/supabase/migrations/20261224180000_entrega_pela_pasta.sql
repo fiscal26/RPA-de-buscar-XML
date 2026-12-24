@@ -49,7 +49,7 @@ declare v_tarefa public.xml_tarefas; v_competencia date; v_detalhes jsonb; v_com
 begin
   if jsonb_typeof(p_campos) is distinct from 'object' or jsonb_typeof(p_arquivos) is distinct from 'array'
      or (p_campos - array['status','mensagem','detalhes','pasta','qtd_xml']) <> '{}'::jsonb
-     or coalesce(p_campos->>'status', 'concluido') not in ('concluido', 'sem_notas', 'erro', 'fora_do_ar', 'certificado', 'senha_invalida') then
+     or coalesce(p_campos->>'status', 'concluido') not in ('concluido', 'sem_notas', 'erro', 'fora_do_ar', 'certificado', 'senha_invalida', 'cancelado') then
     raise exception 'Campos inválidos no registro da entrega.' using errcode = '22023';
   end if;
   if exists (select 1 from jsonb_to_recordset(p_arquivos) a(servico text, caminho text, md5 text)
@@ -61,9 +61,23 @@ begin
   v_tarefa := public.xml_entrega_travar(p_tarefa, p_tentativa);
   -- já registrada e só a resposta se perdeu: vale mesmo com o escritório suspenso nesse meio tempo (nada é enviado aqui)
   if exists (select 1 from public.xml_tarefas t where t.id = p_tarefa and t.tentativa_id = p_tentativa
-                and t.entrega_desfecho is not null and t.status not in ('processando', 'cancelado')) then return true; end if;
-  if v_tarefa.id is null then return false; end if;
-  if v_tarefa.status <> 'processando' then return false; end if;
+                and t.entrega_desfecho is not null and t.status <> 'processando'
+                and (t.status <> 'cancelado' or t.suspensa_em is not null)) then return true; end if;
+  if v_tarefa.id is null then  -- terminou de coletar com a reserva vencida, e a suspensão veio antes de outra tentativa
+    update public.xml_tarefas t set tentativa_id = p_tentativa
+     where t.id = p_tarefa and t.status = 'cancelado' and t.suspensa_em is not null and t.tentativa_id is null
+       and exists (select 1 from public.organizacoes o where o.id = t.org_id and o.ativo)
+    returning t.* into v_tarefa;
+    if v_tarefa.id is null then return false; end if;
+  end if;
+  if v_tarefa.status <> 'processando' and (v_tarefa.status <> 'cancelado' or v_tarefa.suspensa_em is null) then return false; end if;
+  -- 'cancelado': a suspensão interrompeu a coleta, e só os serviços que tinham terminado são entregues (PO-78-38)
+  if p_campos->>'status' = 'cancelado' then
+    if v_tarefa.status <> 'cancelado' then
+      raise exception 'Campos inválidos no registro da entrega.' using errcode = '22023';
+    end if;
+    p_campos := p_campos || jsonb_build_object('mensagem', v_tarefa.mensagem);
+  end if;
   select a.data_inicio into v_competencia from public.xml_agendamentos a where a.id = v_tarefa.agendamento_id;
   v_com_rota := public.xml_entrega_rota(p_tarefa, p_tentativa) <> '';
   -- A confirmação do Drive vale por 1 hora: depois disso o arquivo pode ter sido apagado lá, e é conferido de novo. Com
@@ -104,7 +118,7 @@ begin
 
   v_detalhes := coalesce(p_campos->'detalhes', '{}'::jsonb);
   update public.xml_tarefas t
-     set status = 'entregando', reserva_ate = null, concluido_em = null,
+     set status = 'entregando', reserva_ate = null, concluido_em = null, parada_tentativa = null, parada_ate = null,
          entrega_desfecho = jsonb_build_object('status', coalesce(p_campos->>'status', 'concluido'),
            'mensagem', coalesce(p_campos->>'mensagem', ''), 'detalhes', v_detalhes),
          mensagem = coalesce(p_campos->>'mensagem', ''), pasta = coalesce(p_campos->>'pasta', t.pasta),

@@ -121,6 +121,8 @@ class Trabalho:
     motivo_da_perda: Callable[[], str | None] | None = field(default=None, kw_only=True, repr=False)
     reserva_perdida: bool = field(default=False, init=False)
     parada_decidida: bool = field(default=False, init=False)  # escritório suspenso ou pedido cancelado
+    suspenso: bool = field(default=False, init=False)  # parada pela suspensão: o que já terminou ainda é entregue (PO-78-38)
+    parcial: dict[str, dict] = field(default_factory=dict, init=False)  # serviço -> situação, à espera da releitura da caixa
     gravados: dict[str, dict[str, str]] = field(default_factory=dict, init=False)  # serviço -> {caminho na raiz: md5}
 
     def __post_init__(self):
@@ -142,7 +144,8 @@ class Trabalho:
         except Exception as e:  # sem saber o motivo, a caixa ATF fica para conferência
             log.warning("   motivo da parada não obtido: %s", type(e).__name__)
             return
-        self.parada_decidida = motivo in ("escritorio_inativo", "cancelada")
+        self.suspenso = motivo in ("escritorio_inativo", "suspensa")  # "suspensa": o escritório já foi liberado
+        self.parada_decidida = self.suspenso or motivo == "cancelada"
 
     @property
     def rotulo(self) -> str:
@@ -299,8 +302,9 @@ class Executor:
 
     @staticmethod
     def _com_gravados(trabalhos: list[Trabalho], resultados: list[Resultado]) -> list[Resultado]:
-        """Quem perdeu a reserva não entrega: o escritório foi suspenso, o pedido cancelado, ou outra tentativa coleta de novo."""
-        return [replace(r, gravados={} if t.reserva_perdida else t.gravados) for t, r in zip(trabalhos, resultados, strict=True)]
+        """Quem perdeu a reserva não entrega: o pedido foi cancelado, ou outra tentativa coleta de novo. Com o escritório
+        suspenso, o que já tinha terminado é separado no fim (so_o_que_terminou)."""
+        return [replace(r, gravados={} if t.reserva_perdida and not t.suspenso else t.gravados) for t, r in zip(trabalhos, resultados, strict=True)]
 
     def _entrar(self, t: Trabalho):
         sessao = (t.escopo, self._impressao(t.login, t.senha))
@@ -1030,6 +1034,26 @@ def detalhes_finais(tipos: list[str], r: Resultado, andamento: dict) -> dict:
             "o ATF não devolveu o XML" if tipo in TIPO_TELA else "não foi concluído nesta execução")
         detalhes[tipo] = {**(d or {}), "situacao": "erro", "mensagem": motivo}
     return detalhes
+
+
+def so_o_que_terminou(tipos: list[str], r: Resultado, andamento: dict) -> Resultado:
+    """O escritório foi suspenso no meio da coleta (PO-78-38). O serviço que já tinha terminado, mesmo com aviso, é entregue na
+    liberação; o que parou no caminho sai como cancelado, mesmo com arquivos guardados, e o pedido também, com o motivo dado pelo banco."""
+    detalhes = {}
+    for tipo in tipos:
+        fim, feito = r.detalhes.get(tipo) or {}, andamento.get(tipo) or {}
+        if fim.get("situacao") in ("concluido", "sem_movimento"):
+            detalhes[tipo] = dict(fim)
+        elif feito.get("situacao") in FINAIS:
+            detalhes[tipo] = {**fim, **feito}
+        else:  # o erro que só apareceu depois da parada é consequência dela
+            detalhes[tipo] = {"situacao": "cancelado", "mensagem": ""}
+    situacoes = {d["situacao"] for d in detalhes.values()}
+    status = next((s for s in ("cancelado", "concluido", "erro") if s in situacoes), "sem_notas")
+    prontos = {tipo for tipo, d in detalhes.items() if d["situacao"] != "cancelado"}
+    return replace(r, status=status, detalhes=detalhes, mensagem="" if status == "cancelado" else r.mensagem,
+                   entrega={tipo: a for tipo, a in r.entrega.items() if tipo in prontos},
+                   gravados={tipo: a for tipo, a in r.gravados.items() if tipo in prontos})
 
 
 def sem_permissao(mensagem_atf: str) -> str:
@@ -1923,7 +1947,7 @@ class Robo:
         for trabalhos, rs in repescados:
             for trabalho, r in zip(trabalhos, rs):
                 t = self.aguardando.pop(id(trabalho), None)
-                if t is not None and self._finalizar(t, r):
+                if t is not None and self._finalizar(t, r, trabalho):
                     log.info("   %s -> %s: %s", t["nome"], r.status, r.mensagem)
                 if t is not None and trabalho.parada_decidida:
                     self.portal.confirmar_parada(t)
@@ -1969,9 +1993,11 @@ class Robo:
             log.warning("Rota da entrega da tarefa %s não confirmada: %s", t["id"], erro)
             return True
 
-    def _finalizar(self, t, r: Resultado) -> bool:
+    def _finalizar(self, t, r: Resultado, trabalho: Trabalho | None = None) -> bool:
         tentativa = t["tentativa_id"]
         andamento = next((d for tarefa, d in list(self.em_curso.values()) if tarefa["tentativa_id"] == tentativa), {})
+        if trabalho is not None and trabalho.suspenso:
+            r = so_o_que_terminou(arquivos.expandir_tipos(t.get("tipos") or []), r, {**trabalho.parcial, **andamento})
         detalhes = detalhes_finais(arquivos.expandir_tipos(t.get("tipos") or []), r, andamento)
         campos = {
             "status": r.status, "mensagem": r.mensagem[:500], "qtd_xml": r.qtd_xml,
@@ -1995,8 +2021,8 @@ class Robo:
                     publicador.levar_ao_banco(f"{tentativa}.json", self.portal)
                 except Exception as erro:
                     log.warning("Entrega da tarefa %s ainda não registrada no portal (tenta de novo): %s", t["id"], erro)
-        else:
-            aceito = self.portal.atualizar_tarefa_reservada(t, campos)
+        else:  # cancelada pela suspensão e sem nada a entregar: o banco já tem o resultado
+            aceito = r.status != "cancelado" and self.portal.atualizar_tarefa_reservada(t, campos)
         # Uma falha posterior não deve repetir o retorno de uma tentativa encerrada.
         self.tarefas_atuais = [pendente for pendente in getattr(self, "tarefas_atuais", [])
                               if pendente.get("tentativa_id") != tentativa]
@@ -2065,10 +2091,11 @@ class Robo:
         if resultado.pendente:
             # A caixa continua pendente, inclusive quando o banco recusou a atualização.
             self.aguardando[id(trabalho)] = tarefa
+            trabalho.parcial = resultado.detalhes
             aceito = self.portal.atualizar_tarefa_reservada(
                 tarefa, {"mensagem": resultado.mensagem[:500], "detalhes": resultado.detalhes})
         else:
-            aceito = self._finalizar(tarefa, resultado)
+            aceito = self._finalizar(tarefa, resultado, trabalho)
         if not aceito and not resultado.pendente:
             trabalho.perder_reserva()  # a rodada pode ter acabado em erro sem saber do cancelamento
         if trabalho.parada_decidida:

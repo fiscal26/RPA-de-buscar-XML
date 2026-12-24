@@ -219,12 +219,16 @@ create or replace function public.xml_pedido_cancelar(p_id uuid, p_org uuid) ret
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare n integer; v_pedidos uuid[];
 begin
+  perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));  -- antes de qualquer tarefa, como a reserva e a suspensão
   perform pg_advisory_xact_lock(hashtextextended('entrega:' || p_org::text, 0));
   select array_agg(a.id) into v_pedidos from public.xml_agendamentos a
    where a.org_id = p_org and (a.id = p_id
       or (a.reprocessamento_de = p_id and a.reprocessamento_automatico
           and not exists (select 1 from public.xml_tarefas t where t.agendamento_id = a.id and t.status not in ('pendente', 'cancelado'))));
-  update public.xml_tarefas t set status = 'cancelado', concluido_em = now(), mensagem = 'Cancelado pelo usuário.',
+  -- cancelada antes pela suspensão: agora foi uma pessoa, e o que tinha sido coletado não é mais entregue
+  update public.xml_tarefas t set suspensa_em = null
+   where t.agendamento_id = any(v_pedidos) and t.org_id = p_org and t.suspensa_em is not null and t.entrega_desfecho is null;
+  update public.xml_tarefas t set status = 'cancelado', concluido_em = now(), mensagem = 'Cancelado pelo usuário.', suspensa_em = null,
          parada_tentativa = case when t.status = 'processando' then t.tentativa_id end,
          parada_ate = case when t.status = 'processando' then t.reserva_ate end,
          tentativa_id = case when t.status = 'processando' then null else t.tentativa_id end,

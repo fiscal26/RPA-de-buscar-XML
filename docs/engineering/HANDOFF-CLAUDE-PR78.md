@@ -4,7 +4,7 @@
 
 **Próxima etapa da V1.1 — Frente 03, pastas e ZIPs.** Antes de mudar a rota de entrega, fechar o conflito entre o robô e a cópia periódica (02-F) no piloto. O PR #78 continua sendo a estabilização V1.0.0. Sem autorização para merge ou produção.
 
-> **Decisões da PO em 23/12, posteriores a este texto:** suspender para as coletas sem cancelar (PO-78-32), e o PDF refeito é avisado só no
+> **Decisões da PO em 23/12, posteriores a este texto:** suspender cancela as coletas e a liberação exige novo pedido (PO-78-38, de 24/12), e o PDF refeito é avisado só no
 > portal, sem e-mail (PO-78-36). Por isso as migrações `20261224110000` e `20261224130000` e a variável `EMAIL_SUPORTE` saíram. Onde o texto
 > abaixo diz o contrário, valem as decisões.
 

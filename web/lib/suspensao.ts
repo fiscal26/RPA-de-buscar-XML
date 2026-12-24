@@ -12,8 +12,8 @@ export function situacaoEscritorio(e: EstadoEscritorio): { rotulo: string; class
   }
   return {
     rotulo: "Suspenso", classe: "st-neutro",
-    texto: "Ninguém deste escritório consegue entrar e nada novo vai ao Drive dele. As coletas estão paradas e os arquivos, "
-      + "guardados. Tudo continua quando o escritório for liberado.",
+    texto: "Ninguém deste escritório consegue entrar e nada novo vai ao Drive dele. Quando ele for liberado, o que já foi "
+      + "coletado segue para o Drive. As coletas que não terminaram não voltam: é preciso um novo pedido.",
   };
 }
 
@@ -25,9 +25,12 @@ export function ativoPedido(acao: unknown): boolean | null {
 }
 
 export const CONFIRMAR_SUSPENSAO =
-  "Ninguém do escritório poderá entrar e as coletas dele param, inclusive a que estiver em andamento. "
-  + "Só termina o envio ao Drive que já começou. Os pedidos e os arquivos ficam guardados e continuam quando o escritório "
-  + "for liberado. Se mantiver o escritório ativo, todos os trabalhos continuam.";
+  "Ninguém do escritório poderá entrar. As coletas que não terminaram serão canceladas, inclusive as da fila, e não voltam "
+  + "quando ele for liberado: será preciso um novo pedido. O que já foi coletado fica guardado e vai para o Drive na "
+  + "liberação. Se mantiver o escritório ativo, todos os trabalhos continuam.";
+
+/** O que o banco grava na tarefa que a suspensão cancelou (20261224190000). */
+export const CANCELADA_PELA_SUSPENSAO = "Coleta cancelada porque o escritório foi suspenso. Para continuar, faça um novo pedido.";
 
 export const FALHA_ALTERAR_ESCRITORIO =
   "Não foi possível confirmar a alteração. Confira a situação deste escritório antes de tentar de novo.";

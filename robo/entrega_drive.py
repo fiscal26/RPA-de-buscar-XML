@@ -291,11 +291,11 @@ class EntregaDrive:
 
     def _recuperar_suspensas(self) -> None:
         """Na partida e a cada 10 minutos: um robô antigo na mesma pasta pode ter guardado o pedido de uma tarefa que ainda vale.
-        Tarefa em entrega não volta à coleta, e por isso só aqui ele seria encontrado de novo."""
+        Tarefa em entrega, ou cancelada pela suspensão, não volta à coleta, e por isso só aqui ele seria encontrado de novo."""
         for caminho in sorted(self.suspensas.glob('*.json')):
             try:
                 pedido = json.loads(caminho.read_text(encoding='utf-8'))
-                if self._motivo is not None and self._motivo(pedido['tarefa']) is None:
+                if self._motivo is not None and self._motivo(pedido['tarefa']) in (None, 'suspensa'):
                     caminho.replace(arquivo_validado(self.fila, caminho.name))
             except FileNotFoundError:
                 continue

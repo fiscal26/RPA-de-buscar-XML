@@ -45,7 +45,7 @@ def _parar_no_meio(cfg, monkeypatch, motivo, na_ultima_leitura=False):
 
 
 @pytest.mark.parametrize("na_ultima_leitura", [False, True])
-@pytest.mark.parametrize("motivo", ["escritorio_inativo", "cancelada"])
+@pytest.mark.parametrize("motivo", ["escritorio_inativo", "suspensa", "cancelada"])
 def test_parada_decidida_por_alguem_libera_a_caixa_e_o_login_volta_a_coletar(cfg, monkeypatch, motivo, na_ultima_leitura):  # noqa: F811
     robo, caixa, atualizacoes = _parar_no_meio(cfg, monkeypatch, motivo, na_ultima_leitura)
     assert _marcadores(cfg) == []

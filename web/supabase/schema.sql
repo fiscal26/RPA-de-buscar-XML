@@ -4681,6 +4681,7 @@ create or replace function public.xml_mei_registrar_tarefa_reservada(
   p_tarefa uuid, p_tentativa uuid, p_org uuid, p_ie text, p_meses jsonb, p_inicio_atividade date default null
 ) returns integer language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
+  perform 1 from public.organizacoes o where o.id = p_org for share;  -- o escritório antes da tarefa, como a suspensão
   perform 1 from public.xml_tarefas t
    where t.id = p_tarefa and t.status = 'processando' and t.tentativa_id = p_tentativa
      and t.reserva_ate > clock_timestamp()
@@ -5149,6 +5150,8 @@ alter table public.xml_tarefas add constraint xml_tarefas_status_check check (st
   'pendente', 'processando', 'entregando', 'concluido', 'sem_notas', 'senha_invalida', 'certificado', 'erro', 'fora_do_ar', 'cancelado'));
 -- Resultado da coleta (situação, mensagem e detalhes) que passa a valer quando a última entrega é resolvida
 alter table public.xml_tarefas add column if not exists entrega_desfecho jsonb;
+-- PO-78-38: cancelada pela suspensão do escritório (20261224190000), e não por uma pessoa: o que já foi coletado é entregue
+alter table public.xml_tarefas add column if not exists suspensa_em timestamptz;
 
 create table if not exists public.xml_entregas (
   id            uuid primary key default gen_random_uuid(),
@@ -5531,11 +5534,18 @@ begin
 end $$;
 
 -- 'entregue': a entrega terminou e só a resposta se perdeu; o robô pode apagar o pedido local.
+-- 'suspensa': a suspensão cancelou a coleta e o escritório já foi liberado. O robô não coleta mais, mas ainda pode registrar o
+-- que esta tentativa, ou a que venceu antes da suspensão, já tinha terminado.
 create or replace function public.xml_tarefa_motivo_recusa(p_tarefa uuid, p_tentativa uuid)
 returns text language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
 begin
   return (select case
            when t.id is null then 'inexistente'
+           when t.status = 'cancelado' and t.suspensa_em is not null then case
+             when t.tentativa_id is not null and t.tentativa_id is distinct from p_tentativa then 'tentativa'
+             when t.entrega_desfecho is not null then 'entregue'
+             when exists (select 1 from public.organizacoes o where o.id = t.org_id and o.ativo) then 'suspensa'
+             else 'escritorio_inativo' end
            when t.status = 'cancelado' then 'cancelada'
            -- C10-P2-03: o escritório suspenso vem antes da tentativa. A reserva de um suspenso fica vencida até a
            -- reativação (C-2), e a entrega precisa saber que deve segurar o pedido, não descartá-lo.
@@ -5826,12 +5836,16 @@ create or replace function public.xml_pedido_cancelar(p_id uuid, p_org uuid) ret
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare n integer; v_pedidos uuid[];
 begin
+  perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));  -- antes de qualquer tarefa, como a reserva e a suspensão
   perform pg_advisory_xact_lock(hashtextextended('entrega:' || p_org::text, 0));
   select array_agg(a.id) into v_pedidos from public.xml_agendamentos a
    where a.org_id = p_org and (a.id = p_id
       or (a.reprocessamento_de = p_id and a.reprocessamento_automatico
           and not exists (select 1 from public.xml_tarefas t where t.agendamento_id = a.id and t.status not in ('pendente', 'cancelado'))));
-  update public.xml_tarefas t set status = 'cancelado', concluido_em = now(), mensagem = 'Cancelado pelo usuário.',
+  -- cancelada antes pela suspensão: agora foi uma pessoa, e o que tinha sido coletado não é mais entregue
+  update public.xml_tarefas t set suspensa_em = null
+   where t.agendamento_id = any(v_pedidos) and t.org_id = p_org and t.suspensa_em is not null and t.entrega_desfecho is null;
+  update public.xml_tarefas t set status = 'cancelado', concluido_em = now(), mensagem = 'Cancelado pelo usuário.', suspensa_em = null,
          parada_tentativa = case when t.status = 'processando' then t.tentativa_id end,
          parada_ate = case when t.status = 'processando' then t.reserva_ate end,
          tentativa_id = case when t.status = 'processando' then null else t.tentativa_id end,
@@ -7263,7 +7277,7 @@ declare v_tarefa public.xml_tarefas; v_competencia date; v_detalhes jsonb; v_com
 begin
   if jsonb_typeof(p_campos) is distinct from 'object' or jsonb_typeof(p_arquivos) is distinct from 'array'
      or (p_campos - array['status','mensagem','detalhes','pasta','qtd_xml']) <> '{}'::jsonb
-     or coalesce(p_campos->>'status', 'concluido') not in ('concluido', 'sem_notas', 'erro', 'fora_do_ar', 'certificado', 'senha_invalida') then
+     or coalesce(p_campos->>'status', 'concluido') not in ('concluido', 'sem_notas', 'erro', 'fora_do_ar', 'certificado', 'senha_invalida', 'cancelado') then
     raise exception 'Campos inválidos no registro da entrega.' using errcode = '22023';
   end if;
   if exists (select 1 from jsonb_to_recordset(p_arquivos) a(servico text, caminho text, md5 text)
@@ -7275,9 +7289,23 @@ begin
   v_tarefa := public.xml_entrega_travar(p_tarefa, p_tentativa);
   -- já registrada e só a resposta se perdeu: vale mesmo com o escritório suspenso nesse meio tempo (nada é enviado aqui)
   if exists (select 1 from public.xml_tarefas t where t.id = p_tarefa and t.tentativa_id = p_tentativa
-                and t.entrega_desfecho is not null and t.status not in ('processando', 'cancelado')) then return true; end if;
-  if v_tarefa.id is null then return false; end if;
-  if v_tarefa.status <> 'processando' then return false; end if;
+                and t.entrega_desfecho is not null and t.status <> 'processando'
+                and (t.status <> 'cancelado' or t.suspensa_em is not null)) then return true; end if;
+  if v_tarefa.id is null then  -- terminou de coletar com a reserva vencida, e a suspensão veio antes de outra tentativa
+    update public.xml_tarefas t set tentativa_id = p_tentativa
+     where t.id = p_tarefa and t.status = 'cancelado' and t.suspensa_em is not null and t.tentativa_id is null
+       and exists (select 1 from public.organizacoes o where o.id = t.org_id and o.ativo)
+    returning t.* into v_tarefa;
+    if v_tarefa.id is null then return false; end if;
+  end if;
+  if v_tarefa.status <> 'processando' and (v_tarefa.status <> 'cancelado' or v_tarefa.suspensa_em is null) then return false; end if;
+  -- 'cancelado': a suspensão interrompeu a coleta, e só os serviços que tinham terminado são entregues (PO-78-38)
+  if p_campos->>'status' = 'cancelado' then
+    if v_tarefa.status <> 'cancelado' then
+      raise exception 'Campos inválidos no registro da entrega.' using errcode = '22023';
+    end if;
+    p_campos := p_campos || jsonb_build_object('mensagem', v_tarefa.mensagem);
+  end if;
   select a.data_inicio into v_competencia from public.xml_agendamentos a where a.id = v_tarefa.agendamento_id;
   v_com_rota := public.xml_entrega_rota(p_tarefa, p_tentativa) <> '';
   -- A confirmação do Drive vale por 1 hora: depois disso o arquivo pode ter sido apagado lá, e é conferido de novo. Com
@@ -7318,7 +7346,7 @@ begin
 
   v_detalhes := coalesce(p_campos->'detalhes', '{}'::jsonb);
   update public.xml_tarefas t
-     set status = 'entregando', reserva_ate = null, concluido_em = null,
+     set status = 'entregando', reserva_ate = null, concluido_em = null, parada_tentativa = null, parada_ate = null,
          entrega_desfecho = jsonb_build_object('status', coalesce(p_campos->>'status', 'concluido'),
            'mensagem', coalesce(p_campos->>'mensagem', ''), 'detalhes', v_detalhes),
          mensagem = coalesce(p_campos->>'mensagem', ''), pasta = coalesce(p_campos->>'pasta', t.pasta),
@@ -7429,6 +7457,68 @@ begin
     execute format('revoke all on function %s from public, anon, authenticated', f);
     execute format('grant execute on function %s to service_role', f);
   end loop;
+end $$;
+
+notify pgrst, 'reload schema';
+commit;
+
+-- PO-78-38: suspender o escritório cancela tudo o que ainda não terminou de coletar, e liberar não retoma nada: para
+-- continuar, é preciso um pedido novo. O que já foi coletado continua guardado e vai para o Drive na liberação.
+-- Vale para os pedidos (ATF, NFS-e e reprocessamentos). Monitor Fiscal, NFC-e, NF-e emitidas e MEI têm filas próprias.
+-- Aplicar depois da 20261224180000 e depois do robô novo: o antigo não conhece o motivo "suspensa".
+begin;
+
+-- A fila antes do escritório: quem reserva trava a tarefa e depois o escritório. Por comando, porque o gatilho da linha
+-- já roda com o escritório travado.
+create or replace function public.xml_suspensao_travar_fila() returns trigger
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  perform pg_advisory_xact_lock(hashtext('lotivisse_fila_tarefas'));
+  return null;
+end $$;
+
+-- Com as permissões do proprietário: o portal suspende como service_role, que não pode mudar tarefa reservada.
+create or replace function public.xml_suspensao_cancelar() returns trigger
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  -- nem o que terminou com erro volta sozinho às 22h
+  update public.xml_agendamentos a set repete_erros = false where a.org_id = new.id and a.repete_erros;
+  -- tentativa_id fica: se o robô já tinha terminado de coletar, é com ela que o resultado é registrado na liberação
+  update public.xml_tarefas t
+     set status = 'cancelado', concluido_em = now(), suspensa_em = clock_timestamp(),
+         mensagem = 'Coleta cancelada porque o escritório foi suspenso. Para continuar, faça um novo pedido.',
+         parada_tentativa = case when t.status = 'processando' then t.tentativa_id end,
+         parada_ate = case when t.status = 'processando' then t.reserva_ate end, reserva_ate = null
+   where t.org_id = new.id and t.status in ('pendente', 'processando');
+  return null;
+end $$;
+revoke all on function public.xml_suspensao_travar_fila() from public, anon, authenticated, service_role;
+revoke all on function public.xml_suspensao_cancelar() from public, anon, authenticated, service_role;
+
+drop trigger if exists xml_suspensao_travar_fila on public.organizacoes;
+create trigger xml_suspensao_travar_fila before update of ativo on public.organizacoes
+  for each statement execute function public.xml_suspensao_travar_fila();
+-- Também ao liberar: um pedido criado no mesmo instante da suspensão pode não ter sido visto por ela.
+drop trigger if exists xml_suspensao_cancelar on public.organizacoes;
+create trigger xml_suspensao_cancelar after update of ativo on public.organizacoes
+  for each row when (old.ativo is distinct from new.ativo) execute function public.xml_suspensao_cancelar();
+
+-- A repetição criada pelo administrador com o escritório suspenso seria cancelada em silêncio na liberação.
+create or replace function public.xml_reprocessar_erros_sefaz(p_id uuid)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare v_org uuid; v_id uuid;
+begin
+  select org_id into v_org from public.xml_agendamentos where id=p_id and origem='sefaz';
+  if v_org is null or not exists(select 1 from public.perfis p where p.id=auth.uid() and p.ativo
+    and (p.papel='admin' or (p.papel in ('gestor','usuario') and p.org_id=v_org))) then
+    raise exception 'Sem permissão para reprocessar este agendamento';
+  end if;
+  if not exists(select 1 from public.organizacoes o where o.id=v_org and o.ativo) then
+    raise exception 'Escritório suspenso' using errcode='PT423';
+  end if;
+  v_id:=public.xml_criar_reprocessamento_sefaz(p_id,false);
+  if v_id is null then raise exception 'Aguarde o término do agendamento; é necessário haver empresas cadastradas com erro'; end if;
+  return v_id;
 end $$;
 
 notify pgrst, 'reload schema';

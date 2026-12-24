@@ -253,7 +253,10 @@ test("Spec 02 / R27: escritório inativo com o pedido mais antigo não reserva n
       await db.exec("delete from xml_tarefas; delete from xml_agendamentos; update organizacoes set ativo=true");
       await agendar(db, B, m0, tipos, origem); // B é o mais antigo...
       await agendar(db, A, m1, tipos, origem);
-      await db.exec(`update organizacoes set ativo=false where id='${B}'`); // ...e é suspenso depois de pedir
+      // ...e fica inativo com a tarefa na fila. A suspensão a cancela (PO-78-38), mas um pedido feito no mesmo instante pode
+      // escapar dela até a liberação: a reserva não depende só do cancelamento.
+      await db.exec(`alter table organizacoes disable trigger xml_suspensao_cancelar;
+        update organizacoes set ativo=false where id='${B}'; alter table organizacoes enable trigger xml_suspensao_cancelar`);
       const r = await rows(db, reservar);
       assert.ok(r.length >= 1 && r.every((x) => x.org_id === A), `${origem}: só o escritório ativo é servido, sem ser travado pelo inativo`);
       assert.equal((await rows(db, "select count(*)::int n from xml_tarefas where org_id=$1 and status<>'pendente'", [B]))[0].n, 0, `${origem}: tarefa do inativo continua pendente`);

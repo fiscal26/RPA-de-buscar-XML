@@ -50,6 +50,7 @@ create or replace function public.xml_mei_registrar_tarefa_reservada(
   p_tarefa uuid, p_tentativa uuid, p_org uuid, p_ie text, p_meses jsonb, p_inicio_atividade date default null
 ) returns integer language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
+  perform 1 from public.organizacoes o where o.id = p_org for share;  -- o escritório antes da tarefa, como a suspensão
   perform 1 from public.xml_tarefas t
    where t.id = p_tarefa and t.status = 'processando' and t.tentativa_id = p_tentativa
      and t.reserva_ate > clock_timestamp()

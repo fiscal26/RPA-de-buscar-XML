@@ -9,6 +9,8 @@ alter table public.xml_tarefas add constraint xml_tarefas_status_check check (st
   'pendente', 'processando', 'entregando', 'concluido', 'sem_notas', 'senha_invalida', 'certificado', 'erro', 'fora_do_ar', 'cancelado'));
 -- Resultado da coleta (situação, mensagem e detalhes) que passa a valer quando a última entrega é resolvida
 alter table public.xml_tarefas add column if not exists entrega_desfecho jsonb;
+-- PO-78-38: cancelada pela suspensão do escritório (20261224190000), e não por uma pessoa: o que já foi coletado é entregue
+alter table public.xml_tarefas add column if not exists suspensa_em timestamptz;
 
 create table if not exists public.xml_entregas (
   id            uuid primary key default gen_random_uuid(),
@@ -391,11 +393,18 @@ begin
 end $$;
 
 -- 'entregue': a entrega terminou e só a resposta se perdeu; o robô pode apagar o pedido local.
+-- 'suspensa': a suspensão cancelou a coleta e o escritório já foi liberado. O robô não coleta mais, mas ainda pode registrar o
+-- que esta tentativa, ou a que venceu antes da suspensão, já tinha terminado.
 create or replace function public.xml_tarefa_motivo_recusa(p_tarefa uuid, p_tentativa uuid)
 returns text language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
 begin
   return (select case
            when t.id is null then 'inexistente'
+           when t.status = 'cancelado' and t.suspensa_em is not null then case
+             when t.tentativa_id is not null and t.tentativa_id is distinct from p_tentativa then 'tentativa'
+             when t.entrega_desfecho is not null then 'entregue'
+             when exists (select 1 from public.organizacoes o where o.id = t.org_id and o.ativo) then 'suspensa'
+             else 'escritorio_inativo' end
            when t.status = 'cancelado' then 'cancelada'
            -- C10-P2-03: o escritório suspenso vem antes da tentativa. A reserva de um suspenso fica vencida até a
            -- reativação (C-2), e a entrega precisa saber que deve segurar o pedido, não descartá-lo.

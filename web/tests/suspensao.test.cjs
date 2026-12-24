@@ -6,7 +6,7 @@ const ts = require('typescript');
 require.extensions['.ts'] = (m, file) => m._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, file);
-const { situacaoEscritorio, ativoPedido } = require('../lib/suspensao.ts');
+const { situacaoEscritorio, ativoPedido, CANCELADA_PELA_SUSPENSAO } = require('../lib/suspensao.ts');
 
 test('três situações: ativo, suspensão em processamento e suspenso', () => {
   assert.equal(situacaoEscritorio({ ativo: true, suspensao_efetiva_em: null }).rotulo, 'Ativo');
@@ -27,6 +27,12 @@ test('cada situação tem rótulo e cor próprios, e o texto não repete o rótu
     .map(situacaoEscritorio);
   assert.deepEqual([ativo.classe, processando.classe, suspenso.classe], ['st-ok', 'st-alerta', 'st-neutro']);
   for (const s of [processando, suspenso]) assert.ok(!s.texto.startsWith(s.rotulo), s.texto);
+});
+
+// A página do pedido reconhece o cancelamento por esta frase: ela tem de ser, letra por letra, a que o banco grava.
+test('a frase da coleta cancelada pela suspensão é a mesma no banco e no portal', () => {
+  const migracao = fs.readFileSync(require.resolve('../supabase/migrations/20261224190000_suspensao_cancela_coletas.sql'), 'utf8');
+  assert.ok(migracao.includes(`'${CANCELADA_PELA_SUSPENSAO}'`));
 });
 
 test('a tela da equipe usa a confirmação e a ação explícita', () => {

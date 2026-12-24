@@ -5,6 +5,7 @@ import { contexto } from "@/lib/sessao";
 import { clienteAdmin } from "@/lib/supabase/admin";
 import { corrigirNome } from "@/lib/nomes";
 import { emailConfigurado, enderecoSite, enviarEmail, linkCriarSenha } from "@/lib/email";
+import { repetirSeCruzar } from "@/lib/pedido";
 import { ativoPedido, FALHA_ALTERAR_ESCRITORIO } from "@/lib/suspensao";
 
 export type EstadoEquipe = { ok?: string; erro?: string } | undefined;
@@ -141,7 +142,7 @@ export async function alternarEscritorio(_: EstadoEquipe, form: FormData): Promi
   if (!id || ativo === null) return;
   let confirmado = false;
   try {
-    const { data, error } = await clienteAdmin().from("organizacoes").update({ ativo }).eq("id", id).select("id");
+    const { data, error } = await repetirSeCruzar(() => clienteAdmin().from("organizacoes").update({ ativo }).eq("id", id).select("id"));
     confirmado = !error && data?.length === 1 && data[0].id === id;
   } catch {
     // A conexão pode cair mesmo depois da gravação. Atualize a situação antes de sugerir uma nova ação.

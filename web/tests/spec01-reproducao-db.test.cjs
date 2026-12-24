@@ -75,13 +75,13 @@ for (const origem of ["sefaz", "nfse"]) {
       if (await atualizar(db, ta.id, ta.tentativa_id, { status: "concluido", qtd_xml: 7, pasta: "x", mensagem: "fim" })) recusas.push("conclusão");
       const depois = await tarefa(db, ta.id);
       assert.deepEqual(recusas, [], `escritório suspenso ainda aceitou: ${recusas.join("; ")} (estado final ${depois.status}, qtd ${depois.qtd_xml})`);
-      assert.equal(depois.status, "processando");
+      assert.equal(depois.status, "cancelado", "PO-78-38: a suspensão cancela a coleta");
       // o outro escritório avança
       assert.equal(await atualizar(db, tb.id, tb.tentativa_id, { status: "concluido", qtd_xml: 1 }), true);
     } finally { await db.close(); }
   });
 
-  test(`01-B ${origem}: suspenso não reserva; outro escritório avança; reativar permite retomada`, async () => {
+  test(`01-B ${origem}: suspenso não reserva; outro escritório avança; reativar exige pedido novo (PO-78-38)`, async () => {
     const db = await banco();
     try {
       for (const org of [A, B]) await (origem === "sefaz" ? agendarAtf(db, org) : agendarNfse(db, org));
@@ -90,8 +90,9 @@ for (const origem of ["sefaz", "nfse"]) {
       const r = [...await reservar(db, "r1"), ...await reservar(db, "r2")];
       assert.deepEqual([...new Set(r.map((x) => x.org_id))], [B]);
       await suspender(db, A, true);
-      const r2 = await reservar(db, "r3");
-      assert.deepEqual([...new Set(r2.map((x) => x.org_id))], [A], "reativado volta a ser reservado");
+      assert.deepEqual(await reservar(db, "r3"), [], "liberar não retoma o que a suspensão cancelou");
+      await (origem === "sefaz" ? agendarAtf(db, A) : agendarNfse(db, A));
+      assert.deepEqual([...new Set((await reservar(db, "r4")).map((x) => x.org_id))], [A], "o pedido novo é atendido");
     } finally { await db.close(); }
   });
 }

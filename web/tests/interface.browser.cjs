@@ -592,6 +592,16 @@ async function acessivel(page, seletor = 'main') {
     await p.getByText(/2 empresas têm erros que ficaram fora do reprocessamento/).waitFor();
     assert.equal(await p.getByRole('button', { name: /Reprocessar/ }).count(), 0);
     await acessivel(p); await capturar('fora-da-repeticao');
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f7`);
+    const suspensao = p.getByRole('status').filter({ hasText: 'A coleta de 2 empresas foi cancelada porque o escritório foi suspenso.' });
+    await suspensao.waitFor();
+    assert.equal(await suspensao.getByRole('link', { name: 'faça um novo pedido' }).getAttribute('href'), '/painel/agendar');
+    await p.getByText('Concluído: 3', { exact: true }).waitFor(); await p.getByText('Cancelado: 3', { exact: true }).waitFor();
+    for (const tema of ['claro', 'escuro']) for (const width of [390, 1440]) {
+      await p.evaluate((x) => { document.documentElement.dataset.tema = x; }, tema); await p.setViewportSize({ width, height: 900 });
+      assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await acessivel(p); await capturar(`suspenso-${tema}-${width}`);
+    }
     assert.deepEqual(falhas, []);
     await contexto.close();
   });
@@ -643,9 +653,10 @@ async function acessivel(page, seletor = 'main') {
     await botao.click();
     await dialogo.waitFor();
     assert.match(await dialogo.innerText(), /todos os trabalhos continuam/);
-    assert.match(await dialogo.evaluate((d) => document.getElementById(d.getAttribute('aria-describedby'))?.textContent ?? ''), /coletas dele param, inclusive a que estiver em andamento.*continuam quando o escritório for liberado/i);
+    assert.match(await dialogo.evaluate((d) => document.getElementById(d.getAttribute('aria-describedby'))?.textContent ?? ''), /coletas que não terminaram serão canceladas.*será preciso um novo pedido.*O que já foi coletado fica guardado/i);
     assert.match(await botao.getAttribute('aria-label'), /^Suspender escritório .+/, 'o botão diz de qual escritório');
     await acessivel(pagina, 'dialog[open]');
+    if (process.env.CAPTURAS) await pagina.screenshot({ path: path.join(process.env.CAPTURAS, 'suspender-dialogo.png') });
     await dialogo.getByRole('button', { name: 'Manter ativo' }).click();
     await dialogo.waitFor({ state: 'hidden' });
     await botao.click();
