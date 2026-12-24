@@ -3,15 +3,20 @@ de mentira. Dados fictícios."""
 from __future__ import annotations
 
 import hashlib
+import io
 from collections import Counter
+from datetime import date
+from pathlib import Path
 
 import pytest
+from pypdf import PdfReader, PdfWriter
 
 import arquivos
+import pdf_fiscal
 from armazenamento import ContextoArmazenamento, abrir_empresa, criar_subpasta_validada
 from publicador_pasta import Pendente
-from test_spec03_publicador_pg import (A, BASE, CNPJ, IE, MES, OUTRO, PASTA, Queda, Vigia, _escolher, amb, lab, nota,  # noqa: F401
-                                       pg, pytestmark, zipar)
+from test_spec03_publicador_pg import (A, BASE, CNPJ, IE, MES, OUTRO, PASTA, Queda, Vigia, _escolher, amb, fora_da_pasta,  # noqa: F401
+                                       lab, nota, pg, pytestmark, zipar)
 from util import chave, cte, evento_cte
 
 AVISO = "Aviso do Sistema.txt"
@@ -49,7 +54,7 @@ def planilha(lab, dados, ano=2026):
 
 
 def entregar(lab, *recebidos):
-    return lab.robo.entregar(lab.tarefa, MES, list(recebidos))
+    return fora_da_pasta(lab.robo.entregar(lab.tarefa, MES, list(recebidos)))
 
 
 def aviso(lab):
@@ -84,12 +89,21 @@ def test_documento_apagado_volta_quando_pedem_de_novo_e_o_alterado_nao_e_tocado(
     assert tudo(lab) == {"092026/Documentos/A.pdf": b"%PDF-a", "092026/Documentos/B.pdf": b"anotado pelo escritorio"}
 
 
-def test_documento_que_sumiu_do_acervo_espera(lab):  # noqa: F811
-    d = documento(lab, "A.pdf", b"%PDF-a")
+def test_o_que_sumiu_do_acervo_nao_segura_o_resto_nem_vira_nota_que_deixou_de_vir(lab):  # noqa: F811
+    entregar(lab, *lab.pedido(("a.zip", zipar(nota(1), nota(2)))))
+    d, e = documento(lab, "A.pdf", b"%PDF-a"), documento(lab, "B.pdf", b"%PDF-b")
+    [n, m] = lab.pedido(("b.zip", zipar(nota(3))), ("c.zip", zipar(nota(2), nota(1))))
     (lab.raiz / d[1]).unlink()
-    with pytest.raises(Pendente) as erro:
-        entregar(lab, d)
-    assert erro.value.motivo == "original_ausente" and tudo(lab) == {}
+    (lab.raiz / m[1]).unlink()
+    situacoes = {c: a["estado"] for c, a in lab.robo.entregar(lab.tarefa, MES, [d, e, n, m]).items()}
+    assert situacoes == {d[1]: "ausente", e[1]: "confirmada", n[1]: "confirmada", m[1]: "ausente"}
+    assert lab.notas() == Counter("123") and "092026/Documentos/B.pdf" in tudo(lab) and not aviso(lab)
+
+
+def test_arquivo_que_nao_abre_nao_vira_nota_que_deixou_de_vir(lab):  # noqa: F811
+    entregar(lab, *lab.pedido(("a.zip", zipar(nota(1), nota(2)))))
+    entregar(lab, *lab.pedido(("b.zip", zipar(nota(1))), ("c.zip", zipar(nota(2))[:-30])))
+    assert "Não foi possível abrir" in aviso(lab) and lab.sql("select ausentes from xml_pasta_meses") == "{}"
 
 
 # ------------------------------------------------------------------------------------------------ PDF de CT-e
@@ -348,3 +362,88 @@ def test_queda_com_documentos_em_qualquer_chamada(lab, depois):  # noqa: F811
     assert k > 9 and lab.pendentes() == "0"
     assert sorted(tudo(lab)) == [f"092026/{AVISO}", "092026/Documentos/A.pdf", "092026/c.zip", "Dossiê MEI/Faturamento MEI 2026.xlsx"]
     assert tudo(lab)["092026/Documentos/A.pdf"] == b"%PDF-b"
+
+
+# ------------------------------------------------------------------------------------------------ PDF depois da conferência
+@pytest.fixture
+def pdf_do_xml(monkeypatch):
+    """A coleta e o publicador geram o PDF, que diz de qual versão saiu."""
+    feitos = []
+
+    def gerar(dados, modelo):
+        feitos.append(modelo)
+        w = PdfWriter()
+        w.add_blank_page(100, 100)
+        w.add_metadata({"/Valor": "99.00" if b"99.00" in dados else "outro"})
+        saida = io.BytesIO()
+        w.write(saida)
+        return saida.getvalue()
+    monkeypatch.setattr(arquivos, "GERAR_PDF", True)
+    monkeypatch.setattr(pdf_fiscal, "gerar", gerar)
+    return feitos
+
+
+def _pedido_como_a_coleta(lab, *brutos):  # noqa: F811
+    """O que o robô grava e registra: com versões divergentes, a coleta retira o PDF e não sabe qual vale."""
+    contexto = ContextoArmazenamento("portal", A, "sefaz_pb", "ie", IE, "Padaria", "7", "Contábil")
+    with abrir_empresa(lab.raiz, contexto) as empresa:
+        r = arquivos.salvar_originais([(f"{n}.zip", b) for n, b in enumerate(brutos)], empresa, arquivos.Alvo(IE, CNPJ, ["cte_rem"]),
+                                      "cte_rem", MES, periodo=(date(2026, 9, 1), date(2026, 9, 30)))
+        pdfs = [Path(r["pasta"]) / "PDF" / n for n in r["pdfs_cte_entrega"]]
+        return [registro(lab, "cte_rem", Path(p)) for p in [*r["guardados"], *(p for p in pdfs if p.is_file())]]
+
+
+def _valor(lab, ch):  # noqa: F811
+    pdf = tudo(lab).get(f"092026/PDF CT-e/{ch}.pdf")
+    return pdf and PdfReader(io.BytesIO(pdf)).metadata["/Valor"]
+
+
+@pytest.mark.parametrize("vale, valor", [(0, "outro"), (1, "99.00")])
+def test_escolhida_a_versao_do_cte_o_pdf_dela_volta(lab, pdf_do_xml, vale, valor):  # noqa: F811
+    (x, ch), (y, _) = um_cte(1), um_cte(1, valor=99.0)
+    entregar(lab, *_pedido_como_a_coleta(lab, zipar(x)))
+    assert _valor(lab, ch) == "outro"
+    entregar(lab, *_pedido_como_a_coleta(lab, zipar(y)))
+    assert _valor(lab, ch) is None
+    lab.sql(f"select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->{vale}->>'versao') from xml_pasta_conferencias")
+    lab.robo.retomar()
+    assert _valor(lab, ch) == valor and not aviso(lab)
+    # pedidos seguintes: o PDF continua sendo o da versão que vale, sem gerar de novo nem trocar o arquivo
+    id_ = lab.real.achar(f"{ch}.pdf")
+    for bruto in (x, y):
+        pedido = _pedido_como_a_coleta(lab, zipar(bruto))
+        pdf_do_xml.clear()
+        entregar(lab, *pedido)
+        assert (_valor(lab, ch), lab.real.achar(f"{ch}.pdf"), pdf_do_xml) == (valor, id_, [])
+    # apagado pelo escritório: o próximo pedido o devolve
+    lab.real.f[id_]["lixeira"] = True
+    entregar(lab, *_pedido_como_a_coleta(lab, zipar(x)))
+    assert _valor(lab, ch) == valor
+
+
+def test_pdf_da_versao_que_nao_vale_nao_entra(lab, pdf_do_xml):  # noqa: F811
+    (x, ch), (y, _) = um_cte(1), um_cte(1, valor=99.0)
+    entregar(lab, *lab.pedido(("a.zip", zipar(x)), servico="cte_rem"))
+    entregar(lab, *lab.pedido(("b.zip", zipar(y)), servico="cte_rem"))
+    lab.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao') from xml_pasta_conferencias")
+    lab.robo.retomar()
+    d = dacte(lab, ch, pdf_fiscal.gerar(b"99.00", "57"))
+    assert entregar(lab, *lab.pedido(("b.zip", zipar(y)), servico="cte_rem"), d) == sorted([d[1], *[p[1] for p in lab.pedido(("b.zip", zipar(y)), servico="cte_rem")]])
+    assert _valor(lab, ch) == "outro"
+
+
+@pytest.mark.parametrize("defeito", ["original", "biblioteca"])
+def test_sem_como_gerar_o_pdf_o_aviso_diz_e_o_proximo_pedido_tenta_de_novo(lab, pdf_do_xml, monkeypatch, defeito):  # noqa: F811
+    (x, ch), (y, _) = um_cte(1), um_cte(1, valor=99.0)
+    entregar(lab, *lab.pedido(("a.zip", zipar(x, um_cte(2)[0])), servico="cte_rem"))
+    entregar(lab, *lab.pedido(("b.zip", zipar(y)), servico="cte_rem"))
+    lab.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao') from xml_pasta_conferencias")
+    with monkeypatch.context() as m:
+        if defeito == "biblioteca":
+            m.setattr(pdf_fiscal, "gerar", lambda *a: None)
+        else:
+            m.setattr(lab.robo, "_original", lambda *a: (_ for _ in ()).throw(Pendente("original_ausente")))
+        lab.robo.retomar()
+    assert _valor(lab, ch) is None and ch in aviso(lab)
+    entregar(lab, *lab.pedido(("c.zip", zipar(x)), servico="cte_rem"))
+    assert _valor(lab, ch) == "outro" and ch not in aviso(lab)

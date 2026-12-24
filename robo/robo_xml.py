@@ -1217,8 +1217,8 @@ class Portal:
         except ContratoPortalIndisponivel:
             return ""
 
-    def entrega_encerrar(self, tarefa: dict, so_na_vps: list[str]) -> bool:
-        return self._entrega("encerrar", tarefa, p_so_na_vps=so_na_vps)
+    def entrega_encerrar(self, tarefa: dict, arquivos: dict[str, dict]) -> bool:
+        return self._entrega("encerrar", tarefa, p_arquivos=arquivos)
 
     def pastas_pendentes(self) -> list[dict]:
         try:
@@ -1962,6 +1962,13 @@ class Robo:
             except Exception as e:
                 log.warning("   alerta MEI não pedido ao portal: %s", e)
 
+    def _tem_rota(self, t: dict) -> bool:
+        try:
+            return bool(self.portal.entrega_rota(t))
+        except Exception as erro:  # o pedido fica guardado no disco, e a rota é perguntada de novo ao registrar no portal
+            log.warning("Rota da entrega da tarefa %s não confirmada: %s", t["id"], erro)
+            return True
+
     def _finalizar(self, t, r: Resultado) -> bool:
         tentativa = t["tentativa_id"]
         andamento = next((d for tarefa, d in list(self.em_curso.values()) if tarefa["tentativa_id"] == tentativa), {})
@@ -1973,7 +1980,7 @@ class Robo:
         publicador = getattr(self, "entrega_drive", None)
         gravados = {servico: a for servico, a in r.gravados.items() if a}
         # sem serviço concluído, só a entrega pela pasta tem o que levar: documentos e o que veio antes de um erro
-        if publicador and (r.entrega or gravados and self.portal.entrega_rota(t)):
+        if publicador and (r.entrega or gravados and self._tem_rota(t)):
             try:
                 publicador.registrar(t, campos, r.entrega, gravados)
             except (OSError, ValueError) as erro:
@@ -2033,9 +2040,15 @@ class Robo:
         trabalhos = [trabalho for _, trabalho in pares]
         self.em_curso.update({id(trabalho): (tarefa, {}) for tarefa, trabalho in pares})
         resultados = self.executor.executar_rodada(trabalhos)
+        falha = None
         for (tarefa, trabalho), resultado in zip(pares, resultados, strict=True):
             trabalho.senha = ""
-            self._registrar_resultado(tarefa, trabalho, resultado)
+            try:
+                self._registrar_resultado(tarefa, trabalho, resultado)
+            except Exception as erro:  # a falha de uma empresa não perde o que as seguintes coletaram
+                falha = falha or erro
+        if falha:
+            raise falha
 
 
     def _registrar_resultado(self, tarefa, trabalho, resultado):

@@ -16,7 +16,14 @@ const ligar = async () => { await rota("preparando"); await rota("nova"); };
 const arq = (n, md5 = n, servico = "nfe_saida") => ({ servico, caminho: `acervo/${n}`, md5: String(md5).padStart(32, "0"), tamanho: 1 });
 const registrar = (t, arqs, campos = {}) => um("select xml_entrega_registrar($1,$2,$3,$4)", [t, TENT, JSON.stringify({ status: "concluido", mensagem: "ok",
   detalhes: { nfe_saida: { situacao: "concluido", mensagem: "2 notas" } }, ...campos }), JSON.stringify(arqs)]);
-const encerrar = (t, so = [], tent = TENT) => um("select xml_entrega_encerrar($1,$2,$3)", [t, tent, JSON.stringify(so)]);
+const md5 = (n) => String(n).padStart(32, "0");
+/** O que o robô diz de cada arquivo: por padrão, que todos os do pedido foram para a pasta. */
+const encerrar = async (t, outros = {}, tent = TENT) => {
+  const { rows } = await db.query("select e.caminho, e.md5 from xml_entregas e join xml_entrega_tarefas v on v.entrega_id=e.id where v.tarefa_id=$1", [t]);
+  const mapa = { ...Object.fromEntries(rows.map((r) => [r.caminho, { estado: "confirmada", md5: [r.md5] }])), ...outros };
+  return um("select xml_entrega_encerrar($1,$2,$3)", [t, tent, JSON.stringify(Object.fromEntries(Object.entries(mapa).filter(([, a]) => a)))]);
+};
+const como = (n, estado, ...md5s) => ({ [`acervo/${n}`]: { estado, md5: md5s.length ? md5s : [md5(n)] } });
 const status = (t) => um("select status from xml_tarefas where id=$1", [t]);
 const estados = async () => Object.fromEntries((await db.query("select caminho, estado from xml_entregas where estado <> 'cancelada'")).rows.map((r) => [r.caminho.slice(7), r.estado]));
 
@@ -67,17 +74,17 @@ test("com rota, a entrega por tarefa não é autorizada; sem rota, tudo como ant
 test("encerra o pedido inteiro; o outro que divide um arquivo continua esperando", async () => {
   await ligar();
   await registrar(T1, [arq(1), arq(2)]); await registrar(T2, [arq(2), arq(3)]);
-  assert.equal(await encerrar(T1, ["acervo/1"]), true);
+  assert.equal(await encerrar(T1, como(1, "so_na_vps")), true);
   assert.deepEqual([await status(T1), await status(T2)], ["concluido", "entregando"]);
   assert.deepEqual(await estados(), { 1: "so_na_vps", 2: "confirmada", 3: "pendente" });
-  assert.equal(await encerrar(T1, ["acervo/1"]), true, "resposta perdida");
+  assert.equal(await encerrar(T1, como(1, "so_na_vps")), true, "resposta perdida");
   assert.equal(await encerrar(T2), true);
   assert.deepEqual([await status(T2), await estados()], ["concluido", { 1: "so_na_vps", 2: "confirmada", 3: "confirmada" }]);
 });
 
 test("cancelado, suspenso, tentativa velha ou pasta pela metade não encerram", async () => {
   await ligar(); await registrar(T1, [arq(1)]);
-  assert.equal(await encerrar(T1, [], T2), false);
+  assert.equal(await encerrar(T1, {}, T2), false);
   await db.exec("update organizacoes set ativo=false"); assert.equal(await encerrar(T1), false); await db.exec("update organizacoes set ativo=true");
   for (const comp of [MES, "2026-12-31"]) {
     await db.exec(`insert into xml_pastas_entrega(id,org_id,ie,codigo,apelido) values('${T1}','${A}','${IE}','7','P');
@@ -87,7 +94,9 @@ test("cancelado, suspenso, tentativa velha ou pasta pela metade não encerram", 
     assert.equal(await encerrar(T1), false, comp);
     await db.exec("delete from xml_pastas_entrega");
   }
-  await assert.rejects(encerrar(T1, {}), /inválida/);
+  for (const invalida of [[], null, { "acervo/1": { estado: "confirmada" } }, { "acervo/1": { estado: "outra", md5: [md5(1)] } }, { "acervo/1": { md5: [md5(1)] } }]) {
+    await assert.rejects(um("select xml_entrega_encerrar($1,$2,$3)", [T1, TENT, JSON.stringify(invalida)]), /inválida/, JSON.stringify(invalida));
+  }
   await db.exec("update xml_tarefas set status='cancelado'"); assert.equal(await encerrar(T1), false);
 });
 
@@ -101,6 +110,43 @@ test("repetir o pedido minutos depois confere tudo de novo, e o documento refeit
   assert.equal(await um("select string_agg(e.md5, ',') from xml_entregas e join xml_entrega_tarefas v on v.entrega_id=e.id where v.tarefa_id=$1 and e.servico='mei'", [T2]), "8".padStart(32, "0"));
   assert.equal(await encerrar(T2), true);
   assert.deepEqual([await status(T2), await status(T1)], ["concluido", "entregando"], "o pedido T1 ainda vai conferir a pasta");
+});
+
+test("arquivo registrado de novo com outro conteúdo não é dado como entregue pelo que foi lido antes", async () => {
+  await ligar();
+  await registrar(T1, [arq("mei", 7, "mei"), arq(1)]);
+  const lido = como("mei", "confirmada", md5(7));
+  await registrar(T2, [arq("mei", 8, "mei")]);
+  assert.equal(await encerrar(T1, lido), false);
+  assert.deepEqual(await estados(), { 1: "pendente", mei: "pendente" }, "nada é encerrado pela metade");
+  assert.equal(await encerrar(T1, como("mei", "confirmada", md5(7), md5(8))), true, "o robô leu o conteúdo novo");
+  assert.deepEqual([await status(T1), await status(T2), await estados()], ["concluido", "entregando", { 1: "confirmada", mei: "confirmada" }]);
+});
+
+test("arquivo que sumiu da VPS: os outros são entregues, o pedido espera e a coleta nova o encerra", async () => {
+  await ligar();
+  await registrar(T1, [arq(1), arq(2)]);
+  assert.equal(await encerrar(T1, { "acervo/2": null }), false, "o robô precisa dizer o que houve com cada um");
+  assert.equal(await encerrar(T1, como(2, "ausente")), true);
+  assert.deepEqual([await status(T1), await estados()], ["entregando", { 1: "confirmada", 2: "conflito" }]);
+  assert.equal(await um("select motivo from xml_entregas where estado='conflito'"), "arquivo_local_indisponivel");
+  // nas voltas seguintes o robô só fala do que falta; o arquivo que reapareceu é entregue
+  assert.equal(await encerrar(T1, { "acervo/1": null, ...como(2, "ausente") }), true);
+  assert.equal(await status(T1), "entregando");
+  await registrar(T2, [arq(2, 9)]);
+  assert.equal(await encerrar(T1, { "acervo/1": null, ...como(2, "ausente") }), false, "o conteúdo novo é do outro pedido e não vira conflito");
+  assert.deepEqual(await estados(), { 1: "confirmada", 2: "pendente" });
+  assert.equal(await encerrar(T2), true);
+  await um("select xml_entrega_anotar($1,$2,'x')", [T1, TENT]);
+  assert.deepEqual([await status(T1), await status(T2)], ["concluido", "concluido"]);
+});
+
+test("ausente para um pedido não desfaz a entrega que outro confirmou", async () => {
+  await ligar();
+  await registrar(T1, [arq(1)]); await registrar(T2, [arq(1)]);
+  await encerrar(T2);
+  assert.equal(await encerrar(T1, como(1, "ausente")), true);
+  assert.deepEqual([await status(T1), await estados()], ["concluido", { 1: "confirmada" }]);
 });
 
 test("serviço que trouxe só uma parte diz o que faltou enquanto espera e no fim", async () => {

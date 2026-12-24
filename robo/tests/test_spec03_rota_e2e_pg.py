@@ -257,3 +257,108 @@ def test_pedido_de_outro_destino_nao_vai_para_a_pasta(cena):
 def test_banco_antigo_sem_as_funcoes_novas_segue_como_antes(cena):
     cena.amb.sql("drop function xml_entrega_rota(uuid,uuid); drop function xml_pastas_pendentes()")
     assert (cena.amb.portal.entrega_rota({"id": A, "tentativa_id": A}), cena.amb.portal.pastas_pendentes()) == ("", [])
+
+
+# ------------------------------------------------------------------------------------------------ achados da revisão C
+def _dias_depois(cena):
+    cena.amb.sql("update xml_tarefas set concluido_em = now() - interval '2 days'; update xml_agendamentos set criado_em = now() - interval '2 days'")
+
+
+def _entregas(cena):
+    return json.loads(cena.amb.sql("select coalesce(json_object_agg(reverse(split_part(reverse(caminho), '/', 1)) || ' ' || left(md5, 4), estado), '{}') from xml_entregas"))
+
+
+def test_arquivo_que_sumiu_da_vps_nao_segura_os_outros_nem_o_novo_pedido(cena):
+    cena.rota("preparando", "nova")
+    t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1))), ("b.zip", zipar(cena.nota(2)))], certidao=[("Certidão.pdf", b"%PDF-c")])
+    [b] = cena.amb.raiz.rglob("b.zip")
+    b.unlink()
+    cena.passada()
+    assert set(cena.vista()) == {"a.zip", "Documentos/Certidão.pdf"}
+    fim = cena.tarefa(t)
+    assert (fim["status"], fim["mensagem"], sorted(_entregas(cena).values())) == (
+        "entregando", entrega_drive.LOCAL_MUDOU, ["confirmada", "confirmada", "conflito"])
+    assert fim["detalhes"]["nfe_saida"]["mensagem"] == entrega_drive.LOCAL_MUDOU
+    # repetir o que falta não devolve o que o escritório apagou depois da entrega
+    cena.drive.f[cena.drive.achar("a.zip")]["lixeira"] = True
+    cena.passada()
+    assert set(cena.vista()) == {"Documentos/Certidão.pdf"} and cena.tarefa(t)["mensagem"] == entrega_drive.LOCAL_MUDOU
+    # o que a mensagem pede funciona: a fila reserva a coleta nova, que traz o arquivo do pedido anterior
+    _dias_depois(cena)
+    novo = cena.coletar(nfe_saida=[("b.zip", zipar(cena.nota(2), cena.nota(3)))])
+    for _ in range(3):  # o pedido antigo espera o novo entregar e sai da fila na volta seguinte
+        cena.passada()
+    assert (cena.tarefa(novo)["status"], cena.tarefa(t)["status"], cena.fila()) == ("concluido", "concluido", [])
+    assert {"b.zip", "Documentos/Certidão.pdf"} <= set(cena.vista()) and "a.zip" not in cena.vista()
+
+
+def test_pedido_que_so_tinha_o_arquivo_sumido_tambem_solta_a_fila(cena):
+    cena.rota("preparando", "nova")
+    t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])
+    [a] = cena.amb.raiz.rglob("a.zip")
+    a.unlink()
+    cena.passada()
+    assert list(_entregas(cena).values()) == ["conflito"] and cena.tarefa(t)["mensagem"] == entrega_drive.LOCAL_MUDOU
+    _dias_depois(cena)
+    cena.coletar(nfe_saida=[("b.zip", zipar(cena.nota(1)))])
+
+
+@pytest.mark.parametrize("fim", ["cancelado", "excluido"])
+def test_nota_ja_entregue_antes_entra_na_primeira_pasta_mesmo_com_o_ultimo_pedido_cancelado(cena, fim):
+    nome = f"NF-e Saida {cena.hoje()}.zip"
+    cena.coletar(nfe_saida=[(nome, zipar(cena.nota(1)))])
+    cena.passada()
+    cena.amb.sql("update xml_entregas set confirmada_em = now() - interval '3 hours'")
+    _dias_depois(cena)
+    cena.coletar(nfe_saida=[(nome, zipar(cena.nota(1)))])
+    cena.amb.sql("select xml_cancelar_agendamento(id) from xml_agendamentos" if fim == "cancelado" else "delete from xml_agendamentos")
+    assert list(_entregas(cena).values()) == ["cancelada"]
+    cena.rota("preparando", "nova")
+    _dias_depois(cena)
+    cena.coletar(entrega=False, certidao=[("Certidão.pdf", b"%PDF-c")])
+    cena.passada()
+    assert set(cena.vista()) == {nome, "Documentos/Certidão.pdf"}
+
+
+def test_arquivo_de_agendamento_excluido_que_nunca_foi_entregue_nao_entra(cena):
+    cena.coletar(nfe_saida=[(f"NF-e Saida {cena.hoje()}.zip", zipar(cena.nota(1)))])
+    cena.amb.sql("delete from xml_agendamentos")
+    cena.rota("preparando", "nova")
+    cena.coletar(entrega=False, certidao=[("Certidão.pdf", b"%PDF-c")])
+    cena.passada()
+    assert set(cena.vista()) == {"Documentos/Certidão.pdf"}
+
+
+def test_documento_refeito_antes_do_encerramento_nao_e_dado_como_entregue(cena):
+    cena.rota("preparando", "nova")
+    a = cena.coletar(entrega=False, certidao=[("X.xlsx", b"C1")])
+    real, novo = cena.amb.portal.entrega_encerrar, []
+
+    def outro_registra_antes(*k):
+        if not novo:
+            _dias_depois(cena)
+            novo.append(cena.coletar(entrega=False, certidao=[("X.xlsx", b"C2")]))
+        return real(*k)
+    cena.amb.portal.entrega_encerrar = outro_registra_antes
+    [arquivo] = cena.amb.publicador.registradas.glob("*.json")
+    cena.amb.publicador._entregar_na_pasta(arquivo, json.loads(arquivo.read_text()), cena.amb.portal)
+    assert cena.vista() == {"Documentos/X.xlsx": b"C1"} and cena.tarefa(a)["status"] == "entregando"
+    assert "confirmada" not in _entregas(cena).values(), "o conteúdo novo ainda não está na pasta"
+    cena.passada()
+    assert cena.vista() == {"Documentos/X.xlsx": b"C2"}
+    assert (cena.tarefa(a)["status"], cena.tarefa(novo[0])["status"], cena.fila()) == ("concluido", "concluido", [])
+
+
+def test_falha_ao_perguntar_a_rota_nao_perde_o_resultado_da_coleta(cena, monkeypatch):
+    real, falhas = cena.amb.portal.entrega_rota, [1]
+
+    def cai_uma_vez(*a):
+        if falhas:
+            falhas.pop()
+            raise RuntimeError("POST /rest/v1/rpc/xml_entrega_rota -> 503")
+        return real(*a)
+    monkeypatch.setattr(cena.amb.portal, "entrega_rota", cai_uma_vez)
+    t = cena.coletar(entrega=False, certidao=[("Certidão.pdf", b"%PDF-c")])
+    cena.passada()
+    assert (cena.tarefa(t)["status"], cena.tarefa(t)["detalhes"]["certidao"]["situacao"], cena.fila()) == ("concluido", "concluido", [])
+    assert not cena.amb.drive.exists(), "sem rota, o documento segue pela cópia periódica, como antes"

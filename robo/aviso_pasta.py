@@ -11,10 +11,11 @@ NOME = "Aviso do Sistema.txt"
 # chave em `avisos` -> título e explicação
 _ARQUIVOS = {
     "ilegiveis": ("ARQUIVOS QUE NÃO ABRIRAM",
-                  "Chegaram danificados da Secretaria da Fazenda e não foram colocados nesta pasta. Peça a coleta desta competência "
-                  "de novo."),
-    "de_fora": ("ARQUIVOS COM NOTAS DE OUTRA EMPRESA OU DE OUTRO MÊS",
-                "Só as notas desta empresa e desta competência foram colocadas nesta pasta."),
+                  "Não foi possível abrir estes arquivos recebidos da Secretaria da Fazenda. Eles não foram colocados nesta pasta. "
+                  "Peça a coleta desta competência de novo."),
+    "de_fora": ("ARQUIVOS COM NOTAS OU EVENTOS QUE NÃO SÃO DESTA PASTA",
+                "Parte deles é de outra empresa ou de outro mês, ou é evento de uma nota que ainda não chegou. Só o que é desta "
+                "empresa e desta competência foi colocado nesta pasta."),
     "nao_fiscais": ("ARQUIVOS COM ANEXOS QUE NÃO SÃO NOTAS", "Confira se todas as notas esperadas estão nesta pasta."),
 }
 

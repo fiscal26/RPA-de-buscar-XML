@@ -6840,6 +6840,9 @@ grant execute on function public.xml_entrega_autorizar(uuid, uuid) to service_ro
 -- Spec 03, passo 2: a pasta que o escritório vê no Drive (código-apelido / MMAAAA), o que está nela e o que vai mudar.
 -- O robô decide (robo/selecao.py); o banco guarda a decisão antes do primeiro efeito no Drive e recusa a que repetiria ou
 -- perderia uma nota. Só vale para escritório com a rota nova, que ainda não pode ser ligada: nada muda para ninguém.
+-- O arquivo já esteve no Drive alguma vez: pedido de novo e cancelado, ele continua sendo do escritório.
+alter table public.xml_entregas add column if not exists ja_entregue boolean not null default false;
+
 create table if not exists public.xml_pastas_entrega (
   id        uuid primary key default gen_random_uuid(),
   org_id    uuid not null references public.organizacoes(id) on delete cascade,
@@ -7000,9 +7003,9 @@ begin
     'versao', coalesce((select m.versao from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), 0),
     'ausentes', coalesce((select m.ausentes from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
     'avisos', coalesce((select m.avisos from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
-    -- a primeira entrega do mês leva o que o acervo já tinha, menos o que só veio em pedido cancelado
+    -- a primeira entrega do mês leva o que o acervo já tinha, menos o que só veio em pedido cancelado ou excluído
     'cancelados', coalesce((select jsonb_agg(e.caminho || '|' || e.md5) from public.xml_entregas e
-      where e.org_id = p_org and e.ie = p_ie and e.competencia = p_competencia and e.estado = 'cancelada' and e.motivo = 'pedido_cancelado'), '[]'::jsonb),
+      where e.org_id = p_org and e.ie = p_ie and e.competencia = p_competencia and e.estado = 'cancelada' and e.motivo in ('pedido_cancelado', 'sem_tarefa') and not e.ja_entregue), '[]'::jsonb),
     'arquivos', coalesce((select jsonb_agg(to_jsonb(a) order by a.ordem) from public.xml_publicacoes a
                            where a.pasta_id = v_pasta.id and a.competencia = p_competencia and a.estado <> 'retirada'), '[]'::jsonb),
     'conferencias', coalesce((select jsonb_object_agg(c.item, jsonb_build_object('vale', c.vale, 'aplicada', c.aplicada, 'versoes', c.versoes))
@@ -7290,6 +7293,7 @@ begin
   on conflict (org_id, caminho, md5) do update
      set estado = case when e.confirmada_em > v_confirmadas then 'confirmada' else 'pendente' end,
          confirmada_em = case when e.confirmada_em > v_confirmadas then e.confirmada_em end,
+         ja_entregue = e.ja_entregue or e.confirmada_em is not null,
          ie = excluded.ie, competencia = excluded.competencia, servico = excluded.servico,
          tamanho = excluded.tamanho, motivo = '', md5_observado = null;
 
@@ -7354,13 +7358,20 @@ begin
 end $$;
 
 -- A pasta da competência e, se houver, a do Dossiê MEI terminaram: encerra todos os arquivos do pedido juntos. Um a um,
--- encerraria outro pedido que divide um arquivo com este e ainda não terminou. p_so_na_vps: os caminhos que não foram
--- inteiros para a pasta. Repetir depois de perder a resposta devolve o mesmo resultado.
-create or replace function public.xml_entrega_encerrar(p_tarefa uuid, p_tentativa uuid, p_so_na_vps jsonb default '[]'::jsonb)
+-- encerraria outro pedido que divide um arquivo com este e ainda não terminou. p_arquivos: caminho -> {"estado", "md5"}.
+-- estado: confirmada (está na pasta), so_na_vps (não foi inteiro para a pasta) ou ausente (sumiu da VPS antes do envio: fica
+-- em conflito, o pedido continua aberto e a competência pode ser pedida de novo). md5: o do pedido e o que foi lido; se o
+-- arquivo foi refeito e registrado de novo no meio, nada é encerrado e o robô repete. Fora de p_arquivos só pode ficar o que
+-- já foi encerrado antes. Repetir depois de perder a resposta devolve o mesmo resultado.
+create or replace function public.xml_entrega_encerrar(p_tarefa uuid, p_tentativa uuid, p_arquivos jsonb)
 returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare v_tarefa public.xml_tarefas; v_mes date;
 begin
-  if jsonb_typeof(p_so_na_vps) is distinct from 'array' then
+  if jsonb_typeof(p_arquivos) is distinct from 'object' then
+    raise exception 'Lista de arquivos inválida no fim da entrega.' using errcode = '22023';
+  end if;
+  if exists (select 1 from jsonb_each(p_arquivos) a where jsonb_typeof(a.value->'md5') is distinct from 'array'
+                or coalesce(a.value->>'estado', '') not in ('confirmada', 'so_na_vps', 'ausente')) then
     raise exception 'Lista de arquivos inválida no fim da entrega.' using errcode = '22023';
   end if;
   v_tarefa := public.xml_entrega_travar(p_tarefa, p_tentativa);
@@ -7374,12 +7385,19 @@ begin
   if exists (select 1 from public.xml_publicacoes b join public.xml_pastas_entrega p on p.id = b.pasta_id
               where p.org_id = v_tarefa.org_id and p.ie = v_tarefa.ie and b.estado in ('criar', 'retirar')
                 and b.competencia in (v_mes, make_date(extract(year from v_mes)::integer, 12, 31))) then return false; end if;
+  if exists (select 1 from public.xml_entrega_tarefas v join public.xml_entregas e on e.id = v.entrega_id
+              where v.tarefa_id = p_tarefa and e.estado <> 'cancelada'
+                and case when p_arquivos ? e.caminho then not p_arquivos->e.caminho->'md5' ? e.md5
+                         else e.estado in ('pendente', 'conflito') end) then return false; end if;
   update public.xml_entregas e
-     set estado = case when p_so_na_vps ? e.caminho then 'so_na_vps' else 'confirmada' end,
-         confirmada_em = case when not p_so_na_vps ? e.caminho then coalesce(e.confirmada_em, clock_timestamp()) end,
-         motivo = '', md5_observado = null
-    from public.xml_entrega_tarefas v
-   where v.tarefa_id = p_tarefa and e.id = v.entrega_id and e.estado <> 'cancelada';
+     set estado = x.estado, motivo = case when x.estado = 'conflito' then 'arquivo_local_indisponivel' else '' end, md5_observado = null,
+         confirmada_em = case when x.estado = 'confirmada' then coalesce(e.confirmada_em, clock_timestamp()) end
+    from (select v.entrega_id, case when p_arquivos->n.caminho->>'estado' = 'ausente' then 'conflito'
+                                    else p_arquivos->n.caminho->>'estado' end as estado
+            from public.xml_entrega_tarefas v join public.xml_entregas n on n.id = v.entrega_id
+           where v.tarefa_id = p_tarefa and p_arquivos ? n.caminho) x
+   where e.id = x.entrega_id and e.estado <> 'cancelada'
+     and (x.estado <> 'conflito' or e.estado = 'pendente');  -- o que outro pedido já levou continua entregue
   perform public.xml_entrega_fechar(p_tarefa);
   return true;
 end $$;

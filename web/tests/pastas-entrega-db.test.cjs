@@ -315,12 +315,14 @@ test("aviso: o texto e o que há para avisar ficam com a decisão; a pasta do an
   for (const c of ["2026-11-30", "2026-10-31", "2026-12-30"]) await assert.rejects(mes(c), /check/, c);
 });
 
-test("a leitura diz o que só veio em pedido cancelado desta empresa e competência", async () => {
+test("a leitura diz o que só veio em pedido cancelado ou excluído desta empresa e competência", async () => {
   const por = (caminho, estado, motivo, o = {}) => db.query(`insert into xml_entregas(org_id,ie,competencia,servico,caminho,md5,estado,motivo) values($1,$2,$3,'nfce',$4,$5,$6,$7)`,
     [o.org ?? A, o.ie ?? "160100003", o.mes ?? MES, caminho, hex(32, 1), estado, motivo]);
   await db.exec("delete from xml_entregas");
   await por("a", "cancelada", "pedido_cancelado"); await por("b", "cancelada", "substituida"); await por("c", "pendente", "");
   await por("d", "cancelada", "pedido_cancelado", { mes: "2026-10-01" }); await por("e", "cancelada", "pedido_cancelado", { ie: "160100011" });
   await por("f", "cancelada", "pedido_cancelado", { org: B });
-  assert.deepEqual((await ler()).cancelados, [`a|${hex(32, 1)}`]);
+  await por("g", "cancelada", "sem_tarefa"); await por("h", "cancelada", "pedido_cancelado"); await por("i", "cancelada", "sem_tarefa");
+  await db.exec("update xml_entregas set ja_entregue = true where caminho in ('h', 'i')");
+  assert.deepEqual((await ler()).cancelados.sort(), ["a", "g"].map((c) => `${c}|${hex(32, 1)}`), "o que já esteve no Drive continua do escritório");
 });

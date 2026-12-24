@@ -52,6 +52,11 @@ class Vigia:
         return saida
 
 
+def fora_da_pasta(entregue):
+    """Os caminhos do pedido que não foram inteiros para a pasta."""
+    return sorted(caminho for caminho, a in entregue.items() if a["estado"] != "confirmada")
+
+
 class Lab:
     def __init__(self, sock, banco, raiz, drive, tarefa):
         self.sock, self.banco, self.raiz, self.real, self.tarefa = sock, banco, raiz, drive, tarefa
@@ -99,7 +104,7 @@ class Lab:
         return saida
 
     def entregar(self, *arqs, servico="nfe_saida"):
-        return self.robo.entregar(self.tarefa, MES, self.pedido(*arqs, servico=servico))
+        return fora_da_pasta(self.robo.entregar(self.tarefa, MES, self.pedido(*arqs, servico=servico)))
 
     def visivel(self):
         """O que o escritório vê na competência: {nome: bytes}. Falha se houver dois arquivos com o mesmo nome. O aviso, que
@@ -312,9 +317,7 @@ def test_original_trocado_ou_ausente_no_acervo_nao_e_publicado(lab):
     [(servico, caminho, md5)] = lab.pedido(UM_DOIS)
     for estragar in (lambda: (lab.raiz / caminho).write_bytes(TRES[1]), lambda: (lab.raiz / caminho).unlink()):
         estragar()
-        with pytest.raises(Pendente) as erro:
-            lab.robo.entregar(lab.tarefa, MES, [(servico, caminho, md5)])
-        assert erro.value.motivo == "original_ausente"
+        assert lab.robo.entregar(lab.tarefa, MES, [(servico, caminho, md5)]) == {caminho: {"estado": "ausente", "md5": [md5]}}
     de_outro = caminho.replace(A, "00000000-0000-4000-8000-0000000000a2")
     (lab.raiz / de_outro).parent.mkdir(parents=True)
     (lab.raiz / de_outro).write_bytes(UM_DOIS[1])

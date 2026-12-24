@@ -870,6 +870,32 @@ def test_falha_no_fim_do_lote_nao_reescreve_tarefa_ja_confirmada(cfg, monkeypatc
     assert [t["id"] for t in robo._lote_interrompido()] == ["B"]
 
 
+def test_falha_ao_registrar_uma_empresa_nao_perde_o_que_as_outras_trouxeram(cfg, monkeypatch):
+    """Cada empresa registra o seu resultado; a falha é levantada no fim, e só a que falhou é tratada como interrompida."""
+    notas = [("a.xml", nfe(DONO, CLIENTE, ie_emit=IE_EMPRESA, valor=100)),
+             ("b.xml", nfe(CNPJ_B, CLIENTE, ie_emit=IE_B, valor=200))]
+    atf = AtfFalso(cfg, [Recolha(respostas={(IE_EMPRESA, "nfe_saida"): notas[:1], (IE_B, "nfe_saida"): notas[1:]})])
+    monkeypatch.setattr(robo_xml.cripto, "carregar_privada", lambda _: object())
+    monkeypatch.setattr(robo_xml.cripto, "decifrar", lambda *_: "falsa")
+    robo = robo_xml.Robo(cfg)
+    monkeypatch.setattr(robo.executor, "_garantir_chrome", lambda _: setattr(robo.executor, "atf", atf))
+    robo.tarefas_atuais = [linha("A", ORG_A, tipos=["nfe_saida"]), linha("B", ORG_A, IE_B, ["nfe_saida"])]
+    confirmadas = {}
+
+    def enviar(tarefa, dados):
+        if "status" in dados and tarefa["id"] == "A":
+            raise OSError("Falha no retorno da primeira tarefa")
+        if "status" in dados:
+            confirmadas[tarefa["id"]] = dados
+        return True
+
+    monkeypatch.setattr(robo.portal, "atualizar_tarefa_reservada", enviar)
+    with pytest.raises(OSError, match="primeira tarefa"):
+        robo.processar(robo.tarefas_atuais.copy())
+    assert (confirmadas["B"]["status"], confirmadas["B"]["qtd_xml"]) == ("concluido", 1)
+    assert [t["id"] for t in robo._lote_interrompido()] == ["A"]
+
+
 def test_modo_local_usa_contexto_persistente_e_relatorio_isolado(cfg, monkeypatch):
     destino = Path(cfg["pastas"]["destino"])
     arquivo = destino / "config.json"
