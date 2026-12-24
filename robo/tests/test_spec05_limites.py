@@ -1,6 +1,6 @@
 """SPEC 05: valores exatos dos limites dos monitores, escritos por extenso: comparar com a constante do código não prova o
 valor. Dados fictícios, sem rede."""
-from datetime import date, timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -98,7 +98,8 @@ def test_rodada_que_ja_tem_de_esperar_nao_rele_os_antigos(tmp_path, pfx_dest):  
 def test_o_registro_lido_do_banco_chega_ao_monitor(tmp_path, chaves, pfx_dest, monkeypatch):  # noqa: F811
     import cripto
     privada, publica = chaves
-    registro = {"1": _antiga(1, (date.today() - timedelta(days=1)).isoformat()) | {"desde": date.today().isoformat()}}
+    hoje = datetime.now(nfe._FUSO).date()  # o dia do robô é o de Brasília, não o da máquina
+    registro = {"1": _antiga(1, (hoje - timedelta(days=1)).isoformat()) | {"desde": hoje.isoformat()}}
     m = {"org_id": ORG, "id": "m1", "cnpj": CNPJ, "nome": "Padaria", "codigo": "15", "ciencia": False, "ultimo_nsu": 3,
          "org_nome": "Escritório", "pendentes": [], "lacunas": registro,
          "pfx_cifrado": cripto.cifrar_arquivo(pfx_dest, publica), "senha_cifrada": cripto.cifrar("1234", publica)}
