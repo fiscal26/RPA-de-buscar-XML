@@ -8,7 +8,6 @@ from __future__ import annotations
 import glob
 import hashlib
 import logging
-import re
 import shutil
 import time
 from collections.abc import Sequence
@@ -202,7 +201,7 @@ class PublicadorPasta:
                 achados += [(servico, a) for a in arquivos._originais_do_tipo(pasta, nome, mes.competencia[:7])]
                 if servico.startswith("cte"):
                     achados += [(servico, a) for d in arquivos._pastas_do_tipo(pasta, nome) if (d / arquivos.PASTA_PDF).is_dir()
-                                for a in arquivos._arquivos_salvos(d / arquivos.PASTA_PDF) if re.fullmatch(r"\d{44}\.pdf", a.name)]
+                                for a in arquivos._arquivos_salvos(d / arquivos.PASTA_PDF)]
             elif (pasta / nome).is_dir():
                 achados += [(servico, a) for a in arquivos._arquivos_salvos(pasta / nome)
                             if a.name.startswith(f"{nome} {mes.competencia[:7]}")]

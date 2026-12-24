@@ -201,8 +201,13 @@ def test_aviso_apagado_volta_e_o_texto_sobrevive_a_perda_dos_bytes_separados(lab
     def perder():
         for p in lab.separados():
             p.unlink()
-    lab.antes["xml_publicacao_autorizar"] = perder
-    entregar(lab, *fora)
+    lab.antes["xml_publicacao_autorizar"] = lambda: lab.sql("update organizacoes set ativo=false")
+    with pytest.raises(Pendente):
+        entregar(lab, *fora)
+    assert lab.separados()
+    perder()
+    lab.sql("update organizacoes set ativo=true")
+    lab.robo.retomar()
     assert aviso(lab) == texto
 
 
@@ -266,6 +271,13 @@ def test_versao_fora_da_pasta_nunca_conta_como_entregue(lab):  # noqa: F811
     lab.robo.retomar()
     assert sorted(entregar(lab, b, c)) == sorted([b[1], c[1]]), "a que a LotiVisse não escolheu"
     assert entregar(lab, *lab.pedido(("a.zip", zipar(nota(1))))) == [] and lab.notas() == Counter("12")
+    duas, = lab.pedido(("d.zip", zipar(nota(3), nota(3, valor=7.0))))
+    assert entregar(lab, duas) == [duas[1]], "as duas versões no mesmo arquivo"
+
+
+def test_versao_superada_por_outra_melhor_conta_como_entregue(lab):  # noqa: F811
+    lab.entregar(("a.zip", zipar(nota(1, status="101"))))
+    assert entregar(lab, *lab.pedido(("b.zip", zipar(nota(1))))) == [], "a pasta já tem a nota cancelada, que vale mais"
 
 
 # ------------------------------------------------------------------------------------------------ PDF de CT-e e aviso
@@ -306,6 +318,7 @@ def test_so_o_cancelamento_tira_o_dacte(lab, ev, sai):  # noqa: F811
 
 def test_o_que_ha_para_avisar_e_guardado_mesmo_que_o_texto_nao_mude(lab):  # noqa: F811
     ruim, estado = zipar(nota(1))[:-30], lambda: lab.sql("select avisos from xml_pasta_meses")
+    lab.entregar(("b.zip", zipar(nota(1))))
     entregar(lab, *lab.pedido(("x.zip", ruim)), *lab.pedido(("x.zip", ruim), servico="nfe_entrada"))
     lab.entregar(("b.zip", zipar(nota(1))))
     assert "x.zip" in aviso(lab) and estado() == '{"nfe_entrada": {"ilegiveis": ["x.zip"]}}'
