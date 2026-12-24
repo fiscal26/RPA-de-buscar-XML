@@ -35,7 +35,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -79,6 +79,7 @@ class Resultado:
     pasta: str = ""
     pendente: bool = False           # falta XML: o robô lê a caixa mais uma vez no final da execução
     entrega: dict[str, dict[str, str]] = field(default_factory=dict)
+    gravados: dict[str, dict[str, str]] = field(default_factory=dict)  # tudo o que o pedido guardou, até de serviço com erro
     caixa_ocupada: bool = False      # nada foi consultado: no portal, a tarefa volta à fila
 
 
@@ -120,6 +121,7 @@ class Trabalho:
     motivo_da_perda: Callable[[], str | None] | None = field(default=None, kw_only=True, repr=False)
     reserva_perdida: bool = field(default=False, init=False)
     parada_decidida: bool = field(default=False, init=False)  # escritório suspenso ou pedido cancelado
+    gravados: dict[str, dict[str, str]] = field(default_factory=dict, init=False)  # serviço -> {caminho na raiz: md5}
 
     def __post_init__(self):
         self.tipos = arquivos.expandir_tipos(self.tipos)  # "cte" = CT-e Remetente + CT-e Destinatario
@@ -292,8 +294,13 @@ class Executor:
                     validos.append(t)
                 except ERROS_ARMAZENAMENTO as erro:
                     falhas[i] = Resultado("erro", str(erro))
-        resultados = iter(self._executar_rodada(validos) if validos else [])
+        resultados = iter(self._com_gravados(validos, self._executar_rodada(validos)) if validos else [])
         return [falhas[i] if i in falhas else next(resultados) for i in range(len(trabalhos))]
+
+    @staticmethod
+    def _com_gravados(trabalhos: list[Trabalho], resultados: list[Resultado]) -> list[Resultado]:
+        """Quem perdeu a reserva não entrega: o escritório foi suspenso, o pedido cancelado, ou outra tentativa coleta de novo."""
+        return [replace(r, gravados={} if t.reserva_perdida else t.gravados) for t, r in zip(trabalhos, resultados, strict=True)]
 
     def _entrar(self, t: Trabalho):
         sessao = (t.escopo, self._impressao(t.login, t.senha))
@@ -423,8 +430,7 @@ class Executor:
                         self._guardar_para_conferencia(t, e.arquivos)
                         break
                     if e.arquivos:
-                        with self._pasta_empresa(t) as pasta:
-                            arquivos.salvar_documentos(e.arquivos, pasta, tipo, f"{t.inicio:%Y-%m}")
+                        self._salvar_documentos(t, tipo, e.arquivos)
                     if tipo == "mei" and e.dados:
                         self._salvar_mei(t, e)
                     self._progresso(t, tipo, **situacao_emissao(e))
@@ -579,7 +585,7 @@ class Executor:
             except ERROS_ARMAZENAMENTO as erro:
                 tudo = False
                 rs = [Resultado("erro", str(erro)) for _ in trabalhos]
-            saida.append((trabalhos, rs))
+            saida.append((trabalhos, self._com_gravados(trabalhos, rs)))
             p.senha = ""
             for trabalho in p.trabalhos:
                 trabalho.senha = ""
@@ -910,6 +916,8 @@ class Executor:
             emissao.ok, emissao.resposta = False, str(erro)
             return
         dados["resumo"] = resumo
+        if not resumo["planilha_pendente"]:
+            self._anotar_gravados(t, "mei", [Path(resumo["pasta"]) / f"Faturamento MEI {t.inicio.year:04d}.xlsx"])
         if self.ao_mei is not None:
             try:
                 self.ao_mei(t, resumo)
@@ -921,9 +929,24 @@ class Executor:
 
     def _salvar_originais(self, t: Trabalho, tipo: str, baixados, *, versoes_a_conferir=()):
         with self._pasta_empresa(t) as pasta:
-            return arquivos.salvar_originais(baixados, pasta, arquivos.Alvo(t.ie, t.cnpj, [tipo]), tipo,
-                                             f"{t.inicio:%Y-%m}", versoes_a_conferir=versoes_a_conferir,
-                                             periodo=(t.inicio, t.fim), trava_publicacao=self._trava_publicacao)
+            r = arquivos.salvar_originais(baixados, pasta, arquivos.Alvo(t.ie, t.cnpj, [tipo]), tipo,
+                                          f"{t.inicio:%Y-%m}", versoes_a_conferir=versoes_a_conferir,
+                                          periodo=(t.inicio, t.fim), trava_publicacao=self._trava_publicacao)
+        if r:
+            pdfs = [Path(r["pasta"]) / arquivos.PASTA_PDF / nome for nome in r["pdfs_cte_entrega"]]
+            self._anotar_gravados(t, tipo, [*r["guardados"], *(p for p in pdfs if p.is_file())])
+        return r
+
+    def _salvar_documentos(self, t: Trabalho, tipo: str, baixados) -> None:
+        with self._pasta_empresa(t) as pasta:
+            r = arquivos.salvar_documentos(baixados, pasta, tipo, f"{t.inicio:%Y-%m}")
+        self._anotar_gravados(t, tipo, r["guardados"])
+
+    def _anotar_gravados(self, t: Trabalho, tipo: str, caminhos) -> None:
+        """O mesmo serviço grava mais de uma vez na rodada. A pasta dos PDFs muda de nome com o total: caminho antigo sai."""
+        raiz = Path(self.cfg["pastas"]["destino"]).resolve()
+        antes = {c: md5 for c, md5 in t.gravados.get(tipo, {}).items() if (raiz / c).is_file()}
+        t.gravados[tipo] = antes | {Path(c).relative_to(raiz).as_posix(): entrega_drive.assinatura(Path(c)) for c in caminhos}
 
     def _trava_publicacao(self):
         """01-D (C4): a trava da publicação no Drive (timer e entrega por tarefa), com a espera do timer (flock -w 60)."""

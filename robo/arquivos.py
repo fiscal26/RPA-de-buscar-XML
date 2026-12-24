@@ -779,14 +779,15 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         _mover_antigos(_pasta_do_tipo(pasta_mes, nome_tipo), pasta_mes,
                        padrao_original=_padrao_original(nome_tipo, competencia),
                        validar_origem=lambda a: _legado_atribuido(a, alvo, tipo, competencia))
-    existentes = {hashlib.sha1(a.read_bytes()).hexdigest() for a in _originais_do_tipo(pasta_mes, nome_tipo, competencia)}
+    existentes = {hashlib.sha1(a.read_bytes()).hexdigest(): a for a in _originais_do_tipo(pasta_mes, nome_tipo, competencia)}
     novos = repetidos = 0
+    guardados = []  # onde está cada arquivo deste pedido, novo ou repetido
     for _, dados in brutos:
         assinatura = hashlib.sha1(dados).hexdigest()
         if assinatura in existentes:
             repetidos += 1
+            guardados.append(str(existentes[assinatura]))
             continue
-        existentes.add(assinatura)
         ext = ".zip" if dados[:4] == b"PK\x03\x04" else ".gz" if dados[:2] == b"\x1f\x8b" else ".xml"
         base = f"{nome_tipo} {competencia}"
         arquivo, n = pasta_mes / f"{base}{ext}", 1
@@ -795,6 +796,8 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
             arquivo = pasta_mes / f"{base} ({n}){ext}"
         arquivo = arquivo_validado(pasta_mes, arquivo.name)
         publicar_arquivo(arquivo, lambda temporario: temporario.write_bytes(dados))
+        existentes[assinatura] = arquivo
+        guardados.append(str(arquivo))
         novos += 1
     todos, ilegiveis = [], []
     for a in _originais_do_tipo(pasta_mes, nome_tipo, competencia):
@@ -905,7 +908,7 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
     if conferencia and relatorio["sem_pdf"]:
         conferencia["pdf_incompleto"] = True
     return {"novos": novos, "repetidos": repetidos, "notas": notas, "valor": valor, "pasta": str(pasta),
-            "pasta_zip": str(pasta_mes), "pdfs": pdfs, "ilegiveis": ilegiveis, "conferencia_xml": conferencia,
+            "guardados": guardados, "pasta_zip": str(pasta_mes), "pdfs": pdfs, "ilegiveis": ilegiveis, "conferencia_xml": conferencia,
             "importaveis": importaveis,
             "pdfs_cte_entrega": [f"{info.chave}.pdf" for info, _ in conciliadas
                                  if GERAR_PDF and info.modelo == "57" and info.situacao in ("100", "150")],
@@ -1525,14 +1528,15 @@ def salvar_documentos(brutos: list[tuple[str, bytes]], pasta_validada: Path, tip
     """Guarda o documento como veio e reconhece arquivos repetidos pelo conteúdo."""
     nome_tipo = TIPOS.get(tipo, tipo)
     pasta = criar_subpasta_validada(pasta_da_competencia(pasta_validada, competencia), nome_tipo)
-    existentes = {hashlib.sha1(a.read_bytes()).hexdigest() for a in _arquivos_salvos(pasta)}
+    existentes = {hashlib.sha1(a.read_bytes()).hexdigest(): a for a in _arquivos_salvos(pasta)}
     novos = repetidos = 0
+    guardados = []
     for _, dados in brutos:
         assinatura = hashlib.sha1(dados).hexdigest()
         if assinatura in existentes:
             repetidos += 1
+            guardados.append(str(existentes[assinatura]))
             continue
-        existentes.add(assinatura)
         ext = extensao(dados)
         base = f"{nome_tipo} {competencia}"
         arquivo, n = pasta / f"{base}{ext}", 1
@@ -1541,8 +1545,10 @@ def salvar_documentos(brutos: list[tuple[str, bytes]], pasta_validada: Path, tip
             arquivo = pasta / f"{base} ({n}){ext}"
         arquivo = arquivo_validado(pasta, arquivo.name)
         publicar_arquivo(arquivo, lambda temporario: temporario.write_bytes(dados))
+        existentes[assinatura] = arquivo
+        guardados.append(str(arquivo))
         novos += 1
-    return {"novos": novos, "repetidos": repetidos, "pasta": str(pasta) if pasta.is_dir() else ""}
+    return {"novos": novos, "repetidos": repetidos, "guardados": guardados, "pasta": str(pasta) if pasta.is_dir() else ""}
 
 
 def limite_mei(ano: int, inicio_atividade: str | None) -> float:
