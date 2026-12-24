@@ -1,5 +1,5 @@
 """PO-78-38 em PostgreSQL real: suspender e liberar enquanto o robô reserva, registra MEI e entrega, e enquanto pessoas pedem
-e cancelam. Nenhum impasse (deadlock), nenhuma coleta viva depois da suspensão e nenhuma de volta depois da liberação."""
+e cancelam. Nestas operações não há impasse (deadlock) com a suspensão; o que resta com o MEI está no desenho. Nenhuma coleta viva depois da suspensão e nenhuma de volta depois da liberação."""
 import pytest
 
 from test_spec02_d4_pausa_pg_real_b import ADMIN, _espera, _pid

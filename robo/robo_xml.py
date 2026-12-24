@@ -139,6 +139,9 @@ class Trabalho:
         if self.reserva_perdida:
             return
         self.reserva_perdida = True
+        self.saber_motivo()
+
+    def saber_motivo(self):
         try:
             motivo = self.motivo_da_perda() if self.motivo_da_perda is not None else None
         except Exception as e:  # sem saber o motivo, a caixa ATF fica para conferência
@@ -302,9 +305,9 @@ class Executor:
 
     @staticmethod
     def _com_gravados(trabalhos: list[Trabalho], resultados: list[Resultado]) -> list[Resultado]:
-        """Quem perdeu a reserva não entrega: o pedido foi cancelado, ou outra tentativa coleta de novo. Com o escritório
-        suspenso, o que já tinha terminado é separado no fim (so_o_que_terminou)."""
-        return [replace(r, gravados={} if t.reserva_perdida and not t.suspenso else t.gravados) for t, r in zip(trabalhos, resultados, strict=True)]
+        """Quem perdeu a reserva não entrega: o pedido foi cancelado, ou outra tentativa coleta de novo. A exceção é o
+        escritório suspenso, resolvida no fim (_finalizar)."""
+        return [replace(r, gravados={} if t.reserva_perdida else t.gravados) for t, r in zip(trabalhos, resultados, strict=True)]
 
     def _entrar(self, t: Trabalho):
         sessao = (t.escopo, self._impressao(t.login, t.senha))
@@ -1996,8 +1999,12 @@ class Robo:
     def _finalizar(self, t, r: Resultado, trabalho: Trabalho | None = None) -> bool:
         tentativa = t["tentativa_id"]
         andamento = next((d for tarefa, d in list(self.em_curso.values()) if tarefa["tentativa_id"] == tentativa), {})
+        if trabalho is not None and trabalho.reserva_perdida and not trabalho.parada_decidida:
+            trabalho.saber_motivo()  # a pergunta pode ter falhado na hora
         if trabalho is not None and trabalho.suspenso:
-            r = so_o_que_terminou(arquivos.expandir_tipos(t.get("tipos") or []), r, {**trabalho.parcial, **andamento})
+            # o resultado parcial vale mais que o andamento, que ainda diz "aguardando" para o serviço que já chegou
+            r = so_o_que_terminou(arquivos.expandir_tipos(t.get("tipos") or []), replace(r, gravados=trabalho.gravados),
+                                  {**andamento, **trabalho.parcial})
         detalhes = detalhes_finais(arquivos.expandir_tipos(t.get("tipos") or []), r, andamento)
         campos = {
             "status": r.status, "mensagem": r.mensagem[:500], "qtd_xml": r.qtd_xml,

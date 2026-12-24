@@ -7007,8 +7007,8 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
     join public.organizacoes o on o.id = p.org_id and o.ativo and o.drive_rotas->>'sefaz_pb' = 'nova' order by 1, 2, 3;
 $$;
 
--- Como a pasta está. Nulo: reserva perdida. {"bloqueio": "sem_pasta"}: falta o código e o apelido confirmados.
-create or replace function public.xml_pasta_ler(p_org uuid, p_reserva uuid, p_ie text, p_competencia date) returns jsonb
+-- Como a pasta está. "atrasado": a entrega esperou uma suspensão, e um pedido mais novo do mesmo mês já registrou a dele. Nulo: reserva perdida. {"bloqueio": "sem_pasta"}: falta o código e o apelido confirmados.
+create or replace function public.xml_pasta_ler(p_org uuid, p_reserva uuid, p_ie text, p_competencia date, p_tarefa uuid default null) returns jsonb
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare v_pasta public.xml_pastas_entrega;
 begin
@@ -7016,6 +7016,10 @@ begin
   select p.* into v_pasta from public.xml_pastas_entrega p where p.org_id = p_org and p.ie = p_ie;
   if v_pasta.id is null then return '{"bloqueio": "sem_pasta"}'::jsonb; end if;
   return jsonb_build_object('pasta_id', v_pasta.id, 'nome', v_pasta.nome,
+    'atrasado', exists (select 1 from public.xml_tarefas t join public.xml_agendamentos a on a.id = t.agendamento_id
+                          join public.xml_tarefas n on n.org_id = t.org_id and n.ie = t.ie and n.criado_em > t.suspensa_em and n.entrega_desfecho is not null
+                          join public.xml_agendamentos b on b.id = n.agendamento_id and b.data_inicio = a.data_inicio
+                         where t.id = p_tarefa),
     'versao', coalesce((select m.versao from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), 0),
     'ausentes', coalesce((select m.ausentes from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
     'avisos', coalesce((select m.avisos from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
@@ -7311,6 +7315,14 @@ begin
   -- A confirmação do Drive vale por 1 hora: depois disso o arquivo pode ter sido apagado lá, e é conferido de novo. Com
   -- rota ela não vale nunca: repetir o pedido devolve o que o escritório apagou, mesmo minutos depois.
   v_confirmadas := case when v_com_rota then 'infinity' else clock_timestamp() - interval '1 hour' end;
+
+  -- registro que esperou uma suspensão: o arquivo que um pedido mais novo já refez no mesmo lugar é o dele
+  if v_tarefa.suspensa_em is not null then
+    select coalesce(jsonb_agg(a.valor), '[]'::jsonb) into p_arquivos from jsonb_array_elements(p_arquivos) a(valor)
+     where not exists (select 1 from public.xml_entregas e join public.xml_entrega_tarefas v on v.entrega_id = e.id
+                         join public.xml_tarefas n on n.id = v.tarefa_id and n.criado_em > v_tarefa.suspensa_em
+                        where e.org_id = v_tarefa.org_id and e.caminho = a.valor->>'caminho' and e.md5 <> a.valor->>'md5');
+  end if;
 
   -- conteúdo novo no mesmo caminho: o anterior que ainda não chegou ao Drive não vai mais
   update public.xml_entregas e set estado = 'cancelada', motivo = 'substituida'

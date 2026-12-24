@@ -184,6 +184,31 @@ test("reserva que venceu antes da suspensão: a coleta que tinha terminado ainda
   assert.equal(await motivo({ ...t, tentativa_id: ADM }), "tentativa", "outra tentativa não entra depois");
 });
 
+test("registro atrasado: só o pedido mais novo do mesmo mês fica na frente dele", async () => {
+  await db.exec(`alter table organizacoes disable trigger xml_drive_rota_mudar; update organizacoes set drive_rotas='{"sefaz_pb":"nova"}' where id='${A}';
+    alter table organizacoes enable trigger xml_drive_rota_mudar; insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('${A}','160123451','7','Emp')`);
+  const md5 = (n) => String(n).padStart(32, "0");
+  const doc = (n, nome = "anual") => JSON.stringify([{ servico: "faturas", caminho: `acervo/${nome}`, md5: md5(n), tamanho: 1 }]);
+  const estado = (n) => um("select estado from xml_entregas where caminho='acervo/anual' and md5=$1", [md5(n)]);
+  const reserva = await um("select xml_publicador_reservar($1)", [A]);
+  const atrasado = (t) => um("select xml_pasta_ler($1,$2,'160123451',$3,$4)->'atrasado'", [A, reserva, mes(), t.id]);
+  const coletar = async (n) => { await pedir(A, n); return (await reservar())[0]; };
+  const velho = await coletar(1); await registrar(velho, campos(), doc(1));  // a planilha anual do MEI é a mesma em todos os meses
+  const suspenso = await coletar(0);
+  await ativar(A, false); await ativar(A, true);
+  await registrar(await coletar(2), campos(), doc(9, "outro"));
+  assert.equal(await atrasado(suspenso), false, "pedido de outro mês não conta");
+  await registrar(suspenso, campos(), doc(2));
+  assert.deepEqual([await estado(1), await estado(2)], ["cancelada", "pendente"], "o conteúdo do mais velho é trocado normalmente");
+  await db.exec("update xml_entregas set estado='confirmada', confirmada_em=now(); update xml_agendamentos set criado_em = criado_em - interval '2 hours'");
+  await db.query("update xml_tarefas set status='concluido' where id=$1", [suspenso.id]);
+  assert.equal(await atrasado(suspenso), false, "o próprio pedido não conta");
+  const novo = await coletar(0);
+  assert.equal(await atrasado(suspenso), false, "coleta ainda sem resultado não conta");
+  await registrar(novo, campos(), doc(4));
+  assert.deepEqual([await atrasado(suspenso), await atrasado(novo), await atrasado(velho)], [true, false, false]);
+});
+
 test("nenhuma chamada antiga do robô mexe na tarefa cancelada pela suspensão", async () => {
   await pedir(A); const [t] = await reservar();
   await ativar(A, false); await ativar(A, true);

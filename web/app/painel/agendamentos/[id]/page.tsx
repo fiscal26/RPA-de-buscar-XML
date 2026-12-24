@@ -136,7 +136,7 @@ export default async function DetalheAgendamento({ params, searchParams }: {
       {suspensas > 0 && (
         <p className="faixa alerta" role="status">
           {`A coleta de ${empresasTexto(suspensas, "foi cancelada", "foi cancelada")} porque o escritório foi suspenso. `}
-          O que já tinha sido coletado não se perde. Para buscar o restante, <Link href="/painel/agendar">faça um novo pedido</Link>.
+          O que já tinha sido coletado vai para o Drive depois da liberação. Para buscar o restante, <Link href="/painel/agendar">faça um novo pedido</Link>.
         </p>
       )}
 

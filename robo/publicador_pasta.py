@@ -95,8 +95,8 @@ class _Mes:
     """A pasta de uma empresa e competência, lida do banco com o escritório reservado. `competencia`: o dia 1º do mês, ou
     31/12 para a pasta do Dossiê MEI, que é uma por ano."""
 
-    def __init__(self, publicador: "PublicadorPasta", org: str, reserva: str, ie: str, competencia: str):
-        self.p, self.org, self.reserva, self.ie, self.competencia = publicador, org, reserva, ie, competencia
+    def __init__(self, publicador: "PublicadorPasta", org: str, reserva: str, ie: str, competencia: str, tarefa: str | None = None):
+        self.p, self.org, self.reserva, self.ie, self.competencia, self.tarefa = publicador, org, reserva, ie, competencia, tarefa
         self.pastas_vistas: dict[str, str] = {}
         self.no_lugar: dict[str, bool] = {}  # pasta do Drive -> está abaixo da configurada
         self.anual = competencia.endswith("-12-31")
@@ -106,7 +106,7 @@ class _Mes:
         return self.p.banco.rpc(funcao, p_org=self.org, p_reserva=self.reserva, **k)
 
     def ler(self) -> None:
-        d = self.rpc("xml_pasta_ler", p_ie=self.ie, p_competencia=self.competencia)
+        d = self.rpc("xml_pasta_ler", p_ie=self.ie, p_competencia=self.competencia, p_tarefa=self.tarefa)
         if d is None:
             raise Pendente("ocupado")
         if d.get("bloqueio"):
@@ -142,7 +142,7 @@ class PublicadorPasta:
         with self._reserva(org) as reserva:
             for pasta, lista in ((f"{competencia}-01", do_mes), (f"{competencia[:4]}-12-31", do_ano)):
                 if lista:
-                    saida |= self._entregar(_Mes(self, org, reserva, tarefa["ie"], pasta), tarefa, lista)
+                    saida |= self._entregar(_Mes(self, org, reserva, tarefa["ie"], pasta, tarefa["id"]), tarefa, lista)
         return saida
 
     def _entregar(self, mes: _Mes, tarefa: dict, recebidos: list[tuple[str, str, str]]) -> dict[str, dict]:
@@ -396,7 +396,7 @@ class PublicadorPasta:
                 conferencias[i] = [versoes[i, v.versao] for v in vistas]
 
         ausentes = dict(mes.d["ausentes"])
-        for servico in () if recalculo else {lido.servico for lido, _ in lidos if any(i.startswith("nota:") for i in (*lido.itens, *lido.divergentes))} - set(incompletos):
+        for servico in () if recalculo or mes.d["atrasado"] else {lido.servico for lido, _ in lidos if any(i.startswith("nota:") for i in (*lido.itens, *lido.divergentes))} - set(incompletos):
             vieram = {i for lido, _ in lidos if lido.servico == servico for i in (*lido.itens, *lido.divergentes)}
             faltam = {i.id for p in atuais if p.servico == servico for i in p.itens if i.id.startswith("nota:")} - vieram
             ausentes.pop(servico, None)

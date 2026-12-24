@@ -84,6 +84,14 @@ begin
   -- rota ela não vale nunca: repetir o pedido devolve o que o escritório apagou, mesmo minutos depois.
   v_confirmadas := case when v_com_rota then 'infinity' else clock_timestamp() - interval '1 hour' end;
 
+  -- registro que esperou uma suspensão: o arquivo que um pedido mais novo já refez no mesmo lugar é o dele
+  if v_tarefa.suspensa_em is not null then
+    select coalesce(jsonb_agg(a.valor), '[]'::jsonb) into p_arquivos from jsonb_array_elements(p_arquivos) a(valor)
+     where not exists (select 1 from public.xml_entregas e join public.xml_entrega_tarefas v on v.entrega_id = e.id
+                         join public.xml_tarefas n on n.id = v.tarefa_id and n.criado_em > v_tarefa.suspensa_em
+                        where e.org_id = v_tarefa.org_id and e.caminho = a.valor->>'caminho' and e.md5 <> a.valor->>'md5');
+  end if;
+
   -- conteúdo novo no mesmo caminho: o anterior que ainda não chegou ao Drive não vai mais
   update public.xml_entregas e set estado = 'cancelada', motivo = 'substituida'
     from jsonb_to_recordset(p_arquivos) a(caminho text, md5 text)

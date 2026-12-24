@@ -1,5 +1,6 @@
 """PO-78-38: suspender cancela a coleta, e só um pedido novo volta a coletar. O que o robô já tinha terminado espera e vai
 para o Drive na liberação, pelo banco, pela fila de entrega e pelo caminho de fim de tarefa reais. Dados fictícios."""
+import json
 from datetime import date
 
 import pytest
@@ -7,7 +8,7 @@ import pytest
 import arquivos
 import robo_xml
 from armazenamento import ContextoArmazenamento
-from test_spec02_entrega_e2e_pg import A, amb, pg, pytestmark  # noqa: F401
+from test_spec02_entrega_e2e_pg import A, _agendar, amb, pg, pytestmark  # noqa: F401
 from test_spec03_publicador_pg import CNPJ, IE, zipar
 from test_spec03_rota_e2e_pg import _dias_depois, cena  # noqa: F401
 
@@ -27,8 +28,6 @@ def _trabalho(c, t):
 
 def _rodada(c, monkeypatch, tipos, passos, depois=lambda: None):
     """Uma tarefa reservada e executada por executar_rodada: `passos` faz o papel do ATF."""
-    from test_spec02_entrega_e2e_pg import _agendar
-    import json
     _agendar(c.amb, 0)
     c.amb.sql(f"update xml_tarefas set tipos=array{tipos} where status='pendente'")
     t = json.loads(c.amb.sql("select row_to_json(r)::text from xml_atf_reservar_lote('r1', '', 15) r"))
@@ -92,18 +91,23 @@ def test_liberado_antes_de_o_robo_perceber_a_coleta_para_do_mesmo_jeito(cena, mo
     assert set(cena.vista()) == {FATURAS} and cena.tarefa(t)["status"] == "cancelado"
 
 
+@pytest.mark.parametrize("outro_lote", [False, True])
 @pytest.mark.parametrize("fim", ["concluido", "erro"])
-def test_servico_que_chegou_enquanto_o_outro_espera_a_releitura_da_caixa(cena, monkeypatch, fim):  # noqa: F811
-    """O ATF respondeu um serviço e o outro ficou para a última leitura. A suspensão chega nesse intervalo, com o robô já em outro lote."""
+def test_servico_que_chegou_enquanto_o_outro_espera_a_releitura_da_caixa(cena, monkeypatch, fim, outro_lote):  # noqa: F811
+    """O ATF respondeu um serviço e o outro ficou para a última leitura. A suspensão chega nesse intervalo, com a fila vazia ou
+    com o robô já em outro lote."""
     cena.rota("preparando", "nova")
 
     def passos(e, w):
+        for servico in w.tipos:
+            e._progresso(w, servico, "aguardando", "consulta enviada; o ATF entrega em Minhas Mensagens")
         e._salvar_originais(w, "nfe_saida", [("a.zip", zipar(cena.nota(1)))])
         return robo_xml.Resultado("erro", "Aguardando.", 1, {"nfe_saida": {"situacao": fim, "mensagem": "1 nota(s)"},
                                                              "nfe_entrada": {"situacao": "aguardando"}}, pendente=True)
     cena.robo.aguardando = {}
     t, w = _rodada(cena, monkeypatch, ["nfe_saida", "nfe_entrada"], passos)
-    cena.robo.processar([])
+    if outro_lote:
+        cena.robo.processar([])
     cena.amb.sql(SUSPENDER)
     executor = cena.robo.executor
 
@@ -187,6 +191,88 @@ def test_pedido_guardado_por_robo_antigo_volta_depois_da_liberacao(cena, monkeyp
     p._suspensas_em = 0
     cena.passada()
     assert set(cena.vista()) == {FATURAS} and not [*p.suspensas.glob("*.json")]
+
+
+def test_motivo_que_falhou_na_hora_e_perguntado_de_novo_no_fim(cena, monkeypatch):  # noqa: F811
+    cena.rota("preparando", "nova")
+    real, falhas = cena.amb.portal.motivo_recusa, [OSError("rede")]
+
+    def motivo(t):
+        if falhas:
+            raise falhas.pop()
+        return real(t)
+    monkeypatch.setattr(cena.amb.portal, "motivo_recusa", motivo)
+
+    def passos(e, w):
+        _faturas(e, w)
+        cena.amb.sql(SUSPENDER)
+        assert not w.confirmar_reserva() and not w.parada_decidida, "sem o motivo, a caixa do ATF fica para conferência"
+        return robo_xml.Resultado("erro", "Reserva ATF encerrada.")
+    t, _ = _rodada(cena, monkeypatch, ["faturas", "nfe_saida"], passos)
+    cena.amb.sql(LIBERAR)
+    cena.passada()
+    assert set(cena.vista()) == {FATURAS} and cena.tarefa(t)["status"] == "cancelado"
+
+
+def _guardada_ate_a_coleta_nova(c, monkeypatch, primeira, segunda, ja_entregue=True):
+    """O registro do pedido suspenso só chega ao banco depois da coleta de um pedido novo do mesmo mês, já entregue ou não."""
+    c.rota("preparando", "nova")
+    original = c.robo._finalizar
+    monkeypatch.setattr(c.robo, "_finalizar", lambda *a: (c.amb.sql(SUSPENDER), original(*a))[1])
+    antigo = c.coletar(**primeira)
+    monkeypatch.setattr(c.robo, "_finalizar", original)
+    c.amb.sql(LIBERAR)
+    p = c.amb.publicador
+    [guardado] = p.fila.glob("*.json")
+    guardado.replace(p.suspensas / guardado.name)
+    p._suspensas_em = float("inf")
+    _dias_depois(c)
+    novo = c.coletar(**segunda)
+    if ja_entregue:  # sem isso, a ordem entre os dois na mesma passada é a do nome do arquivo, que é sorteado
+        c.passada()
+    p._suspensas_em = 0
+    for _ in range(4):
+        c.passada()
+    assert c.fila() == [] and not [*p.suspensas.glob("*.json")]
+    return c.tarefa(antigo), c.tarefa(novo)
+
+
+@pytest.mark.parametrize("ja_entregue", [False, True])
+@pytest.mark.parametrize("mesmo_nome", [False, True])
+def test_registro_atrasado_nao_atropela_o_pedido_novo(cena, monkeypatch, mesmo_nome, ja_entregue):  # noqa: F811
+    um, dois = "NF-e Saida.zip", "NF-e Saida.zip" if mesmo_nome else "NF-e Saida (2).zip"
+    antigo, novo = _guardada_ate_a_coleta_nova(cena, monkeypatch, {"nfe_saida": [(um, zipar(cena.nota(1)))]},
+                                               {"nfe_saida": [(dois, zipar(cena.nota(1), cena.nota(2)))]}, ja_entregue)
+    assert (antigo["status"], novo["status"], novo["mensagem"]) == ("concluido", "concluido", "fim")
+    assert not [c for c in cena.vista() if "Aviso" in c], "a coleta mais nova trouxe tudo: nenhuma nota faltou"
+    _dias_depois(cena)
+    assert cena.coletar(nfe_saida=[("NF-e Saida (3).zip", zipar(cena.nota(1), cena.nota(2), cena.nota(3)))])
+
+
+def test_documento_atrasado_nao_troca_o_mais_novo(cena, monkeypatch):  # noqa: F811
+    antigo, novo = _guardada_ate_a_coleta_nova(cena, monkeypatch, {"faturas": [("Faturas.pdf", b"%PDF-1")]}, {"faturas": [("Faturas.pdf", b"%PDF-2")]})
+    assert (antigo["status"], novo["status"], cena.vista()) == ("concluido", "concluido", {"Documentos/Faturas.pdf": b"%PDF-2"})
+
+
+def test_banco_ainda_sem_a_regra_devolve_a_coleta_a_fila_e_ela_recomeca(cena, monkeypatch):  # noqa: F811
+    """Entre a publicação do robô e a do banco, liberar retoma a coleta. O pedido parcial não pode prender a tarefa."""
+    cena.rota("preparando", "nova")
+    cena.amb.sql("alter table organizacoes disable trigger xml_suspensao_cancelar")
+
+    def passos(e, w):
+        _faturas(e, w)
+        cena.amb.sql(SUSPENDER)
+        w.confirmar_reserva()
+        return robo_xml.Resultado("erro", "Reserva ATF encerrada.")
+    t, _ = _rodada(cena, monkeypatch, ["faturas", "nfe_saida"], passos)
+    cena.amb.sql(LIBERAR)
+    cena.passada()
+    cena.amb.sql("update xml_tarefas set reserva_ate=now()-interval '1 minute'")
+    nova = json.loads(cena.amb.sql("select row_to_json(r)::text from xml_atf_reservar_lote('r1', '', 15) r"))
+    assert nova["id"] == t["id"]
+    contexto = ContextoArmazenamento("portal", A, "sefaz_pb", "ie", IE, "Padaria", "15", "Contábil")
+    assert cena.amb.publicador.retomar(nova, contexto) is False, "a empresa é coletada de novo"
+    assert cena.fila() == []
 
 
 @pytest.mark.parametrize("andamento, detalhes, esperado", [
