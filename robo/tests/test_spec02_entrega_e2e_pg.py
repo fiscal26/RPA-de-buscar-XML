@@ -84,7 +84,8 @@ class Intermediario:
                 args = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                 lista = ", ".join(f"{k} => {_lit(v)}" for k, v in args.items())
                 try:
-                    saida = _psql(sock, banco, f"select coalesce(to_json(public.{nome}({lista}))::text, 'null')")
+                    saida = _psql(sock, banco, f"select coalesce(json_agg(r), '[]') from public.{nome}({lista}) r" if nome == "xml_pastas_pendentes"
+                                  else f"select coalesce(to_json(public.{nome}({lista}))::text, 'null')")
                     codigo, corpo = 200, saida.encode()
                 except RuntimeError as erro:
                     codigo = 404 if "does not exist" in str(erro) else 400

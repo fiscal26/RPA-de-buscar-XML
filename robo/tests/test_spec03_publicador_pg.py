@@ -12,6 +12,7 @@ from collections import Counter
 import pytest
 
 import arquivos
+import aviso_pasta
 import publicador_pasta
 import selecao
 from armazenamento import ContextoArmazenamento, abrir_empresa, pasta_da_competencia
@@ -80,6 +81,9 @@ class Lab:
             return json.loads(texto or "null")
         return self.vigia.chamar(funcao, consultar)
 
+    def pastas_pendentes(self):
+        return self.rpc("xml_pastas_pendentes")
+
     def acervo(self, nome, dados, pasta=""):
         with abrir_empresa(self.raiz, ContextoArmazenamento("portal", A, "sefaz_pb", "ie", IE, "Padaria", "7", "Contábil")) as empresa:
             destino = pasta_da_competencia(empresa, MES) / pasta
@@ -98,10 +102,11 @@ class Lab:
         return self.robo.entregar(self.tarefa, MES, self.pedido(*arqs, servico=servico))
 
     def visivel(self):
-        """O que o escritório vê na competência: {nome: bytes}. Falha se houver dois arquivos com o mesmo nome."""
+        """O que o escritório vê na competência: {nome: bytes}. Falha se houver dois arquivos com o mesmo nome. O aviso, que
+        acompanha a pasta desde o passo 4, fica de fora: ele é conferido em test_spec03_documentos_pg.py."""
         arvore = {c.removeprefix(f"{PASTA}/"): d for c, d in self.real.arvore().items() if c.startswith(f"{PASTA}/")}
         assert all(len(d) == 1 for d in arvore.values()), "dois arquivos com o mesmo nome"
-        return {c: d[0] for c, d in arvore.items()}
+        return {c: d[0] for c, d in arvore.items() if c != aviso_pasta.NOME}
 
     def notas(self):
         return Counter(arquivos.ler_xml(x).chave[25:34].lstrip("0") for n, d in self.visivel().items()

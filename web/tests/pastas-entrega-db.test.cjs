@@ -300,3 +300,27 @@ test("só o robô lê e grava, pelas funções", async () => {
     } finally { await db.exec("reset role; reset t.uid"); }
   }
 });
+
+test("aviso: o texto e o que há para avisar ficam com a decisão; a pasta do ano só aceita 31/12", async () => {
+  const avisos = { nfce: { ilegiveis: ["x.zip"] } };
+  assert.equal(await um("select xml_pasta_decidir($1,$2,$3,$4,$5,$6,0,$7,p_avisos => $8)", [A, reserva, TAREFA, TENTATIVA, PASTA, MES,
+    JSON.stringify([arquivo("Aviso do Sistema.txt", [], { texto: "leia", itens: [{ id: "doc:aviso", conteudo: "x" }] })]), JSON.stringify(avisos)]), true);
+  const d = await ler();
+  assert.deepEqual([d.avisos, d.arquivos[0].texto], [avisos, "leia"]);
+  await publicar();
+  assert.equal(await decidir([]), true, "aviso resolvido pode sair");
+  assert.deepEqual((await ler()).avisos, {});
+  const mes = (c) => db.query("insert into xml_pasta_meses(pasta_id,competencia) values($1,$2)", [PASTA, c]);
+  await mes("2026-12-31");
+  for (const c of ["2026-11-30", "2026-10-31", "2026-12-30"]) await assert.rejects(mes(c), /check/, c);
+});
+
+test("a leitura diz o que só veio em pedido cancelado desta empresa e competência", async () => {
+  const por = (caminho, estado, motivo, o = {}) => db.query(`insert into xml_entregas(org_id,ie,competencia,servico,caminho,md5,estado,motivo) values($1,$2,$3,'nfce',$4,$5,$6,$7)`,
+    [o.org ?? A, o.ie ?? "160100003", o.mes ?? MES, caminho, hex(32, 1), estado, motivo]);
+  await db.exec("delete from xml_entregas");
+  await por("a", "cancelada", "pedido_cancelado"); await por("b", "cancelada", "substituida"); await por("c", "pendente", "");
+  await por("d", "cancelada", "pedido_cancelado", { mes: "2026-10-01" }); await por("e", "cancelada", "pedido_cancelado", { ie: "160100011" });
+  await por("f", "cancelada", "pedido_cancelado", { org: B });
+  assert.deepEqual((await ler()).cancelados, [`a|${hex(32, 1)}`]);
+});

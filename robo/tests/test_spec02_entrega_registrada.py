@@ -21,6 +21,12 @@ class Banco:
         self.chamadas.append(("registrar", [a["caminho"] for a in lista]))
         return self.registra
 
+    def entrega_rota(self, t):
+        return ""  # escritório sem a pasta nova
+
+    def pastas_pendentes(self):
+        return []
+
     def entrega_autorizar(self, t):
         self.chamadas.append(("autorizar",))
         return self.autoriza

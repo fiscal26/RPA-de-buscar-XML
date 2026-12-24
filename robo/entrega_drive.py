@@ -20,7 +20,9 @@ from uuid import UUID
 import arquivos
 from armazenamento import (ArmazenamentoOcupado, abrir_empresa, arquivo_validado, criar_subpasta_validada,
                            gravar_json_atomico, subpasta_existente_validada, trava_exclusiva)
+import drive_api
 import drive_pdfs
+from publicador_pasta import Pendente, PublicadorPasta
 from drive_pdfs import reconciliacao_pendente, substituicao_pendente
 from drive_pdfs import _listar_pdfs as listar_arquivos_remotos, _rclone as rclone
 
@@ -30,6 +32,8 @@ FALHA = 'Entrega no Drive pendente. O robô tentará novamente com os arquivos j
 CONFLITO = ('Entrega pendente: o Drive já tem um arquivo com o mesmo nome e conteúdo diferente. Mova ou renomeie o que '
             'está lá para o robô enviar o novo.')
 PAUSADA = 'A entrega no Drive está em pausa. Os arquivos já foram coletados e serão enviados quando ela for retomada.'
+SEM_PASTA = 'Entrega pendente: falta cadastrar o código e o nome da pasta desta empresa no Drive. Fale com a LotiVisse.'
+OCUPADA = 'A pasta desta empresa está sendo atualizada no Drive. O robô continua em seguida.'
 AGUARDANDO_DANFE = 'Entrega pendente: o Drive ainda precisa reconciliar o conjunto de DANFEs.'
 LOCAL_MUDOU = 'Entrega pendente: um arquivo salvo foi alterado ou apagado antes do envio. Peça a coleta desta competência de novo.'
 DESTINO_MUDOU = 'O destino do Drive mudou durante a entrega.'
@@ -130,13 +134,17 @@ class EntregaDrive:
         self.suspensas = criar_subpasta_validada(self.fila, 'suspensas')
         # Pedidos já no registro de entrega do banco (PO-78-31). O robô antigo não olha esta pasta.
         self.registradas = criar_subpasta_validada(self.diagnostico, 'entregas-v2')
+        self.pasta: PublicadorPasta | None = None  # entrega pela pasta do escritório (Spec 03), criada com o banco
         self._suspensas_em = 0.0  # quando conferir de novo os pedidos guardados
         self._espera: dict[str, tuple[int, float]] = {}  # pedido -> (falhas seguidas, quando tentar de novo)
 
-    def registrar(self, tarefa: dict, campos: dict, arquivos: dict[str, dict[str, str]]) -> None:
+    def registrar(self, tarefa: dict, campos: dict, arquivos: dict[str, dict[str, str]],
+                  gravados: dict[str, dict[str, str]] | None = None) -> None:
+        """`arquivos`: os dos serviços concluídos. `gravados`: tudo o que o pedido guardou, para a entrega pela pasta."""
         tentativa = str(UUID(tarefa['tentativa_id']))
         pedido = {'tarefa': {'id': str(UUID(tarefa['id'])), 'tentativa_id': tentativa},
-                  'escopo': _escopo_tarefa(tarefa), 'destino': self.destino, 'campos': campos, 'arquivos': arquivos}
+                  'escopo': _escopo_tarefa(tarefa), 'destino': self.destino, 'campos': campos, 'arquivos': arquivos,
+                  **({'gravados': gravados} if gravados else {})}
         gravar_json_atomico(arquivo_validado(self.fila, f'{tentativa}.json'), pedido)
 
     def retomar(self, tarefa: dict, contexto) -> bool:
@@ -229,12 +237,57 @@ class EntregaDrive:
             if self._espera.get(caminho.name, (0, 0.0))[1] > time.monotonic():
                 continue
             try:
+                caminho = arquivo_validado(self.registradas, caminho.name)
+                pedido = json.loads(caminho.read_text(encoding='utf-8'))
+                if banco.entrega_rota(pedido['tarefa']) == 'nova':
+                    self._entregar_na_pasta(caminho, pedido, banco)
+                    continue
                 with trava_exclusiva(self.diagnostico / TRAVA_PUBLICACAO):
-                    self._entregar_registrada(arquivo_validado(self.registradas, caminho.name), banco)
+                    self._entregar_registrada(caminho, banco)
             except (ArmazenamentoOcupado, FileNotFoundError):
                 continue
             except Exception:
                 log.exception('Falha ao processar a entrega registrada %s.', caminho.name)
+
+        try:
+            self._pasta(banco).retomar()  # mudança pela metade e versões que a LotiVisse escolheu
+        except Exception as erro:
+            log.warning('Pastas pendentes do Drive não conferidas: %s', erro)
+
+    def _pasta(self, banco) -> PublicadorPasta:
+        self.pasta = self.pasta or PublicadorPasta(self.raiz, self.destino, drive_api.Drive(), banco)
+        return self.pasta
+
+    def _entregar_na_pasta(self, caminho: Path, pedido: dict, banco) -> None:
+        """Spec 03: o pedido inteiro na pasta do escritório. O banco encerra todos os arquivos dele de uma vez."""
+        tarefa, escopo, aviso = pedido['tarefa'], pedido['escopo'], FALHA
+        try:
+            if pedido['destino'] != self.destino:
+                aviso = DESTINO_MUDOU
+            else:
+                recebidos = [(tipo, relativo, md5) for relativo, md5, tipo in self._a_entregar(pedido, set())]
+                so_na_vps = self._pasta(banco).entregar({**escopo, **tarefa}, escopo['data_inicio'][:7], recebidos)
+                if banco.entrega_encerrar(tarefa, so_na_vps):
+                    caminho.unlink(missing_ok=True)
+                    self._espera.pop(caminho.name, None)
+                    return
+                aviso = OCUPADA
+        except Pendente as erro:
+            log.warning('Entrega %s pela pasta: %s', tarefa['id'], erro)
+            aviso = {'ocupado': OCUPADA, 'sem_pasta': SEM_PASTA, 'original_ausente': LOCAL_MUDOU}.get(erro.motivo, FALHA)
+        except OSError as erro:
+            log.warning('Entrega %s pela pasta: %s', tarefa['id'], erro)
+        except Exception:
+            log.exception('Falha ao entregar %s pela pasta.', tarefa['id'])
+        self._adiar(caminho, tarefa, aviso, banco)
+
+    def _adiar(self, caminho: Path, tarefa: dict, aviso: str | None, banco) -> None:
+        if aviso is not None and not banco.entrega_anotar(tarefa, aviso):
+            self._recusada(caminho, tarefa)
+            return
+        # a pausa e a pasta ocupada não são falha: a volta aparece logo
+        falhas = 0 if aviso in (PAUSADA, OCUPADA) else self._espera.get(caminho.name, (0, 0.0))[0] + 1
+        self._espera[caminho.name] = (falhas, time.monotonic() + min(3600, 30 * 2 ** min(falhas, 7)))
 
     def _recuperar_suspensas(self) -> None:
         """Na partida e a cada 10 minutos: um robô antigo na mesma pasta pode ter guardado o pedido de uma tarefa que ainda vale.
@@ -260,6 +313,12 @@ class EntregaDrive:
             return True  # outra passada já o levou
         if pedido['destino'] != self.destino:
             return False
+        if pedido.get('gravados') and banco.entrega_rota(pedido['tarefa']):
+            pedido['arquivos'] = pedido.pop('gravados')
+            for detalhe in pedido['campos']['detalhes'].values():
+                if isinstance(detalhe, dict):  # aponta nomes do acervo, que não são os da pasta (até o portal ler a pasta)
+                    detalhe.pop('importacao_xml', None)
+            gravar_json_atomico(caminho, pedido)
         lista = {}
         for tipo, lote in pedido['arquivos'].items():
             for relativo, md5 in lote.items():
@@ -319,11 +378,7 @@ class EntregaDrive:
             caminho.unlink(missing_ok=True)
             self._espera.pop(caminho.name, None)
             return
-        if aviso is not None and not banco.entrega_anotar(tarefa, aviso):
-            self._recusada(caminho, tarefa)
-            return
-        falhas = 0 if aviso == PAUSADA else self._espera.get(caminho.name, (0, 0.0))[0] + 1  # a retomada aparece logo
-        self._espera[caminho.name] = (falhas, time.monotonic() + min(3600, 30 * 2 ** min(falhas, 7)))
+        self._adiar(caminho, tarefa, aviso, banco)
 
     @staticmethod
     def _a_entregar(pedido: dict, confirmados: set[str]):

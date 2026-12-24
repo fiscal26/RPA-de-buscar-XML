@@ -21,9 +21,10 @@ create unique index if not exists xml_pastas_entrega_nome_idx on public.xml_past
 
 create table if not exists public.xml_pasta_meses (
   pasta_id    uuid not null references public.xml_pastas_entrega(id) on delete cascade,
-  competencia date not null check (extract(day from competencia) = 1),
+  competencia date not null check (extract(day from competencia) = 1 or (extract(month from competencia) = 12 and extract(day from competencia) = 31)),  -- 31/12: o Dossiê MEI do ano
   versao      integer not null default 0,           -- decisão calculada sobre uma versão velha é recusada
   ausentes    jsonb not null default '{}'::jsonb,   -- por serviço: notas já entregues que não vieram no último lote
+  avisos      jsonb not null default '{}'::jsonb,   -- por serviço: arquivos do último lote que não abriram ou não entraram inteiros
   primary key (pasta_id, competencia)
 );
 
@@ -42,6 +43,7 @@ create table if not exists public.xml_publicacoes (
   md5           text not null check (md5 ~ '^[0-9a-f]{32}$'),     -- o que o Drive informa para conferir os bytes
   tamanho       bigint not null check (tamanho >= 0),
   itens         jsonb not null check (jsonb_typeof(itens) = 'array'),
+  texto         text,                                             -- o conteúdo do aviso, que não está no acervo
   drive_id      text not null check (drive_id <> ''),             -- reservado antes de criar: repetir não cria outro
   substitui     uuid references public.xml_publicacoes(id),       -- mesmo arquivo do Drive, conteúdo novo
   estado        text not null default 'criar' check (estado in ('criar', 'publicada', 'retirar', 'retirada')),
@@ -158,6 +160,10 @@ begin
   return jsonb_build_object('pasta_id', v_pasta.id, 'nome', v_pasta.nome,
     'versao', coalesce((select m.versao from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), 0),
     'ausentes', coalesce((select m.ausentes from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
+    'avisos', coalesce((select m.avisos from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
+    -- a primeira entrega do mês leva o que o acervo já tinha, menos o que só veio em pedido cancelado
+    'cancelados', coalesce((select jsonb_agg(e.caminho || '|' || e.md5) from public.xml_entregas e
+      where e.org_id = p_org and e.ie = p_ie and e.competencia = p_competencia and e.estado = 'cancelada' and e.motivo = 'pedido_cancelado'), '[]'::jsonb),
     'arquivos', coalesce((select jsonb_agg(to_jsonb(a) order by a.ordem) from public.xml_publicacoes a
                            where a.pasta_id = v_pasta.id and a.competencia = p_competencia and a.estado <> 'retirada'), '[]'::jsonb),
     'conferencias', coalesce((select jsonb_object_agg(c.item, jsonb_build_object('vale', c.vale, 'aplicada', c.aplicada, 'versoes', c.versoes))
@@ -185,14 +191,16 @@ end $$;
 -- Falso: reserva ou tarefa perdida, decisão feita sobre versão velha ou mudança anterior ainda não terminada.
 create or replace function public.xml_pasta_decidir(p_org uuid, p_reserva uuid, p_tarefa uuid, p_tentativa uuid, p_pasta uuid,
   p_competencia date, p_versao integer, p_arquivos jsonb, p_conferencias jsonb default '{}'::jsonb, p_ausentes jsonb default '{}'::jsonb,
-  p_sem_original jsonb default '[]'::jsonb)  -- arquivos que o escritório apagou e cujo original não existe mais: não há como devolver as notas
+  p_sem_original jsonb default '[]'::jsonb,  -- arquivos que o escritório apagou e cujo original não existe mais: não há como devolver as notas
+  p_avisos jsonb default '{}'::jsonb)
 returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare
   v_tarefa public.xml_tarefas; v_antes text[]; v_depois text[]; v_ficam uuid[];
   c_nota constant text := '^(nota|evento|xml):';  -- não sai da pasta. Aviso resolvido e lote derivado saem
 begin
   if jsonb_typeof(p_arquivos) is distinct from 'array' or jsonb_typeof(p_conferencias) is distinct from 'object'
-     or jsonb_typeof(p_ausentes) is distinct from 'object' or jsonb_typeof(p_sem_original) is distinct from 'array' then
+     or jsonb_typeof(p_ausentes) is distinct from 'object' or jsonb_typeof(p_sem_original) is distinct from 'array'
+     or jsonb_typeof(p_avisos) is distinct from 'object' then
     raise exception 'Decisão da pasta inválida.' using errcode = '22023';
   end if;
   if not public.xml_publicador_travar(p_org, p_reserva) then return false; end if;
@@ -207,7 +215,7 @@ begin
   perform 1 from public.xml_pastas_entrega p where p.id = p_pasta and p.org_id = p_org;
   if not found then return false; end if;
   insert into public.xml_pasta_meses (pasta_id, competencia) values (p_pasta, p_competencia) on conflict do nothing;
-  update public.xml_pasta_meses m set versao = m.versao + 1, ausentes = p_ausentes
+  update public.xml_pasta_meses m set versao = m.versao + 1, ausentes = p_ausentes, avisos = p_avisos
    where m.pasta_id = p_pasta and m.competencia = p_competencia and m.versao = p_versao
      and not exists (select 1 from public.xml_publicacoes a where a.pasta_id = p_pasta and a.competencia = p_competencia
                         and a.estado in ('criar', 'retirar'));
@@ -235,12 +243,12 @@ begin
 
   update public.xml_publicacoes a set estado = 'retirar'
    where a.pasta_id = p_pasta and a.competencia = p_competencia and a.estado = 'publicada' and a.id <> all(v_ficam);
-  insert into public.xml_publicacoes (pasta_id, competencia, subpasta, nome, servico, origem, caminho, solto, md5, tamanho, itens, drive_id, substitui)
-  select p_pasta, p_competencia, coalesce(x.subpasta, ''), x.nome, x.servico, x.origem, x.caminho, x.solto, x.md5, x.tamanho, x.itens,
+  insert into public.xml_publicacoes (pasta_id, competencia, subpasta, nome, servico, origem, caminho, solto, md5, tamanho, itens, texto, drive_id, substitui)
+  select p_pasta, p_competencia, coalesce(x.subpasta, ''), x.nome, x.servico, x.origem, x.caminho, x.solto, x.md5, x.tamanho, x.itens, x.texto,
          coalesce(s.drive_id, x.drive_id), s.id
     from jsonb_array_elements(p_arquivos) with ordinality e(j, n)
    cross join lateral jsonb_to_record(e.j) x(subpasta text, nome text, servico text, origem text, caminho text, solto boolean, md5 text,
-                                             tamanho bigint, itens jsonb, drive_id text, substitui uuid)
+                                             tamanho bigint, itens jsonb, texto text, drive_id text, substitui uuid)
     left join public.xml_publicacoes s on s.id = x.substitui
    where not e.j ? 'id' order by e.n;
 

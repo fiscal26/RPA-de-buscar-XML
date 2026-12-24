@@ -22,7 +22,7 @@ from itertools import combinations
 import arquivos
 
 MONTADO, SEM_PROTOCOLO, COM_PROTOCOLO = range(3)
-_AUTORIZADA, _CANCELADA = ("100", "150"), ("101", "151", "155")
+AUTORIZADA, _CANCELADA = ("100", "150"), ("101", "151", "155")
 _APLICATIVO_DO_ROBO = "LOTIVISSE-CONSULTA"  # verAplic do XML que o robô monta para a importação da NFC-e
 _PROFUNDIDADE = 5
 
@@ -200,13 +200,19 @@ def comparar(atual: Item, novo: Item, conferencia: Conferencia | None = None) ->
         return "melhor" if novo.qualidade > atual.qualidade else "pior"
     if atual.situacao == novo.situacao:
         return "igual"
-    if novo.situacao in _CANCELADA and atual.situacao in _AUTORIZADA:  # cancelamento não se desfaz
+    if novo.situacao in _CANCELADA and atual.situacao in AUTORIZADA:  # cancelamento não se desfaz
         return "melhor"
-    if atual.situacao in _CANCELADA and novo.situacao in _AUTORIZADA:
+    if atual.situacao in _CANCELADA and novo.situacao in AUTORIZADA:
         return "pior"
     if atual.recebido_em and novo.recebido_em and atual.recebido_em != novo.recebido_em:
         return "melhor" if novo.recebido_em > atual.recebido_em else "pior"
     return "divergente"
+
+
+def cancela(item: Item) -> bool:
+    """Evento de cancelamento aceito, ou que veio sem a resposta do fisco."""
+    tipo, _, resto = item.id.partition(":")
+    return tipo == "evento" and resto.split(":")[1] in arquivos._EVENTOS_CANCELAMENTO and item.situacao in ("", *arquivos._RETORNOS_CANCELAMENTO)
 
 
 def em_conflito(lidos: Sequence[Lido], conferencias: Mapping[str, Conferencia]) -> set[str]:

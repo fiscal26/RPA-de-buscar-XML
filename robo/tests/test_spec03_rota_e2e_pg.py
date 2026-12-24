@@ -1,0 +1,231 @@
+"""Spec 03, passo 4, ponta a ponta: a fila de entrega e o portal reais, o banco real e um Drive de mentira. O banco diz se o
+pedido sai pela entrega antiga ou pela pasta nova. Dados fictícios."""
+from __future__ import annotations
+
+import json
+from datetime import date
+
+import pytest
+
+import arquivos
+import entrega_drive
+import robo_xml
+from armazenamento import ContextoArmazenamento, abrir_empresa, criar_subpasta_validada, pasta_da_competencia
+from drive_de_mentira import DriveDeMentira
+from publicador_pasta import PublicadorPasta
+from test_spec02_entrega_e2e_pg import A, _agendar, amb, pg, pytestmark  # noqa: F401
+from test_spec03_publicador_pg import CNPJ, IE, OUTRO, zipar
+from util import nfe
+
+
+class Cena:
+    def __init__(self, amb):  # noqa: F811
+        self.amb, self.drive = amb, DriveDeMentira()
+        self.base = f"pasta/Arquivos por empresa v2/portal/org_{A}--Contábil"
+        self.drive.pastas(self.base)
+        amb.publicador.pasta = PublicadorPasta(amb.raiz, "gdrive:pasta", self.drive, amb.portal)
+        amb.sql(f"insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('{A}','{IE}','7','Padaria')")
+        self.robo = robo_xml.Robo.__new__(robo_xml.Robo)
+        self.robo.portal, self.robo.entrega_drive, self.robo.em_curso, self.robo.tarefas_atuais = amb.portal, amb.publicador, {}, []
+
+    def rota(self, *valores):
+        for v in valores:
+            self.amb.sql(f"""update organizacoes set drive_rotas='{{"sefaz_pb":"{v}"}}'""")
+
+    def coletar(self, status="concluido", situacao="concluido", meses_atras=0, entrega=True, **servicos):
+        """Reserva a tarefa e termina a coleta pelo caminho real do robô. `servicos`: serviço -> [(nome, bytes)]."""
+        _agendar(self.amb, meses_atras)
+        t = json.loads(self.amb.sql("select row_to_json(r)::text from xml_atf_reservar_lote('r1', '', 15) r"))
+        self.mes = t["data_inicio"][:7]
+        ctx = ContextoArmazenamento("portal", A, "sefaz_pb", "ie", IE, "Padaria", "15", "Contábil")
+        gravados = {}
+        with abrir_empresa(self.amb.raiz, ctx) as empresa:
+            for servico, arqs in servicos.items():
+                pasta = pasta_da_competencia(empresa, self.mes)
+                if servico not in ("nfe_saida", "nfe_entrada"):
+                    pasta = criar_subpasta_validada(pasta, arquivos.TIPOS[servico])
+                for nome, dados in arqs:
+                    (pasta / nome).write_bytes(dados)
+                    gravados.setdefault(servico, {})[(pasta / nome).relative_to(self.amb.raiz).as_posix()] = entrega_drive.assinatura(pasta / nome)
+        detalhes = {s: {"situacao": situacao, "mensagem": f"{situacao} {s}", "importacao_xml": {"x": 1}} for s in servicos}
+        r = robo_xml.Resultado(status, "fim", 1, detalhes, "", gravados=gravados,
+                               entrega={s: a for s, a in gravados.items() if s == "nfe_saida"} if entrega else {})
+        assert self.robo._finalizar(t, r)
+        return t
+
+    def passada(self):
+        self.amb.publicador._espera.clear()
+        self.amb.publicador.processar(self.amb.portal.atualizar_tarefa_reservada, motivo=self.amb.portal.motivo_recusa, banco=self.amb.portal)
+
+    def tarefa(self, t):
+        return json.loads(self.amb.sql(f"select row_to_json(t)::text from xml_tarefas t where id='{t['id']}'"))
+
+    def vista(self):
+        base = f"{self.base}/Empresas/7-Padaria/{self.mes[5:]}{self.mes[:4]}/"
+        return {c.removeprefix(base): d for c, [d] in self.drive.arvore().items() if c.startswith(base)}
+
+    def nota(self, n, **k):
+        return nfe(CNPJ, OUTRO, n, data=f"{self.hoje()}-01", **k)
+
+    @staticmethod
+    def hoje():
+        return f"{date.today():%Y-%m}"
+
+    def fila(self):
+        return [p.name for p in (*self.amb.publicador.fila.glob("*.json"), *self.amb.publicador.registradas.glob("*.json"))]
+
+
+@pytest.fixture
+def cena(amb):  # noqa: F811
+    return Cena(amb)
+
+
+def test_rota_nova_entrega_tudo_na_pasta_e_fecha_a_tarefa(cena):
+    cena.rota("preparando", "nova")
+    z = zipar(cena.nota(1))
+    t = cena.coletar(nfe_saida=[("a.zip", z)], certidao=[("Certidão.pdf", b"%PDF-c")])
+    assert cena.tarefa(t)["status"] == "entregando" and "importacao_xml" not in cena.tarefa(t)["detalhes"]["nfe_saida"]
+    cena.passada()
+    assert cena.vista() == {"a.zip": z, "Documentos/Certidão.pdf": b"%PDF-c"}
+    fim = cena.tarefa(t)
+    assert (fim["status"], fim["detalhes"]["certidao"]["mensagem"], cena.fila()) == ("concluido", "concluido certidao", [])
+    assert not cena.amb.drive.exists(), "nada pela entrega antiga"
+
+
+def test_servico_com_erro_e_so_documentos_tambem_entregam(cena):
+    cena.rota("preparando", "nova")
+    t = cena.coletar("erro", "erro", entrega=False, certidao=[("Certidão.pdf", b"%PDF-c")])
+    cena.passada()
+    assert cena.vista() == {"Documentos/Certidão.pdf": b"%PDF-c"}
+    assert (cena.tarefa(t)["status"], cena.tarefa(t)["detalhes"]["certidao"]["situacao"]) == ("erro", "erro")
+
+
+def test_arquivo_que_nao_abre_fica_so_na_vps(cena):
+    cena.rota("preparando", "nova")
+    z = zipar(cena.nota(1))
+    t = cena.coletar(nfe_saida=[("a.zip", z), ("ruim.zip", z[:-30])])
+    cena.passada()
+    assert cena.tarefa(t)["status"] == "concluido" and set(cena.vista()) == {"a.zip", "Aviso do Sistema.txt"}
+    assert cena.amb.sql("select string_agg(estado, ',' order by caminho) from xml_entregas") == "confirmada,so_na_vps"
+
+
+def test_sem_rota_segue_a_entrega_antiga_so_com_o_servico_concluido(cena):
+    z = zipar(cena.nota(1))
+    t = cena.coletar(nfe_saida=[("a.zip", z)], certidao=[("Certidão.pdf", b"%PDF-c")])
+    assert cena.tarefa(t)["detalhes"]["nfe_saida"]["importacao_xml"] == {"x": 1}
+    cena.passada()
+    assert cena.tarefa(t)["status"] == "concluido" and cena.drive.arvore() == {}
+    assert [p.name for p in cena.amb.drive.rglob("*") if p.is_file()] == ["a.zip"]
+    # e um pedido sem XML nem entra na fila de entrega
+    t = cena.coletar(entrega=False, meses_atras=1, certidao=[("Certidão.pdf", b"%PDF-c")])
+    assert (cena.tarefa(t)["status"], cena.fila()) == ("concluido", [])
+
+
+def test_pausada_e_preparando_esperam_e_a_volta_termina(cena):
+    cena.rota("preparando")
+    t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))], certidao=[("Certidão.pdf", b"%PDF-c")])
+    cena.passada()
+    assert (cena.tarefa(t)["mensagem"], cena.drive.arvore(), cena.amb.drive.exists()) == (entrega_drive.PAUSADA, {}, False)
+    cena.rota("nova", "pausada")
+    cena.passada()
+    assert cena.tarefa(t)["status"] == "entregando" and cena.drive.arvore() == {}
+    cena.rota("nova")
+    cena.passada()
+    assert cena.tarefa(t)["status"] == "concluido" and set(cena.vista()) == {"a.zip", "Documentos/Certidão.pdf"}
+
+
+def test_pedido_registrado_antes_da_troca_vai_inteiro_para_a_pasta_nova(cena):
+    t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])
+    caminho, = cena.amb.publicador.registradas.glob("*.json")
+    pedido = json.loads(caminho.read_text())
+    pedido["confirmados"] = list(pedido["arquivos"]["nfe_saida"])
+    caminho.write_text(json.dumps(pedido))
+    cena.rota("preparando", "nova")
+    cena.passada()
+    assert set(cena.vista()) == {"a.zip"} and cena.tarefa(t)["status"] == "concluido"
+
+
+@pytest.mark.parametrize("quebra, mensagem", [("sem_pasta", entrega_drive.SEM_PASTA), ("original", entrega_drive.LOCAL_MUDOU),
+                                              ("drive", entrega_drive.FALHA), ("defeito", entrega_drive.FALHA)])
+def test_o_que_impede_a_entrega_aparece_na_tarefa_e_depois_ela_termina(cena, monkeypatch, quebra, mensagem):
+    cena.rota("preparando", "nova")
+    t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])
+    [arquivo] = [p for p in cena.amb.raiz.rglob("a.zip")]
+    dados = arquivo.read_bytes()
+    with monkeypatch.context() as m:
+        if quebra == "sem_pasta":
+            cena.amb.sql("delete from xml_pastas_entrega")
+        elif quebra == "original":
+            arquivo.unlink()
+        else:
+            def falhar(*a):
+                raise OSError("fora do ar") if quebra == "drive" else RuntimeError("defeito")
+            m.setattr(cena.drive, "criar", falhar)
+        cena.passada()
+        assert (cena.tarefa(t)["status"], cena.tarefa(t)["mensagem"]) == ("entregando", mensagem)
+        assert cena.amb.publicador._espera, "espera cada vez mais, sem insistir a cada 15 segundos"
+    arquivo.write_bytes(dados)
+    cena.amb.sql(f"insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('{A}','{IE}','7','Padaria') on conflict do nothing")
+    cena.passada()
+    assert cena.tarefa(t)["status"] == "concluido" and set(cena.vista()) == {"a.zip"}
+
+
+def test_cancelado_antes_do_envio_nao_vai_e_sai_da_fila(cena):
+    cena.rota("preparando", "nova")
+    t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])
+    cena.amb.sql("select xml_cancelar_agendamento(id) from xml_agendamentos")
+    cena.passada()
+    assert (cena.tarefa(t)["status"], cena.drive.arvore(), cena.fila()) == ("cancelado", {}, [])
+
+
+def test_suspenso_espera_e_volta_na_reativacao(cena):
+    cena.rota("preparando", "nova")
+    t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])
+    cena.amb.sql("update organizacoes set ativo=false")
+    cena.passada()
+    assert cena.drive.arvore() == {} and len(cena.fila()) == 1
+    cena.amb.sql("update organizacoes set ativo=true")
+    cena.passada()
+    assert cena.tarefa(t)["status"] == "concluido" and set(cena.vista()) == {"a.zip"}
+
+
+def test_resposta_do_encerramento_perdida_nao_prende_o_pedido(cena):
+    cena.rota("preparando", "nova")
+    t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])
+    real, perdida = cena.amb.portal.entrega_encerrar, []
+
+    def perder(*a):
+        real(*a)
+        perdida.append(1)
+        raise OSError("resposta perdida")
+    cena.amb.portal.entrega_encerrar = perder
+    cena.passada()
+    assert perdida and cena.tarefa(t)["status"] == "concluido" and cena.fila() == [] and set(cena.vista()) == {"a.zip"}
+
+
+def test_escolha_da_lotivisse_e_aplicada_na_passada_mesmo_sem_pedido(cena):
+    cena.rota("preparando", "nova")
+    cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])
+    cena.passada()
+    cena.amb.sql("update xml_tarefas set concluido_em = now() - interval '2 days'; update xml_agendamentos set criado_em = now() - interval '2 days'")
+    cena.coletar(nfe_saida=[("b.zip", zipar(cena.nota(1, valor=999.0)))])
+    cena.passada()
+    assert "Aviso do Sistema.txt" in cena.vista()
+    cena.amb.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->1->>'versao') from xml_pasta_conferencias")
+    cena.passada()
+    [unico] = cena.vista().values()
+    assert b"999.00" in unico
+
+
+def test_a_entrega_pela_pasta_nao_segura_a_trava_da_publicacao(cena):
+    """A coleta reorganiza pastas com essa trava. O envio, que pode demorar, não a segura."""
+    cena.rota("preparando", "nova")
+    t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])
+    with entrega_drive.trava_publicacao(cena.amb.raiz):
+        cena.passada()
+    assert cena.tarefa(t)["status"] == "concluido"
+
+
+def test_banco_antigo_sem_as_funcoes_novas_segue_como_antes(cena):
+    cena.amb.sql("drop function xml_entrega_rota(uuid,uuid); drop function xml_pastas_pendentes()")
+    assert (cena.amb.portal.entrega_rota({"id": A, "tentativa_id": A}), cena.amb.portal.pastas_pendentes()) == ("", [])

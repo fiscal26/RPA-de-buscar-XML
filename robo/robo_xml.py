@@ -1133,6 +1133,7 @@ class Portal:
             "/rest/v1/rpc/xml_mei_registrar_contexto", "/rest/v1/rpc/xml_nfe_confirmar", "/rest/v1/rpc/xml_nfe_devolver",
             "/rest/v1/rpc/xml_entrega_registrar", "/rest/v1/rpc/xml_entrega_autorizar",
             "/rest/v1/rpc/xml_entrega_confirmar", "/rest/v1/rpc/xml_entrega_anotar",
+            "/rest/v1/rpc/xml_entrega_rota", "/rest/v1/rpc/xml_entrega_encerrar", "/rest/v1/rpc/xml_pastas_pendentes",
             "/rest/v1/rpc/xml_tarefa_adiar", "/rest/v1/rpc/xml_tarefa_confirmar_parada",
         ):
             raise ContratoPortalIndisponivel(f"Função {caminho.rsplit('/', 1)[-1]} indisponível. Confira o banco e a migração de integração.")
@@ -1208,6 +1209,22 @@ class Portal:
             return self._entrega("registrar", tarefa, p_campos=campos, p_arquivos=lista)
         except ContratoPortalIndisponivel:
             return None
+
+    def entrega_rota(self, tarefa: dict) -> str | None:
+        """Por onde sai a entrega: vazio (por tarefa), preparando, nova (pela pasta) ou pausada. None: tentativa encerrada."""
+        try:
+            return self.rpc("xml_entrega_rota", p_tarefa=tarefa["id"], p_tentativa=tarefa["tentativa_id"])
+        except ContratoPortalIndisponivel:
+            return ""
+
+    def entrega_encerrar(self, tarefa: dict, so_na_vps: list[str]) -> bool:
+        return self._entrega("encerrar", tarefa, p_so_na_vps=so_na_vps)
+
+    def pastas_pendentes(self) -> list[dict]:
+        try:
+            return self.rpc("xml_pastas_pendentes")
+        except ContratoPortalIndisponivel:
+            return []
 
     def entrega_autorizar(self, tarefa: dict) -> bool:
         return self._entrega("autorizar", tarefa)
@@ -1954,13 +1971,15 @@ class Robo:
             "detalhes": detalhes, "pasta": r.pasta,
         }
         publicador = getattr(self, "entrega_drive", None)
-        if publicador and r.entrega:
+        gravados = {servico: a for servico, a in r.gravados.items() if a}
+        # sem serviço concluído, só a entrega pela pasta tem o que levar: documentos e o que veio antes de um erro
+        if publicador and (r.entrega or gravados and self.portal.entrega_rota(t)):
             try:
-                publicador.registrar(t, campos, r.entrega)
+                publicador.registrar(t, campos, r.entrega, gravados)
             except (OSError, ValueError) as erro:
                 log.warning("Não foi possível registrar a entrega da tarefa %s: %s", t["id"], erro)
                 campos.update(status="erro", mensagem="Os arquivos foram coletados, mas a entrega não pôde ser registrada.")
-                for tipo in r.entrega:
+                for tipo in r.entrega or gravados:
                     detalhes[tipo].update(situacao="erro", mensagem=campos["mensagem"])
                 aceito = self.portal.atualizar_tarefa_reservada(t, campos)
             else:
