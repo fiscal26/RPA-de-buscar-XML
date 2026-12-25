@@ -1,17 +1,24 @@
 # Claude · LotiVisse XML
 
-Ao iniciar ou retomar, consulte [STATE.md](STATE.md) e a [rotina compartilhada](docs/engineering/ENGINEERING-GUIDELINES.md). Confira o HEAD remoto, as mudanças desde a última revisão e os comentários do PR. Preserve trabalho local e do outro autor. A próxima ação vive em STATE.
+Estas orientações valem apenas para este repositório. Uma sessão sem histórico, agentes personalizados ou acesso à PO consegue trabalhar com o Git.
 
-## Na sessão com a PO
+## Ao começar ou retomar
 
-Você é o responsável por levar dúvidas de produto à PO quando estiver trabalhando com ela. Leia o [registro de decisões](docs/engineering/PO-DECISIONS.md) antes de perguntar. Se a decisão já existe, use o ID. Se faltar uma escolha que muda o comportamento, apresente o caso real, as consequências e uma recomendação. Consulte diretamente a PO nessa sessão. A equipe que revisa o Git não tem acesso a essa conversa.
+1. Confira `git status -sb`, o SHA atual, a ponta da integração e os PRs e comentários disponíveis. Preserve o trabalho local. Informe o que não conseguiu verificar.
+2. Leia [STATE.md](STATE.md) para saber o que já funciona e [WORKSTREAMS.md](WORKSTREAMS.md) para identificar a frente livre. Confira o código antes de repetir um diagnóstico.
+3. Leia a [rotina de engenharia](docs/engineering/ENGINEERING-GUIDELINES.md) e só as seções da spec, dos [testes](docs/engineering/TEST-STRATEGY.md) e das [decisões da PO](docs/engineering/PO-DECISIONS.md) que afetam a entrega.
+4. Trabalhe em uma branch curta a partir da integração indicada em STATE. Combine um autor por contrato. Se a frente estiver ocupada, avance em um item independente.
 
-- Registre a resposta, a fonte e o efeito no código no mesmo PR da mudança. Diferencie a fala da PO da interpretação da engenharia. Use o [modelo](.github/ISSUE_TEMPLATE/decisao-po.md).
-- Se o comportamento mudar, indique a decisão anterior, o motivo, os arquivos, migrações, testes e PRs afetados. Inclua o ID novo no resumo para o próximo revisor.
-- Sem contato com a PO, marque a questão pendente no Git e avance no que independe dela. A ausência de resposta não autoriza uma mudança de produto.
+## Com quem você está trabalhando
 
-## Implementação
+- **Sessão de João** ou sem acesso direto à PO. Execute a frente combinada. Registre no Git as dúvidas funcionais em aberto com o [modelo de decisão](.github/ISSUE_TEMPLATE/decisao-po.md). Continue o que independe delas.
+- **Sessão com a PO presente**. Confira as decisões existentes antes de perguntar. Apresente o caso, as consequências e a recomendação. Registre a resposta e separe a interpretação técnica. Se mudar uma correção, identifique a regra substituída e o impacto em código, dados, migrações, telas, testes e PRs.
+- Uma sessão não conhece as conversas ou alterações locais das demais. Não presuma respostas, reservas ou revisões.
 
-Assuma a implementação principal do item reservado no [plano](docs/architecture/MIGRATION-PLAN.md). Coordene arquivos compartilhados antes de editar. Entregue um recorte funcional com uma prova de ponta a ponta, o que ainda depende do legado e a próxima ação. Uma simulação de rota futura não libera a versão.
+## Ao implementar
 
-Ao revisar código do Codex, concentre em impeditivos observáveis. Aplique os [critérios de entrega](docs/engineering/RELEASE-CRITERIA.md). Merge, operação com dados reais e produção precisam de autorizações próprias.
+Comece pelo fluxo comum do escritório. Identifique o requisito ou problema, a evidência e por que o caminho atual é insuficiente. Reutilize o que existe. Mantenha um publicador por escritório e origem. Não crie outra fila para recuperar coletas.
+
+Execute os testes relevantes ao risco. Uma falha pede diagnóstico antes de alterar o código ou o teste. Siga os [critérios de aceite](docs/engineering/RELEASE-CRITERIA.md). Trabalhe sozinho por padrão. Se houver atividades independentes e subagentes disponíveis, use no máximo dois.
+
+Ao fechar a etapa, registre no Git o SHA examinado, o resultado para o cliente, a prova, o que foi simulado, os impeditivos e a próxima ação. Antes de interromper uma sessão longa, deixe um ponto de retomada. Não faça merge, tag, implantação ou uso de dados reais sem autorização específica.
