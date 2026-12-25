@@ -53,7 +53,7 @@ A unidade de migração é **escritório e origem**. A primeira origem é `sefaz
 | `nova` | Somente o publicador registrado pode escrever. Exigir cobertura de M03 e transição aceita pela migração normal. |
 | `pausada` | Suspender publicação, conservar arquivos e recibos, corrigir e retomar pelo mesmo caminho. |
 
-Observação é uma atividade de diagnóstico. Na base `7b332f4` só é possível entrar e sair de `preparando` a partir da configuração sem rota. As demais transições são alvo da migração. Não desabilitar gatilhos para demonstrar prontidão.
+Observação é uma atividade de diagnóstico. Em `61ade39`, a migração `20261224180000` permite passar de `preparando` para `nova` e alternar entre `nova` e `pausada`. A transição foi ensaiada em laboratório. Não desabilitar gatilhos nem ativar o piloto sem autorização e prova de cobertura.
 
 ## Fontes para mudança
 

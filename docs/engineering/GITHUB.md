@@ -5,7 +5,7 @@
 A integração atual é a branch `release/v1.0.0-stabilization` do [PR #78](https://github.com/fiscal26/RPA-de-buscar-XML/pull/78). O nome V1.1 identifica a meta de produto. O PR #78 continua apontando para `homologacao`.
 
 1. Compare a ponta remota com [STATE](../../STATE.md) e confira os PRs em andamento. Não reimporte `38af47a`, já incorporado por `2ce8643`.
-2. A partir da mesma base, reserve um item e abra uma branch curta, por exemplo `claude/m02-registro` ou `codex/m02-contraprova`. Combine um único autor para alterações no mesmo contrato. O revisor pode trabalhar em leitura.
+2. A partir da mesma base, combine um item em [frentes de trabalho](../../WORKSTREAMS.md) e abra uma branch curta, por exemplo `claude/m02-registro` ou `codex/m02-contraprova`. Combine um único autor para alterações no mesmo contrato. O revisor pode trabalhar em leitura.
 3. Abra o PR contra a base de integração. Use o [modelo](../../.github/pull_request_template.md). Registre resultado, risco e prova no Git. Se a base avançar, confira o impacto no recorte antes de integrar.
 4. Se a equipe criar `migration/v1.1`, partir do código integrado conferido. Atualizar STATE e a base dos PRs coordenadamente antes de passar a usá-la. Evitar duas linhas concorrentes de migração.
 5. A promoção para homologação e produção é separada. Não habilitar merge automático.
@@ -38,8 +38,8 @@ O [exemplo de workflow](WORKFLOW-EXAMPLE.md) é uma proposta para revisão separ
 
 ## Exemplo de revisão para a próxima sessão
 
-**M03 · T05 · Alterações necessárias.** O publicador recusou o pedido cancelado. A cópia periódica enviou o XML e o PDF e os dois recibos continuaram cancelados. Ver [contraprova](TEST-STRATEGY.md). Aplicar ADR-002. Aceitar quando a rota suportada entregar apenas o autorizado e não houver dependência do timer para os documentos da origem.
+**M03 · T05 · Exemplo histórico na rota antiga.** O publicador recusou o pedido cancelado. A cópia periódica enviou o XML e o PDF e os dois recibos continuaram cancelados. Ver [contraprova](TEST-STRATEGY.md). Aplicar ADR-002. Aceitar quando a rota suportada entregar apenas o autorizado e não houver dependência do timer para os documentos da origem.
 
 ## Início de sessão do Claude
 
-> Leia CLAUDE.md e STATE.md na branch de integração. Confira commits e revisões posteriores à base registrada. Identifique a etapa, o resultado esperado e as decisões aplicáveis. Leve as perguntas de produto pendentes à PO nesta sessão, registre a resposta e o efeito sobre a implementação. Avance no fluxo novo sem duplicar o trabalho do outro autor. Entregue a prova do recorte, impeditivos reais e o próximo passo no Git.
+> Leia CLAUDE.md, STATE.md e WORKSTREAMS.md. Confira a base remota, o trabalho local e as reservas. Identifique a sessão e as decisões aplicáveis. Sem acesso à PO, registre dúvidas no Git. Na sessão dela, consulte a PO sobre decisões pendentes e registre o impacto. Avance em uma frente livre e entregue evidência, impeditivos e próximo passo.
