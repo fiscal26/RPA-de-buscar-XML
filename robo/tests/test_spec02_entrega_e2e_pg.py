@@ -66,11 +66,15 @@ def _lit(v) -> str:
     return "'" + texto.replace("'", "''") + "'"
 
 
+DE_LINHAS = ("xml_pastas_pendentes", "xml_atf_reservar_lote")  # funções que devolvem linhas
+
+
 class Intermediario:
     """PostgREST mínimo: só RPC, argumentos nomeados, resposta to_json do resultado. `depois` roda SQL depois de uma
     chamada (para suspender o escritório no meio do lote)."""
 
-    def __init__(self, sock, banco):
+    def __init__(self, sock, banco, papel: str = ""):
+        como = f"set role {papel}; " if papel else ""  # sem papel, o dono do banco
         self.chamadas: list[tuple[str, dict, object]] = []
         self.depois: dict[str, str] = {}
         inter = self
@@ -84,8 +88,8 @@ class Intermediario:
                 args = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                 lista = ", ".join(f"{k} => {_lit(v)}" for k, v in args.items())
                 try:
-                    saida = _psql(sock, banco, f"select coalesce(json_agg(r), '[]') from public.{nome}({lista}) r" if nome == "xml_pastas_pendentes"
-                                  else f"select coalesce(to_json(public.{nome}({lista}))::text, 'null')")
+                    saida = _psql(sock, banco, como + (f"select coalesce(json_agg(r), '[]') from public.{nome}({lista}) r" if nome in DE_LINHAS
+                                  else f"select coalesce(to_json(public.{nome}({lista}))::text, 'null')"))
                     codigo, corpo = 200, saida.encode()
                 except RuntimeError as erro:
                     codigo = 404 if "does not exist" in str(erro) else 400
