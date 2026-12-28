@@ -610,6 +610,36 @@ button.empresa-mais { padding: 0; width: 34px; height: 34px; font-size: 0.85rem;
 .empresas-vazio { padding: 3rem 1rem; text-align: center; }
 .empresas-vazio h2 { margin: 0 0 0.5rem; text-wrap: balance; }
 .empresas-vazio p, .empresas-painel p { text-wrap: pretty; }
+/* Pastas no Drive: uma ficha por empresa, com o nome da pasta ou o formulário que a confirma */
+.titulo-secao { margin: 0 0 0.35rem; font-size: 1.3rem; text-wrap: balance; }
+.pastas-lista { list-style: none; margin: 0; padding: 0; border: 1px solid var(--linha); border-radius: 12px; background: var(--superficie); }
+.pasta { padding: 1rem; display: grid; gap: 0.7rem; }
+.pasta + .pasta { border-block-start: 1px solid var(--linha); }
+.pasta :is(p, form) { margin: 0; }
+.pasta-topo { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 0.5rem 1rem; }
+.pasta-selos { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.pasta-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem; }
+.pasta-form label { margin: 0 0 0.3rem; font-size: 0.85rem; }
+.pasta-form input { margin: 0; max-width: none; }
+.pasta-form .campo-codigo { flex: 0 1 10rem; }
+.pasta-form .campo-apelido { flex: 1 1 16rem; max-width: 30rem; }
+.pasta-form .validacao-resumo { flex-basis: 100%; margin: 0; }
+.pasta button { min-block-size: 44px; }
+.pasta-nome { font-family: var(--fonte-caminho); color: var(--forte); overflow-wrap: anywhere; }
+.pasta-nota { display: grid; gap: 0.6rem; justify-items: start; font-size: 0.9rem; max-width: 70ch; overflow-wrap: anywhere; }
+.pasta-corrigir > summary { display: flex; align-items: center; min-block-size: 44px; inline-size: fit-content; cursor: pointer; font-size: 0.9rem; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.pasta-corrigir > :not(summary) { margin-block-end: 0.7rem; }
+.secao-versoes { margin-block-start: 2.25rem; }
+.nota-versoes { margin-block-start: 1rem; }
+.nota-versoes p { margin: 0 0 0.6rem; }
+.nota-chave { font-family: var(--fonte-caminho); font-size: 0.8rem; color: var(--suave); overflow-wrap: anywhere; }
+.tabela-versoes :is(td, th[scope="row"]) { vertical-align: top; overflow-wrap: anywhere; }
+.tabela-versoes tbody th[scope="row"] { background: transparent; font-weight: 500; }
+@container (min-width: 701px) { .tabela-versoes table { table-layout: fixed; } .tabela-painel.tabela-versoes tbody th[scope="row"] { padding: 0.75rem 0.85rem; color: var(--suave); } }
+.tabela-versoes + p { margin-block-start: 0.75rem; }
+.tabela-versoes form { margin: 0; }
+.tabela-versoes button { min-block-size: 44px; }
+@container painel (max-width: 480px) { .pasta-form > *, .pasta-form .campo-codigo, .pasta-form .campo-apelido { flex: 1 1 100%; } }
 .empresas-painel { border: 1px solid var(--linha); border-radius: var(--raio); background: var(--superficie); margin-bottom: 0.75rem; }
 .empresas-painel summary { padding: 0.9rem 1rem; cursor: pointer; color: var(--forte); font-size: 0.9rem; font-weight: 600; }
 .empresas-painel summary span { font-size: 0.8rem; font-weight: 400; margin-left: 0.65rem; }

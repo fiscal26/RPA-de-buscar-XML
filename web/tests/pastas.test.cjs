@@ -1,0 +1,126 @@
+// Spec 03, passo 5: textos da tela Pastas no Drive e avisos do sino. Dados fictícios.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const ts = require('typescript');
+
+const raiz = path.join(__dirname, '..');
+for (const ext of ['.ts', '.tsx']) {
+  require.extensions[ext] = (m, file) => m._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+  }).outputText, file);
+}
+const falsos = {
+  'server-only': {},
+  '@/lib/mei-sugestoes': { carregarLembretesCadastroMei: async () => [] },
+  '@/lib/mei-dados': { carregarMeis: async () => ({ erros: [], meis: [] }) },
+};
+const carregar = Module._load;
+Module._load = function (pedido, pai, ...resto) {
+  const deProjeto = pai?.filename?.startsWith(path.join(raiz, 'lib'));
+  if (deProjeto && pedido in falsos) return falsos[pedido];
+  return carregar.call(this, deProjeto && pedido.startsWith('@/') ? path.join(raiz, pedido.slice(2)) : pedido, pai, ...resto);
+};
+const { carregarNotificacoes } = require('../lib/notificacoes.ts');
+const { documentoDoItem, rotuloCampo, valorCampo, sugerirApelido, camposDiferentes } = require('../lib/pastas.ts');
+
+const cadeia = (data, error = null) => {
+  const q = new Proxy({}, { get: (_, nome) => (nome === 'then' ? (ok, erro) => Promise.resolve({ data, error }).then(ok, erro)
+    : nome === 'range' ? (de, ate) => cadeia(data && data.slice(de, ate + 1), error) : () => q) });
+  return q;
+};
+const cliente = ({ tarefas = [], bloqueadas = [], conferencias = [], falha = null }) => ({
+  rpc: (nome) => nome === 'xml_pastas_portal' ? cadeia(falha ? null : bloqueadas, falha)
+    : nome === 'xml_conferencias_portal' ? cadeia(falha ? null : conferencias, falha) : cadeia(null),
+  from: (tabela) => cadeia(tabela === 'xml_tarefas' ? tarefas : []),
+});
+const avisos = (dados, admin = false) => carregarNotificacoes(cliente(dados), admin);
+
+const [UMA, DUAS] = ['1', '2'].map((d) => d.repeat(44));
+const pedido = (chaves, resto = {}, mensagem = 'XMLs divergentes.') => ({ id: 't', org_id: 'o', agendamento_id: 'ag', ie: '160000001', nome: 'Loja', status: 'erro', mensagem, tipos: ['nfe_saida'],
+  criado_em: '2026-12-27T12:00:00Z', concluido_em: null, detalhes: {
+    nfe_saida: { situacao: 'erro', mensagem, competencia: '2026-11', pdf: { pendentes: 1 } },
+    conferencia_xml: { competencia: '2026-11', servicos: { nfe_saida: { quantidade: chaves.length, assinatura: 'a'.repeat(64), aviso_gravado: true, copias_destacadas: true, a_conferir: chaves, ...resto } } } } });
+const nota = (chave, resto = {}) => ({ pasta_id: 'p', org_id: 'o', escritorio: 'Escritório', ie: '160000001', empresa: 'Loja', competencia: '2026-11-01', item: `nota:${chave}`,
+  vale: null, criado_em: '2026-12-27T12:00:00Z', pode_escolher: false, ...resto });
+const titulos = (l, inicio) => l.filter((n) => n.titulo.startsWith(inicio));
+
+test('a nota que a pasta já trata não é citada também pelo pedido', async () => {
+  const l = await avisos({ tarefas: [pedido([UMA])], conferencias: [nota(UMA)] });
+  assert.equal(titulos(l, 'XMLs divergentes').length, 0);
+  const [n] = titulos(l, 'Nota em mais de uma versão');
+  assert.equal(n.texto, '1 nota de 11/2026. A LotiVisse confere qual versão vale.');
+  assert.equal(titulos(l, 'PDF das notas').length, 1, 'sem o aviso do pedido, a falta de PDF tem aviso próprio');
+});
+
+test('PDF danificado retirado continua avisado quando a conferência passa a ser da pasta', async () => {
+  const t = pedido([UMA], { pdfs_danificados_retirados: 1 });
+  t.detalhes.nfe_saida.pdf = {};
+  assert.match(titulos(await avisos({ tarefas: [t], conferencias: [nota(UMA)] }), 'PDF das notas')[0].texto, /PDFs danificados anteriores foram retirados/);
+  assert.equal(titulos(await avisos({ tarefas: [t] }), 'PDF das notas').length, 0, 'o aviso da conferência já diz');
+});
+
+test('a que a pasta não trata continua no aviso do pedido, só ela', async () => {
+  const l = await avisos({ tarefas: [pedido([UMA, DUAS])], conferencias: [nota(UMA)] });
+  assert.match(titulos(l, 'XMLs divergentes')[0].texto, /Uma chave fiscal tem versões diferentes\. Abra Aviso do Sistema\.txt/);
+  assert.equal(titulos(l, 'PDF das notas').length, 0);
+});
+
+test('a mesma chave em outra empresa ou outro mês não cala o aviso', async () => {
+  for (const resto of [{ org_id: 'x' }, { ie: '160000002' }, { competencia: '2026-10-01' }, { item: `evento:${UMA}:110111:1` }]) {
+    assert.equal(titulos(await avisos({ tarefas: [pedido([UMA])], conferencias: [nota(UMA, resto)] }), 'XMLs divergentes').length, 1, JSON.stringify(resto));
+  }
+});
+
+test('depois da escolha os dois avisos somem, e a consulta com falha mostra o do pedido', async () => {
+  const dados = { tarefas: [pedido([UMA])], conferencias: [nota(UMA, { vale: 'v' })] };
+  const l = await avisos(dados);
+  assert.deepEqual([titulos(l, 'XMLs divergentes').length, titulos(l, 'Nota em mais').length], [0, 0]);
+  assert.equal(titulos(await avisos({ ...dados, falha: { code: '08006', message: 'x' } }), 'XMLs divergentes').length, 1);
+});
+
+test('na entrega por empresa, o aviso do pedido não manda abrir o arquivo que não existe lá', async () => {
+  const [n] = titulos(await avisos({ tarefas: [pedido([UMA], {}, 'XMLs divergentes. Veja as versões em Empresas, Pastas no Drive.')] }), 'XMLs divergentes');
+  assert.match(n.texto, /As versões aparecem em Empresas, Pastas no Drive/);
+  assert.ok(!/Aviso do Sistema/.test(n.texto));
+});
+
+test('empresas sem pasta: um aviso por escritório, que volta quando a lista muda', async () => {
+  const e = (ie, resto = {}) => ({ org_id: 'o', escritorio: 'Escritório', ie, empresa: `Loja ${ie}`, codigo: null, esperando: 1, ...resto });
+  const [uma] = titulos(await avisos({ bloqueadas: [e('1', { esperando: 2 }), e('9', { esperando: 0 }), e('8', { codigo: '8' })] }), 'Loja 1');
+  assert.equal(uma.titulo, 'Loja 1 está sem pasta no Drive');
+  assert.equal(uma.texto, '2 pedidos estão parados. Confirme o código e o apelido na Domínio para o robô entregar as notas.');
+  const l = titulos(await avisos({ bloqueadas: [e('1'), e('2'), e('3', { org_id: 'z', escritorio: 'Outro' })] }, true), '');
+  const pastas = l.filter((n) => n.id.startsWith('pasta:'));
+  assert.deepEqual(pastas.map((n) => n.titulo), ['2 empresas estão sem pasta no Drive', 'Loja 3 está sem pasta no Drive']);
+  assert.match(pastas[1].texto, /^Outro\. 1 pedido está parado/);
+  assert.notEqual(pastas[0].id, uma.id);
+});
+
+test('mais de 500 notas em conferência: nenhuma fica de fora da comparação', async () => {
+  const muitas = Array.from({ length: 1200 }, (_, i) => nota(String(i).padStart(44, '0')));
+  const l = await avisos({ tarefas: [pedido([UMA])], conferencias: [...muitas, nota(UMA)] });
+  assert.equal(titulos(l, 'XMLs divergentes').length, 0);
+});
+
+test('a nota, o campo e o valor aparecem como a pessoa conhece', () => {
+  const chave = `2511${'1'.repeat(16)}55001000001234` + '1'.repeat(10);
+  assert.equal(documentoDoItem(`nota:${chave}`).titulo, 'NF-e nº 1.234, série 1');
+  assert.equal(documentoDoItem(`evento:${chave}:110111:1`).titulo, 'Cancelamento da NF-e nº 1.234, série 1');
+  assert.equal(documentoDoItem('xml:abc').titulo, 'Documento sem chave');
+  const campos = { 'det/prod/vProd': 'Item 1: Valor dos produtos', 'det[12]/prod/CFOP': 'Item 12: CFOP', 'dest/enderDest/xMun': 'Destinatário: Município',
+    'total/ICMSTot/vNF': 'Valor da nota', 'ide/dhEmi': 'Data de emissão', 'det[1]/imposto/PIS/PISAliq/vBC': 'Campo PISAliq/vBC', 'ide/cNF': 'Campo ide/cNF' };
+  for (const [caminho, rotulo] of Object.entries(campos)) assert.equal(rotuloCampo(caminho), rotulo);
+  assert.equal(valorCampo('total/ICMSTot/vNF', '1199.00').replace(/\s/g, ' '), 'R$ 1.199,00');
+  assert.equal(valorCampo('det/prod/vUnCom', '1.2345'), '1.2345');
+  assert.equal(valorCampo('dest/xNome', ''), 'Não informado');
+  assert.deepEqual(camposDiferentes([{ campos: { a: '1' } }, {}, { campos: { a: '2', b: '' } }]), ['a', 'b']);
+});
+
+test('a sugestão de apelido é sempre um nome que o banco aceita', () => {
+  assert.equal(sugerirApelido('  Bar/Café  "Sol" Ltda.  '), 'Bar Café Sol Ltda');
+  assert.equal(sugerirApelido(`${'a'.repeat(59)}. b`), 'a'.repeat(59));
+  assert.equal(sugerirApelido('Cafe\u0301'), 'Café');
+});

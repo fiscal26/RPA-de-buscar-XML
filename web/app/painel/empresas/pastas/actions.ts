@@ -1,0 +1,40 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { FALHA_AO_SALVAR, RECUSAS_PASTA } from "@/lib/pastas";
+import { contexto } from "@/lib/sessao";
+
+export type EstadoPasta = { erro?: string; ok?: string; assumir?: { codigo: string; apelido: string } } | undefined;
+const campo = (form: FormData, nome: string) => String(form.get(nome) ?? "");
+const atualizar = () => revalidatePath("/painel/empresas/pastas");
+
+/** Confirma ou corrige o código e o apelido. O banco decide quem pode e recusa o que se repete. */
+export async function nomearPasta(_: EstadoPasta, form: FormData): Promise<EstadoPasta> {
+  const { supabase } = await contexto();
+  const codigo = campo(form, "codigo").trim(), apelido = campo(form, "apelido").trim();
+  const { data, error } = await supabase.rpc("xml_pasta_nomear", { p_org: campo(form, "org"), p_ie: campo(form, "ie"),
+    p_codigo: codigo, p_apelido: apelido, p_visto: campo(form, "visto"), p_assumir: campo(form, "assumir") === "1" });
+  if (error) return { erro: FALHA_AO_SALVAR };
+  atualizar();
+  if (data === "ok") return { ok: `Pasta confirmada: ${codigo}-${apelido}.` };
+  return { erro: RECUSAS_PASTA[data as string] ?? FALHA_AO_SALVAR, assumir: data === "codigo_de_removida" ? { codigo, apelido } : undefined };
+}
+
+/** A LotiVisse avisa que já renomeou a pasta no Drive. */
+export async function confirmarRenomeada(_: EstadoPasta, form: FormData): Promise<EstadoPasta> {
+  const { supabase } = await contexto();
+  const { data, error } = await supabase.rpc("xml_pasta_renomeada", { p_org: campo(form, "org"), p_ie: campo(form, "ie"), p_visto: campo(form, "visto") });
+  if (error) return { erro: FALHA_AO_SALVAR };
+  atualizar();
+  return data ? { ok: "Troca do nome no Drive registrada." } : { erro: RECUSAS_PASTA.mudou };
+}
+
+/** A LotiVisse escolhe a versão que vale (PO-78-33). Leva as versões vistas: se chegou outra, o banco recusa. */
+export async function escolherVersao(_: EstadoPasta, form: FormData): Promise<EstadoPasta> {
+  const { supabase } = await contexto();
+  const { data, error } = await supabase.rpc("xml_pasta_escolher_versao", { p_pasta: campo(form, "pasta"), p_competencia: campo(form, "competencia"),
+    p_item: campo(form, "item"), p_versao: campo(form, "versao"), p_vistas: form.getAll("vista").map(String) });
+  if (error) return { erro: FALHA_AO_SALVAR };
+  atualizar();
+  return data ? undefined : { erro: "As versões desta nota mudaram enquanto a tela estava aberta. Confira de novo antes de escolher." };
+}

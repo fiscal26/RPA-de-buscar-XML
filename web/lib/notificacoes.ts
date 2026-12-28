@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { carregarLembretesCadastroMei } from "@/lib/mei-sugestoes";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { competenciaBR, formatarDocumento, formatarIe, dataHoraBR } from "@/lib/documentos";
@@ -8,6 +9,8 @@ import { situacaoValidade } from "@/lib/nfse";
 import { consultaDriveFalhaDesde, copiaDriveParadaDesde } from "@/lib/suspensao";
 import { expandirTipos, nomeTipo, ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
 import { carregarSaltos } from "@/lib/nfce-dados";
+import { notasTratadas, type ConferenciaResumo, type PastaEmpresa } from "@/lib/pastas";
+import { carregarBloqueadas, resumirConferencias } from "@/lib/pastas-dados";
 import { resumoPainel, type AgendamentoPainel, type TarefaPainel } from "@/lib/painel";
 
 export type Notificacao = {
@@ -24,7 +27,7 @@ type ConferenciaXml = {
   competencia: string;
   servicos: Record<string, {
     quantidade: number; assinatura: string; aviso_gravado: boolean; copias_destacadas: boolean; pdf_incompleto?: boolean;
-    pdfs_danificados_retirados?: number;
+    pdfs_danificados_retirados?: number; a_conferir?: string[];
   }>;
 };
 type TarefaComConferencia = {
@@ -39,7 +42,8 @@ function lerConferenciaXml(detalhes: unknown): ConferenciaXml | null {
   return valor;
 }
 
-function avisosConferenciaXml(tarefas: TarefaComConferencia[]): Notificacao[] {
+/** `tratada`: a nota já está na conferência da pasta, que tem o próprio aviso. `mostrados`: os serviços citados aqui. */
+function avisosConferenciaXml(tarefas: TarefaComConferencia[], tratada: ReturnType<typeof notasTratadas>, mostrados: Set<string>): Notificacao[] {
   const avisos: Notificacao[] = [];
   const vistos = new Set<string>();
   // Retentativas da mesma empresa/competência/serviço atualizam o destino do aviso, sem duplicá-lo.
@@ -52,8 +56,13 @@ function avisosConferenciaXml(tarefas: TarefaComConferencia[]): Notificacao[] {
       const chave = JSON.stringify([t.org_id, t.ie, competencia, tipo]);
       if (vistos.has(chave)) continue;
       vistos.add(chave);
-      const quantas = dados.quantidade === 1 ? "Uma chave fiscal tem" : `${dados.quantidade} chaves fiscais têm`;
-      const comoConferir = dados.aviso_gravado && dados.copias_destacadas
+      const n = dados.quantidade - (dados.a_conferir ?? []).filter((c) => tratada(t.org_id, t.ie, competencia, c)).length;
+      if (n <= 0) continue;
+      mostrados.add(chave);
+      const quantas = n === 1 ? "Uma chave fiscal tem" : `${n} chaves fiscais têm`;
+      // na entrega por empresa não há aviso na raiz da pasta: o robô já escreve no serviço onde conferir
+      const noPortal = (t.detalhes as Record<string, { mensagem?: string } | undefined>)[tipo]?.mensagem?.includes("Pastas no Drive");
+      const comoConferir = noPortal ? "As versões aparecem em Empresas, Pastas no Drive, quando a entrega terminar." : dados.aviso_gravado && dados.copias_destacadas
         ? "Abra Aviso do Sistema.txt na raiz da empresa e confira os XMLs antes de importar."
         : "Parte dos arquivos de conferência ficou indisponível. Fale com a LotiVisse antes de importar.";
       const pdfIncompleto = dados.pdf_incompleto ? " O PDF das notas sem divergência ainda está incompleto." : "";
@@ -72,8 +81,8 @@ type TarefaComPdf = TarefaComConferencia & { id: string; agendamento_id: string 
 type DetalhePdf = { competencia?: string; pdf?: { pendentes?: number; refeitos?: unknown[] } };
 
 /** PDF que o robô não conseguiu gerar ou refez por estar danificado. Vale a execução mais recente de cada
- *  empresa/competência/serviço. Se houver XML divergente, o aviso de conferência informa a falta de PDF. */
-function avisosPdf(tarefas: TarefaComPdf[]): Notificacao[] {
+ *  empresa/competência/serviço. Se o aviso de conferência do serviço foi mostrado, é ele que informa a falta de PDF. */
+function avisosPdf(tarefas: TarefaComPdf[], conferenciasMostradas: Set<string>): Notificacao[] {
   const avisos: Notificacao[] = [];
   const vistos = new Set<string>();
   for (const t of tarefas) {
@@ -83,10 +92,11 @@ function avisosPdf(tarefas: TarefaComPdf[]): Notificacao[] {
       const chave = JSON.stringify([t.org_id, t.ie, d.competencia, tipo]);
       if (vistos.has(chave)) continue;
       vistos.add(chave);
-      const emConferencia = conferencia && conferencia.competencia === d.competencia && Boolean(conferencia.servicos[tipo]);
+      const emConferencia = conferencia && conferencia.competencia === d.competencia && Boolean(conferencia.servicos[tipo]) && conferenciasMostradas.has(chave);
       const pendentes = !emConferencia && Number.isSafeInteger(d.pdf?.pendentes) ? (d.pdf?.pendentes as number) : 0;
       const refeitos = Array.isArray(d.pdf?.refeitos) ? d.pdf.refeitos.length : 0;
-      if (pendentes <= 0 && refeitos <= 0) continue;
+      const retirados = conferencia?.competencia === d.competencia && !conferenciasMostradas.has(chave) ? conferencia?.servicos[tipo]?.pdfs_danificados_retirados ?? 0 : 0;
+      if (pendentes <= 0 && refeitos <= 0 && retirados <= 0) continue;
       const partes = [`${nomeTipo(tipo)} de ${competenciaBR(d.competencia as string)}.`];
       if (pendentes > 0) {
         partes.push(`O PDF de ${pendentes === 1 ? "uma nota" : `${pendentes} notas`} ainda não foi gerado. Os XML estão completos. O robô tenta de novo na próxima execução; abra o aviso do sistema na pasta do serviço.`);
@@ -94,6 +104,7 @@ function avisosPdf(tarefas: TarefaComPdf[]): Notificacao[] {
       if (refeitos > 0) {
         partes.push(`${refeitos === 1 ? "Um PDF estava danificado e foi refeito" : `${refeitos} PDFs estavam danificados e foram refeitos`} a partir dos XML. Abra de novo o que já tinha aberto. Se acontecer de novo, fale com a LotiVisse.`);
       }
+      if (retirados > 0) partes.push("PDFs danificados anteriores foram retirados da pasta ativa.");
       avisos.push({ id: `xml-pdf:${chave}:${pendentes}:${refeitos}`, tipo: "acao", gravidade: pendentes > 0 ? "erro" : "alerta",
         titulo: `PDF das notas de ${t.nome || "Empresa"} precisa de atenção`, texto: partes.join(" "),
         link: `/painel/agendamentos/${encodeURIComponent(t.agendamento_id)}`, quando: t.concluido_em ?? t.criado_em });
@@ -102,13 +113,38 @@ function avisosPdf(tarefas: TarefaComPdf[]): Notificacao[] {
   return avisos;
 }
 
+/** Entrega na pasta de cada empresa: pedidos parados por falta de pasta e notas à espera da versão que vale. */
+function avisosPastas(bloqueadas: PastaEmpresa[], conferencias: ConferenciaResumo[], admin: boolean): Notificacao[] {
+  const agrupar = <T,>(linhas: T[], chave: (x: T) => string) => {
+    const grupos = new Map<string, T[]>();
+    for (const x of linhas) grupos.set(chave(x), [...(grupos.get(chave(x)) ?? []), x]);
+    return [...grupos.values()];
+  };
+  const link = "/painel/empresas/pastas";
+  const semPasta = agrupar(bloqueadas.filter((p) => !p.codigo && p.esperando > 0), (p) => p.org_id).map((g): Notificacao => {
+    const pedidos = g.reduce((n, p) => n + p.esperando, 0);
+    const quais = createHash("sha256").update(g.map((p) => p.ie).sort().join()).digest("hex").slice(0, 16);
+    return { id: `pasta:${g[0].org_id}:${quais}`, tipo: "acao", gravidade: "erro", link, quando: null,
+      titulo: g.length === 1 ? `${g[0].empresa || "Empresa"} está sem pasta no Drive` : `${g.length} empresas estão sem pasta no Drive`,
+      texto: `${admin ? `${g[0].escritorio}. ` : ""}${pedidos === 1 ? "1 pedido está parado" : `${pedidos} pedidos estão parados`}. Confirme o código e o apelido na Domínio para o robô entregar as notas.` };
+  });
+  const versoes = agrupar(conferencias.filter((c) => !c.vale), (c) => `${c.pasta_id}|${c.competencia}`).map((g): Notificacao => {
+    const quando = g.map((c) => c.criado_em).sort().at(-1) ?? null;
+    return { id: `versoes:${g[0].pasta_id}:${g[0].competencia}:${quando}`, tipo: "acao", gravidade: g[0].pode_escolher ? "erro" : "alerta", link, quando,
+      titulo: `Nota em mais de uma versão em ${g[0].empresa || "Empresa"}`,
+      texto: `${admin ? `${g[0].escritorio}. ` : ""}${g.length === 1 ? "1 nota" : `${g.length} notas`} de ${competenciaBR(g[0].competencia)}. `
+        + (g[0].pode_escolher ? "Compare as versões e escolha a que vale." : "A LotiVisse confere qual versão vale.") };
+  });
+  return [...semPasta, ...versoes];
+}
+
 /** Tudo o que pede atenção do escritório: empresas que dependem de um ajuste, MEIs perto ou acima do limite,
  *  certificados vencendo e (para o administrador) o robô desligado. Do mais grave ao mais leve. */
 export async function carregarNotificacoes(supabase: SupabaseClient, admin: boolean, podeCadastrarMei = true): Promise<Notificacao[]> {
   const ano = new Date().getFullYear();
   const ontem = new Date(Date.now() - 86_400_000).toISOString();
   const [{ data: agendamentos }, { data: tarefas }, { data: certificados }, meis, robos, { data: monitores }, { data: novasNfe }, lembretesMei,
-    { data: conferencias, error: erroConferencias }, saltos] = await Promise.all([
+    { data: conferencias, error: erroConferencias }, saltos, bloqueadas, conferenciasPasta] = await Promise.all([
     supabase.from("xml_agendamentos").select("id, competencia, criado_em, origem").order("criado_em", { ascending: false }).limit(50),
     supabase.from("xml_tarefas")
       .select("id, org_id, agendamento_id, ie, nome, status, mensagem, tipos, detalhes, criado_em, concluido_em, xml_empresas(xml_acessos(login))")
@@ -126,12 +162,17 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
       .order("criado_em", { ascending: false }).order("id", { ascending: false }).limit(LIMITE_CONFERENCIAS + 1),
     // só o escritório confirma a ciência: a LotiVisse vê o salto na tela da empresa
     admin ? [] : carregarSaltos(supabase).catch(() => []),
+    carregarBloqueadas(supabase).catch(() => []),
+    // sem esta resposta, o aviso tirado do pedido aparece inteiro
+    resumirConferencias(supabase).catch(() => []),
   ]);
   const recorteConferencias = erroConferencias
     ? (tarefas ?? []).filter((t) => t.status !== "cancelado")
     : (conferencias ?? []).slice(0, LIMITE_CONFERENCIAS);
-  const lista: Notificacao[] = [...lembretesMei, ...avisosConferenciaXml(recorteConferencias as TarefaComConferencia[]),
-    ...avisosPdf((tarefas ?? []).filter((t) => t.status !== "cancelado") as unknown as TarefaComPdf[])];
+  const mostrados = new Set<string>();
+  const lista: Notificacao[] = [...lembretesMei, ...avisosPastas(bloqueadas, conferenciasPasta, admin),
+    ...avisosConferenciaXml(recorteConferencias as TarefaComConferencia[], notasTratadas(conferenciasPasta), mostrados),
+    ...avisosPdf((tarefas ?? []).filter((t) => t.status !== "cancelado") as unknown as TarefaComPdf[], mostrados)];
   if (erroConferencias || (conferencias?.length ?? 0) > LIMITE_CONFERENCIAS) {
     lista.push({ id: "xml-conferencia:consulta-parcial", tipo: "acao", gravidade: "alerta",
       titulo: "Conferência de XMLs com consulta parcial",

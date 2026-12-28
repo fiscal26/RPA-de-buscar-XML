@@ -1011,6 +1011,107 @@ async function acessivel(page, seletor = 'main') {
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
   });
+  await teste('Pastas no Drive: confirma a pasta pelo teclado, explica cada recusa e escolhe a versão da nota', async () => {
+    const foto = async (p, nome) => { if (process.env.CAPTURAS) await p.screenshot({ path: path.join(process.env.CAPTURAS, `${nome}.png`), fullPage: true }); };
+    const semSobra = (p) => p.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    const alvos = (p) => p.locator('main button:visible, main summary:visible').evaluateAll((l) => l.filter((b) => b.closest('.pasta, .nota-versoes'))
+      .map((b) => Math.round(b.getBoundingClientRect().height)).filter((h) => h < 44));
+    const abrir = async (width, cabecalhos = {}, tema = 'escuro') => {
+      const ctx = await navegador.newContext({ viewport: { width, height: 900 }, locale: 'pt-BR', reducedMotion: 'reduce', extraHTTPHeaders: { 'x-interface-pastas': '1', ...cabecalhos } });
+      const p = await ctx.newPage(); p.on('pageerror', (e) => erros.push(e.message));
+      await p.addInitScript((t) => localStorage.setItem('tema', t), tema);
+      await p.goto(`${url}/painel/empresas/pastas`);
+      await p.getByRole('heading', { name: 'Pastas no Drive', exact: true }).waitFor();
+      return p;
+    };
+    // quem usa: duas larguras, dois temas e os dois papéis
+    for (const width of [1440, 390]) for (const tema of ['claro', 'escuro']) for (const papel of ['admin', 'usuario']) {
+      const p = await abrir(width, { 'x-interface-papel': papel }, tema);
+      assert.ok(await semSobra(p), `${width} ${papel}`);
+      assert.deepEqual(await alvos(p), [], `alvo de toque pequeno em ${width} ${papel}`);
+      await acessivel(p);
+      await foto(p, `pastas-${width}-${tema}-${papel}`);
+      assert.equal(await p.getByRole('button', { name: /^Vale esta versão/ }).count() > 0, papel === 'admin');
+      await p.context().close();
+    }
+    let p = await abrir(1440, { 'x-interface-papel': 'usuario' });
+    const linha = (nome) => p.getByRole('listitem', { name: nome, exact: true });
+    // o escritório vê a versão, mas não escolhe; e não mexe na pasta que já recebeu notas
+    await p.getByText('A LotiVisse confere qual versão vale. Até a escolha, a versão 1 continua na pasta.').waitFor();
+    await p.getByRole('button', { name: /Todas/ }).click();
+    await p.getByRole('searchbox', { name: 'Buscar pastas' }).fill('pa');
+    await linha('Padaria Central').getByText(/O robô já entregou notas nela/).waitFor();
+    assert.equal(await linha('Padaria Central').getByText('Corrigir nome').count(), 0);
+    await linha('Papelaria Boa Vista').getByText('No cadastro, o código é 4. A pasta continua com o código 0004.').waitFor();
+    await p.getByRole('searchbox', { name: 'Buscar pastas' }).fill('');
+    await p.getByRole('button', { name: 'Próxima' }).click();
+    await p.getByText('26–36 de 36').waitFor();
+    await p.getByRole('searchbox', { name: 'Buscar pastas' }).fill('sabor');
+    await p.getByText('1–1 de 1', { exact: true }).waitFor();
+    await p.getByRole('searchbox', { name: 'Buscar pastas' }).fill('');
+    await p.getByRole('button', { name: /Pendentes/ }).click();
+    // recusas: o que a pessoa digitou continua no campo
+    const mercado = linha('Mercado Sol');
+    await mercado.getByText('O código 3 já é da pasta de Padaria Central. Confira na Domínio o código de cada uma.').waitFor();
+    await mercado.getByRole('button', { name: 'Confirmar pasta de Mercado Sol' }).click();
+    await mercado.getByText('Outra empresa do escritório já usa este código.', { exact: false }).waitFor();
+    await mercado.getByLabel('Apelido na Domínio').fill('Falha');
+    await mercado.getByRole('button', { name: /^Confirmar pasta/ }).click();
+    await mercado.getByText('Não foi possível salvar agora. Tente de novo em alguns minutos.').waitFor();
+    assert.equal(await mercado.getByLabel('Apelido na Domínio').inputValue(), 'Falha');
+    await foto(p, 'pastas-recusa');
+    await mercado.getByLabel('Código na Domínio').fill('0002');
+    await mercado.getByLabel('Apelido na Domínio').fill('Mercado');
+    await p.keyboard.press('Enter');
+    const aviso = p.getByRole('status').filter({ hasText: 'Pasta confirmada: 0002-Mercado.' });
+    await aviso.waitFor();
+    assert.ok(await aviso.evaluate((el) => el === document.activeElement), 'o foco acompanha a confirmação');
+    await mercado.waitFor({ state: 'detached' });
+    await acessivel(p);
+    await p.context().close();
+
+    p = await abrir(390);
+    // a inscrição nova assume a pasta da antiga só depois de confirmar
+    const comercial = linha('Comercial São José');
+    await comercial.getByRole('button', { name: /^Confirmar pasta/ }).click();
+    await comercial.getByRole('button', { name: 'Passar a pasta para esta inscrição' }).click();
+    await p.getByRole('dialog', { name: 'Passar a pasta para Comercial São José?' }).getByRole('button', { name: 'Passar a pasta', exact: true }).click();
+    await p.getByRole('status').filter({ hasText: 'Pasta confirmada: 99-Comercial São José.' }).waitFor();
+    await linha('Restaurante Sabor da Terra').getByRole('button', { name: /^Já renomeei no Drive/ }).click();
+    await p.getByRole('status').filter({ hasText: 'Troca do nome no Drive registrada.' }).waitFor();
+    // a escolha pede confirmação e muda o estado da nota
+    const nota = p.getByRole('article', { name: 'NF-e nº 1.234, série 1' });
+    assert.match(await nota.innerText(), /Item 2: Valor dos produtos.*100,00.*999,00.*Campo ide\/cNF/s);
+    await nota.getByRole('button', { name: 'Vale esta versão: Versão 2 da NF-e nº 1.234, série 1' }).click();
+    await p.getByRole('dialog').getByRole('button', { name: 'Usar a versão 2' }).click();
+    await nota.getByText(/Escolha feita por Marina Oliveira.*O robô atualiza a pasta na próxima passada/).waitFor();
+    await nota.getByText('Vale esta', { exact: true }).waitFor();
+    assert.equal(await p.evaluate(() => document.activeElement.textContent), 'Vale esta', 'o foco acompanha a escolha');
+    const outra = p.getByRole('article', { name: 'NF-e nº 1.235, série 1' });
+    assert.equal(await outra.getByRole('button').count(), 2, 'a versão sem arquivo não pode ser escolhida');
+    await outra.getByText('Sem protocolo da SEFAZ').waitFor();
+    await acessivel(p);
+    assert.ok(await semSobra(p));
+    await foto(p, 'pastas-depois-390');
+    // o sino conta o que ainda falta, e a tela Empresas leva à página
+    const { avisos } = await (await p.request.get(`${url}/api/notificacoes`)).json();
+    assert.ok(avisos.some((a) => a.titulo === 'Ateliê Ponto Fino está sem pasta no Drive' && /2 pedidos estão parados/.test(a.texto) && a.link === '/painel/empresas/pastas'));
+    assert.equal(avisos.filter((a) => a.titulo === 'Nota em mais de uma versão em Padaria Central').length, 1);
+    await p.goto(`${url}/painel/empresas`);
+    await p.getByRole('link', { name: 'Pastas no Drive', exact: true }).click();
+    await p.waitForURL(`${url}/painel/empresas/pastas`);
+    await p.context().close();
+
+    p = await abrir(390, { 'x-interface-pastas': 'falha' });
+    assert.equal(await p.getByRole('main').getByRole('alert').count(), 2);
+    assert.ok(!/falha técnica/.test(await p.locator('main').innerText()));
+    await acessivel(p); await foto(p, 'pastas-falha-390'); await p.context().close();
+    p = await abrir(390, { 'x-interface-pastas': 'vazio' });
+    await p.getByText('A entrega em pastas por empresa ainda não está ativa.', { exact: false }).waitFor();
+    await foto(p, 'pastas-vazio-390'); await p.goto(`${url}/painel/empresas`);
+    assert.equal(await p.getByRole('link', { name: 'Pastas no Drive', exact: true }).count(), 0);
+    await p.context().close();
+  });
   assert.deepEqual(erros, [], 'Erros de execução no navegador');
   console.log(`${resultados.length} verificações de interface aprovadas.`);
 })().catch((e) => { console.error(e); console.error(`Diagnóstico local: ${pasta}/servidor.log`); process.exitCode = 1; }).finally(async () => {

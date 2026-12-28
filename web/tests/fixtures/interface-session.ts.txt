@@ -88,6 +88,24 @@ export async function contexto() {
    } };
    return {supabase:db as unknown as SupabaseClient,user:{id:perfil.id},perfil,org:orgs[0],admin};
  }
+ const testePastas = h.get("x-interface-pastas");
+ if (testePastas) {
+   const casos = cenarioPastas();
+   const visiveis = (linhas: any[]) => linhas.filter((x) => admin || x.org_id === perfil.org_id);
+   const db = { ...interfaceDb, rpc: (nome: string, p: Record<string, any>) => {
+     if (nome === "xml_pastas_portal" || nome === "xml_conferencias_portal") {
+       if (testePastas === "falha") return falhaDeConsulta();
+       const linhas = testePastas === "vazio" ? [] : nome === "xml_pastas_portal"
+         ? visiveis(casos.pastas).map((x) => ({ ...x, pode_mudar: admin || !x.entregue }))
+         : visiveis(casos.conferencias).map((x) => ({ ...x, pode_escolher: admin }));
+       const q = consulta(nome, linhas);
+       q.is = (k: string, v: unknown) => ({ gt: (n: string, m: number) => consulta(nome, linhas.filter((x: any) => x[k] === v && x[n] > m)) });
+       return q;
+     }
+     return pastasRpc(casos, admin, nome, p) ?? interfaceDb.rpc(nome, p);
+   } };
+   return {supabase:db as unknown as SupabaseClient,user:{id:perfil.id},perfil,org:orgs[0],admin};
+ }
  const sinal = h.get("x-interface-sinal");
  const robos = sinal === "ausente" ? [] : [{id:"Robô XML",ultimo_sinal:new Date(Date.now() - 600_000).toISOString()}];
  const equipe = h.get("x-interface-equipe") === "completa" ? [...dados.perfis,{id:'colaborador-exemplo',org_id:'org-1',nome:'Rafael Souza',email:'rafael@example.invalid',papel:'usuario',ativo:true,criado_em:'2026-10-29T12:00:00Z'}] : null;
@@ -285,6 +303,66 @@ export const interfaceDb={from:consulta,async rpc(nome:string,p:Record<string,an
  }
  throw new Error('Escrita fictícia não prevista neste teste');
 }};
+
+function falhaDeConsulta() {
+  const q = consulta("falha", []);
+  q.then = (resolver: any, rejeitar: any) => Promise.resolve({ data: null, error: { code: "08006", message: "falha técnica" } }).then(resolver, rejeitar);
+  return q;
+}
+// Spec 03, passo 5: pastas por empresa e notas em mais de uma versão. Dados fictícios.
+function cenarioPastas(): { pastas: any[]; conferencias: any[] } {
+  const g = globalThis as unknown as { __pastas?: { pastas: any[]; conferencias: any[] } };
+  if (g.__pastas) return g.__pastas;
+  const pasta = (i: number, resto = {}) => ({ org_id: "org-1", escritorio: orgs[0].nome, ie: empresas[i].ie, cnpj: empresas[i].cnpj, empresa: empresas[i].nome,
+    no_cadastro: true, codigo_cadastro: String(i + 1), codigo: null, apelido: null, nome_pasta: null, renomear_de: "", confirmada_nome: null, confirmada_em: null,
+    entregue: false, esperando: 0, codigo_de: null, codigo_de_removida: false, ...resto });
+  const feita = (codigo: string, apelido: string, resto = {}) => ({ codigo, apelido, nome_pasta: `${codigo}-${apelido}`, confirmada_nome: "Ana Fictícia",
+    confirmada_em: "2026-12-26T13:00:00Z", ...resto });
+  const chave = (n: number) => `251112${empresas[2].cnpj}`.slice(0, 20).padEnd(20, "0") + `55001${String(n).padStart(9, "0")}1234567890`;
+  const versao = (v: string, resto = {}) => ({ versao: v, servico: "nfe_saida", situacao: "100", recebido_em: "2026-11-10T14:00:00-03:00", qualidade: 2, arquivo: "NF-e Saida.zip", ...resto });
+  const nota = (n: number, resto = {}) => ({ pasta_id: "pasta-3", org_id: "org-1", escritorio: orgs[0].nome, ie: empresas[2].ie, empresa: empresas[2].nome,
+    competencia: "2026-11-01", item: `nota:${chave(n)}`, na_pasta: null, vale: null, aplicada: false, escolhida_nome: null, escolhida_em: null, criado_em: "2026-12-27T12:00:00Z", ...resto });
+  return g.__pastas = {
+    pastas: [
+      pasta(0, { esperando: 2 }), pasta(1, { codigo_cadastro: "3", codigo_de: "Padaria Central", esperando: 1 }),
+      pasta(2, feita("3", "Padaria", { entregue: true })), pasta(3, feita("0004", "Papelaria", { codigo_cadastro: "4" })),
+      pasta(4, feita("5", "Sabor da Terra", { entregue: true, renomear_de: "5-Restaurante" })), pasta(5, { codigo_cadastro: "99", codigo_de: "Comercial Antiga", codigo_de_removida: true }),
+      ...Array.from({ length: 30 }, (_, i) => pasta(i + 6, feita(String(i + 7), `Exemplo ${i + 7}`))),
+    ],
+    conferencias: [
+      nota(1234, { na_pasta: "a", versoes: [
+        versao("a", { campos: { "det[2]/prod/vProd": "100.00", "total/ICMSTot/vNF": "300.00", "dest/xNome": "", "ide/cNF": "11111111" } }),
+        versao("b", { arquivo: "NF-e Saida reenviada.zip", campos: { "det[2]/prod/vProd": "999.00", "total/ICMSTot/vNF": "1199.00", "dest/xNome": "Cliente de Teste", "ide/cNF": "22222222" } })] }),
+      nota(1235, { versoes: [versao("c", { campos: {}, indisponivel: true }), versao("d", { situacao: "", recebido_em: "", campos: {} }), versao("e", { situacao: "101", campos: {} })] }),
+      nota(1200, { na_pasta: "f", vale: "f", aplicada: true, escolhida_nome: "Ana Fictícia", escolhida_em: "2026-12-26T13:00:00Z",
+        versoes: [versao("f", { campos: { "total/ICMSTot/vNF": "50.00" } }), versao("g", { campos: { "total/ICMSTot/vNF": "60.00" } })] }),
+    ],
+  };
+}
+function pastasRpc(casos: { pastas: any[]; conferencias: any[] }, admin: boolean, nome: string, p: Record<string, any>) {
+  const resposta = (data: unknown, error: unknown = null) => Promise.resolve({ data, error });
+  const x = casos.pastas.find((e) => e.org_id === p?.p_org && e.ie === p?.p_ie);
+  if (nome === "xml_pasta_nomear") {
+    if (p.p_apelido === "Falha") return resposta(null, { code: "08006", message: "falha técnica" });
+    if (!x || (x.nome_pasta ?? "") !== p.p_visto) return resposta("mudou");
+    if (/[<>:"/\\|?*]/.test(p.p_codigo + p.p_apelido)) return resposta("invalido");
+    if (x.codigo_de_removida && p.p_codigo === x.codigo_cadastro && !p.p_assumir) return resposta(admin ? "codigo_de_removida" : "codigo_repetido");
+    if (casos.pastas.some((e) => e !== x && e.codigo === p.p_codigo)) return resposta("codigo_repetido");
+    if (x.entregue && !admin) return resposta("so_lotivisse");
+    const antigo = x.nome_pasta;
+    Object.assign(x, { codigo: p.p_codigo, apelido: p.p_apelido, nome_pasta: `${p.p_codigo}-${p.p_apelido}`, renomear_de: x.entregue ? antigo : "",
+      esperando: 0, codigo_de: null, codigo_de_removida: false, confirmada_nome: "Marina Oliveira", confirmada_em: "2026-12-28T13:00:00Z" });
+    return resposta("ok");
+  }
+  if (nome === "xml_pasta_renomeada") { const havia = admin && x?.renomear_de === p.p_visto; if (havia) x.renomear_de = ""; return resposta(havia); }
+  if (nome === "xml_pasta_escolher_versao") {
+    const c = casos.conferencias.find((e) => e.item === p.p_item);
+    if (!admin || !c.versoes.every((v: any) => p.p_vistas.includes(v.versao))) return resposta(false);
+    Object.assign(c, { vale: p.p_versao, aplicada: false, escolhida_nome: "Marina Oliveira", escolhida_em: "2026-12-28T13:00:00Z" });
+    return resposta(true);
+  }
+  return undefined;
+}
 
 function cenarioFila(): Record<string, any[]> {
   const g = globalThis as unknown as { __fila?: Record<string, any[]> };

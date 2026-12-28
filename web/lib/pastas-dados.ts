@@ -1,0 +1,51 @@
+import "server-only";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { lerTodosMei as lerTodos } from "@/lib/mei-acompanhamento";
+import type { Conferencia, ConferenciaResumo, PastaEmpresa } from "@/lib/pastas";
+
+export const LIMITE_CONFERENCIAS_TELA = 50;
+const semFuncao = (codigo?: string) => codigo === "PGRST202" || codigo === "42883";
+
+function conferir(onde: string, error: { code?: string; message: string } | null) {
+  if (error && !semFuncao(error.code)) throw new Error(`${onde}: ${error.message}`);
+}
+
+/** Só devolve linhas para escritório com a entrega nova: nos demais, a página e o atalho não aparecem. */
+export async function carregarPastas(supabase: SupabaseClient): Promise<PastaEmpresa[]> {
+  const { data, error } = await lerTodos<PastaEmpresa>(supabase.rpc("xml_pastas_portal").select("*").order("escritorio").order("empresa").order("org_id").order("ie"));
+  conferir("Pastas no Drive", error);
+  return data;
+}
+
+export async function temPastas(supabase: SupabaseClient): Promise<boolean> {
+  const { data, error } = await supabase.rpc("xml_pastas_portal").select("*").limit(1);
+  conferir("Pastas no Drive", error);
+  return Boolean(data?.length);
+}
+
+/** Empresas com pedido parado porque ninguém confirmou a pasta. */
+export async function carregarBloqueadas(supabase: SupabaseClient): Promise<PastaEmpresa[]> {
+  const { data, error } = await lerTodos<PastaEmpresa>(supabase.rpc("xml_pastas_portal").select("*").is("codigo", null).gt("esperando", 0)
+    .order("org_id").order("ie"));
+  conferir("Empresas sem pasta", error);
+  return data;
+}
+
+/** As abertas que cabem na tela e as últimas resolvidas. `mais`: há abertas além das mostradas. */
+export async function carregarConferencias(supabase: SupabaseClient): Promise<{ abertas: Conferencia[]; resolvidas: Conferencia[]; mais: boolean }> {
+  const consulta = (aplicada: boolean, limite: number) => supabase.rpc("xml_conferencias_portal").select("*").eq("aplicada", aplicada)
+    .order("criado_em", { ascending: false }).order("item").limit(limite);
+  const [a, r] = await Promise.all([consulta(false, LIMITE_CONFERENCIAS_TELA + 1), consulta(true, 20)]);
+  conferir("Notas em duas versões", a.error ?? r.error);
+  const abertas = (a.data ?? []) as Conferencia[];
+  return { abertas: abertas.slice(0, LIMITE_CONFERENCIAS_TELA), resolvidas: (r.data ?? []) as Conferencia[], mais: abertas.length > LIMITE_CONFERENCIAS_TELA };
+}
+
+/** Todas, sem o conteúdo das versões: o que o sino precisa. */
+export async function resumirConferencias(supabase: SupabaseClient): Promise<ConferenciaResumo[]> {
+  const colunas: string = "pasta_id, org_id, escritorio, ie, empresa, competencia, item, vale, criado_em, pode_escolher";
+  const { data, error } = await lerTodos<ConferenciaResumo>(supabase.rpc("xml_conferencias_portal").select<string, ConferenciaResumo>(colunas)
+    .order("pasta_id").order("competencia").order("item") as unknown as Parameters<typeof lerTodos<ConferenciaResumo>>[0]);
+  conferir("Notas em duas versões", error);
+  return data;
+}
