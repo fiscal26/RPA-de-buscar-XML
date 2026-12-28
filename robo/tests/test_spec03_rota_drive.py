@@ -197,8 +197,9 @@ def test_recusado_do_drive_deixa_de_ser_avisado_quando_a_pasta_passa_a_entrega_n
 
 
 @precisa
+@pytest.mark.parametrize("com_rota", ["sefaz_pb", "nfse_nacional"])
 @pytest.mark.parametrize("rotina", ["reativado", "regravado"])
-def test_rota_que_muda_depois_das_exclusoes_ja_vale_para_a_copia_seguinte(tmp_path, monkeypatch, rotina):
+def test_rota_que_muda_depois_das_exclusoes_ja_vale_para_a_copia_seguinte(tmp_path, monkeypatch, rotina, com_rota):
     """A cópia de um escritório pode levar horas: as exclusões do começo da unidade ainda não têm a rota."""
     raiz, drive, exclusoes = tmp_path / "raiz", tmp_path / "drive", tmp_path / "raiz" / "_diagnostico" / "drive-exclusoes.txt"
     drive.mkdir()
@@ -218,13 +219,15 @@ def test_rota_que_muda_depois_das_exclusoes_ja_vale_para_a_copia_seguinte(tmp_pa
         suspensos.gravar(raiz, [A])
     suspensos.gravar(raiz, [], ativos=[A])
     drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
-    monkeypatch.setattr(suspensos_banco, "atualizar", lambda r, c: rotas_drive.gravar(r, ({A}, {A})) or True)
+    monkeypatch.setattr(suspensos_banco, "atualizar", lambda r, c: rotas_drive.gravar(
+        r, ({A if com_rota == "sefaz_pb" else f"{A}/{com_rota}"}, {A})) or True)
     if rotina == "regravado":
         assert drive_regravados.atualizar(raiz, str(drive), exclusoes, tmp_path) == 0
-        assert [(drive / rel).read_bytes() for rel in rels] == [b"versao 1", b"versao 2"]
+        assert [(drive / rel).read_bytes() for rel in rels] == [
+            b"versao 1" if f"/{com_rota}/" in rel else b"versao 2" for rel in rels]
     else:
         assert drive_pdfs.copiar_reativados(raiz, str(drive), exclusoes, tmp_path) == 0
-        assert [(drive / rel).is_file() for rel in rels] == [False, True]
+        assert [(drive / rel).is_file() for rel in rels] == [f"/{com_rota}/" not in rel for rel in rels]
 
 
 @com_pg
@@ -274,6 +277,27 @@ def test_lista_do_banco_incompleta_ou_estranha_nao_vale():
                           ({"message": "erro"}, 1)]:
         with pytest.raises(ValueError):
             rotas_drive.ler_banco(lambda p, li=linhas, t=total: (li if isinstance(li, dict) else li[int(p["offset"]):], f"x/{t}"))
+
+
+def test_rota_da_nfse_vale_so_para_a_pasta_dela_e_nao_para_o_envio_dos_outros(tmp_path):
+    """Implantado antes da migração que permite gravá-la: chave desconhecida para a cópia de todos os escritórios."""
+    nfse = f"{A}/nfse_nacional"
+    rotas = rotas_drive.ler_banco(_pedir([{"id": A, "drive_rotas": {"nfse_nacional": "nova"}}, {"id": B, "drive_rotas": {"sefaz_pb": "nova", "nfse_nacional": "preparando"}}]))
+    assert rotas == ({nfse, B, f"{B}/nfse_nacional"}, {A, B})
+    for invalida in ({}, {"nfse_nacional": "legado"}, {"nfse_nacional": ["nova"]}, {"sefaz_pb": "nova", "nfe": "nova"}):
+        with pytest.raises(rotas_drive.RotasInvalidas):
+            rotas_drive.ler_banco(_pedir([{"id": A, "drive_rotas": invalida}]))
+    rotas_drive.gravar(tmp_path, rotas)
+    assert rotas_drive.ler(tmp_path) == rotas[0]
+    pasta = lambda org, origem: f"Arquivos por empresa v2/portal/org_{org}--Esc/{origem}/x/092026/lote.xml"  # noqa: E731
+    assert [rotas_drive.contem(rotas[0], pasta(org, o)) for org in (A, B) for o in ("sefaz_pb", "nfse_nacional", "nfe_emitidas")] == [
+        False, True, False, True, True, False]
+    assert len(rotas_drive.exclusoes(tmp_path)) == 3 and f"/Arquivos por empresa v2/portal/org_{A}*/nfse_nacional/**\n" in rotas_drive.exclusoes(tmp_path)
+    rotas_drive.gravar(tmp_path, ({B}, {B}))  # A foi excluído do banco: a pasta dele não volta para a cópia periódica
+    assert rotas_drive.ler(tmp_path) == {nfse, B}
+    lista = tmp_path / "_diagnostico" / rotas_drive.LISTA
+    lista.write_text(json.dumps({"escritorios": [A]}), encoding="utf-8")  # gravada pela versão anterior
+    assert rotas_drive.ler(tmp_path) == {A}
 
 
 def test_banco_sem_a_coluna_so_vale_se_nenhum_escritorio_tem_rota(tmp_path, monkeypatch):
