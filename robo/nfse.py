@@ -479,7 +479,9 @@ def chave_do_evento(dados: bytes) -> tuple[str, str]:
     return _txt(ped, "chNFSe"), codigo
 
 
-EVENTOS_CANCELAMENTO = {"e101101", "e105102", "e105104", "e105105"}  # cancelamento / por substituição / por ofício
+# tiposEventos_v1.01.xsd: cancelamento, por substituição, deferido em análise fiscal e por ofício. Não entram a solicitação de
+# análise (e101103) nem o indeferimento (e105105): nos dois a nota continua valendo.
+EVENTOS_CANCELAMENTO = {"e101101", "e105102", "e105104", "e305101"}
 
 
 # ====================================================================== competência e pastas
