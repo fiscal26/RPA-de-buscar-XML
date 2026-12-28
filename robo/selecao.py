@@ -49,11 +49,22 @@ class Item:
         return hashlib.sha256("|".join((self.conteudo, str(self.qualidade), self.situacao, self.recebido_em)).encode()).hexdigest()
 
 
+def do_banco(v: Mapping) -> Item:
+    """O item como o banco guarda, com ou sem o original de onde ele sai."""
+    return Item(v["id"], v["conteudo"], v["qualidade"], v["situacao"], v["recebido_em"])
+
+
 @dataclass(frozen=True)
 class Conferencia:
     """Versões da mesma nota que a LotiVisse vê e, depois da escolha, a que vale. A escolha só alcança as que ela viu."""
     vistas: tuple[Item, ...]
     vale: Item | None = None
+
+    @classmethod
+    def do_banco(cls, c: Mapping) -> "Conferencia":
+        """{"vale", "versoes"}, como o banco guarda."""
+        itens = {v["versao"]: do_banco(v) for v in c["versoes"]}
+        return cls(tuple(itens.values()), itens.get(c["vale"]))
 
 
 @dataclass(frozen=True)
@@ -207,6 +218,49 @@ def comparar(atual: Item, novo: Item, conferencia: Conferencia | None = None) ->
     if atual.recebido_em and novo.recebido_em and atual.recebido_em != novo.recebido_em:
         return "melhor" if novo.recebido_em > atual.recebido_em else "pior"
     return "divergente"
+
+
+def vigente(versoes: Mapping[bytes, arquivos.InfoXml], conferencia: Conferencia) -> tuple[arquivos.InfoXml, bytes] | None:
+    """Das versões de uma nota no acervo, a que vale depois da escolha da LotiVisse, pela mesma regra da pasta. Nula: há
+    versão que ninguém conferiu, ou a escolhida não está aqui."""
+    itens = [(_item(dados, info), info, dados) for dados, info in versoes.items()]
+    vale = next((x for x in itens if conferencia.vale and x[0].versao == conferencia.vale.versao), None)
+    if vale is None:
+        return None
+    for outra in itens:
+        if comparar(vale[0], outra[0], conferencia) == "melhor":  # como o cancelamento da própria escolhida
+            vale = outra
+    if any(comparar(vale[0], outra[0], conferencia) not in ("igual", "pior") for outra in itens):
+        return None
+    return vale[1:]
+
+
+def diferencas(xmls: Sequence[bytes | None], limite: int = 30) -> list[dict[str, str]]:
+    """De cada versão da nota, os campos que não são iguais em todas, para quem vai escolher. Nulo: versão que não abriu."""
+    lidas = [_campos(x) if x is not None else None for x in xmls]
+    abertas = [c for c in lidas if c is not None]
+    nomes = [n for n in dict.fromkeys(n for c in abertas for n in c) if len({c.get(n, "") for c in abertas}) > 1][:limite]
+    return [{n: c.get(n, "")[:120] for n in nomes} if c is not None else {} for c in lidas]
+
+
+def _campos(dados: bytes) -> dict[str, str]:
+    """Caminho -> texto do corpo da nota ou do evento. O que se repete leva o número: det[2]/prod/vProd."""
+    saida: dict[str, str] = {}
+
+    def descer(e: ET.Element, caminho: str) -> None:
+        vezes, vistos = Counter(arquivos._local(f.tag) for f in e), Counter()
+        for f in e:
+            nome = arquivos._local(f.tag)
+            vistos[nome] += 1
+            aqui = f"{caminho}{nome}{f'[{vistos[nome]}]' if vezes[nome] > 1 else ''}"
+            if len(f):
+                descer(f, f"{aqui}/")
+            else:
+                saida[aqui] = (f.text or "").strip()
+    corpo = next((e for e in ET.fromstring(dados).iter() if arquivos._local(e.tag) in ("infNFe", "infCte", "infEvento")), None)
+    if corpo is not None:
+        descer(corpo, "")
+    return saida
 
 
 def cancela(item: Item) -> bool:

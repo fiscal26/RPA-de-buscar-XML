@@ -56,6 +56,7 @@ import config
 import cripto
 import entrega_drive
 import planilha
+import selecao
 from atf_pb import (MENSAGEM_INDICA_ANEXO, MENSAGEM_SEM_NOTAS, RespostaATF, SERVICOS, TIPO_TELA, MensagensIndisponiveis, AtfPB, ConsultaATF, Diagnostico, Emissao, Envio, EtapaNaoConcluida, Recolha,
                     SenhaInvalida, SessaoExpirada, SiteForaDoAr)
 from navegador import Chrome, ChromeIndisponivel
@@ -119,6 +120,7 @@ class Trabalho:
     execucao_id: str = field(default_factory=lambda: str(uuid4()))
     renovar_reserva: Callable[[], bool] | None = field(default=None, kw_only=True, repr=False)
     motivo_da_perda: Callable[[], str | None] | None = field(default=None, kw_only=True, repr=False)
+    conferencias_decididas: Callable[[], dict] | None = field(default=None, kw_only=True, repr=False)  # item -> escolha da LotiVisse
     reserva_perdida: bool = field(default=False, init=False)
     parada_decidida: bool = field(default=False, init=False)  # escritório suspenso ou pedido cancelado
     suspenso: bool = field(default=False, init=False)  # parada pela suspensão: o que já terminou ainda é entregue (PO-78-38)
@@ -790,7 +792,7 @@ class Executor:
                 subtotal = f"Subtotal parcial de {arquivos.reais(r['valor'])} em {r['notas']} nota(s) sem divergência"
                 aviso = f"XMLs divergentes em {quantas} chave(s). {subtotal}. As chaves divergentes ficaram fora da apuração."
                 if conferencia_xml["copias_destacadas"] and conferencia_xml["aviso_gravado"]:
-                    aviso += f" Abra {arquivos.AVISO_CONFERENCIA_XML} na raiz da empresa e confira os XMLs antes de importar."
+                    aviso += f" {arquivos.ONDE_CONFERIR}"
                 else:
                     aviso += " Não foi possível gravar todos os arquivos de conferência. Fale com a LotiVisse antes de importar."
                 if conferencia_xml.get("pdf_incompleto"):
@@ -938,11 +940,23 @@ class Executor:
         with self._pasta_empresa(t) as pasta:
             r = arquivos.salvar_originais(baixados, pasta, arquivos.Alvo(t.ie, t.cnpj, [tipo]), tipo,
                                           f"{t.inicio:%Y-%m}", versoes_a_conferir=versoes_a_conferir,
-                                          periodo=(t.inicio, t.fim), trava_publicacao=self._trava_publicacao)
+                                          periodo=(t.inicio, t.fim), trava_publicacao=self._trava_publicacao,
+                                          ja_decididas=lambda divergencias: self._ja_decididas(t, divergencias))
         if r:
             pdfs = [Path(r["pasta"]) / arquivos.PASTA_PDF / nome for nome in r["pdfs_cte_entrega"]]
-            self._anotar_gravados(t, tipo, [*r["guardados"], *(p for p in pdfs if p.is_file())])
+            self._anotar_gravados(t, tipo, [*r["guardados"], *r["a_conferir"], *(p for p in pdfs if p.is_file())])
         return r
+
+    @staticmethod
+    def _ja_decididas(t: Trabalho, divergencias: dict) -> dict:
+        """Sem resposta do banco, a nota continua divergente: melhor avisar de novo do que contar a versão errada."""
+        try:
+            escolhas = t.conferencias_decididas() if t.conferencias_decididas else {}
+        except Exception as erro:
+            log.warning("   escolhas da conferência não consultadas: %s", type(erro).__name__)
+            return {}
+        return {chave: vale for chave, versoes in divergencias.items() if (c := escolhas.get(f"nota:{chave}"))
+                and (vale := selecao.vigente(versoes, selecao.Conferencia.do_banco(c)))}
 
     def _salvar_documentos(self, t: Trabalho, tipo: str, baixados) -> None:
         with self._pasta_empresa(t) as pasta:
@@ -1668,6 +1682,8 @@ class Robo:
                     tarefa.get("cnpj") or "", contexto.codigo, contexto=contexto,
                     renovar_reserva=lambda tarefa=tarefa: self._renovar_reserva(tarefa),
                     motivo_da_perda=lambda tarefa=tarefa: self.portal.motivo_recusa(tarefa),
+                    conferencias_decididas=lambda tarefa=tarefa, mes=f"{inicio:%Y-%m}-01": self.portal.rpc(
+                        "xml_conferencias_decididas", p_org=tarefa["org_id"], p_ie=tarefa["ie"], p_competencia=mes),
                 )
                 trabalhos.append((tarefa, trabalho))
             self._executar_grupo_portal(trabalhos)

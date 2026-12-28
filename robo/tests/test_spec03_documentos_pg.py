@@ -193,7 +193,7 @@ def test_aviso_da_conferencia_some_quando_a_lotivisse_escolhe(lab):  # noqa: F81
     texto = aviso(lab)
     assert texto.count("- chave") == 2 and "999" not in texto
     for n in lab.sql("select item from xml_pasta_conferencias").split("\n"):
-        lab.sql(f"select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao') from xml_pasta_conferencias where item='{n}'")
+        lab.sql(f"select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao', array(select v->>'versao' from jsonb_array_elements(versoes) v)) from xml_pasta_conferencias where item='{n}'")
     lab.robo.retomar()
     assert aviso(lab) == "" and lab.notas() == Counter("12")
 
@@ -281,7 +281,7 @@ def test_versao_fora_da_pasta_nunca_conta_como_entregue(lab):  # noqa: F811
     b, c = lab.pedido(("b.zip", zipar(outra)))[0], lab.pedido(("c.zip", zipar(outra, nota(2))))[0]
     assert entregar(lab, b) == [b[1]]
     assert entregar(lab, c) == [c[1]], "a mesma versão, em outro arquivo"
-    lab.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao') from xml_pasta_conferencias")
+    lab.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao', array(select v->>'versao' from jsonb_array_elements(versoes) v)) from xml_pasta_conferencias")
     lab.robo.retomar()
     assert sorted(entregar(lab, b, c)) == sorted([b[1], c[1]]), "a que a LotiVisse não escolheu"
     assert entregar(lab, *lab.pedido(("a.zip", zipar(nota(1))))) == [] and lab.notas() == Counter("12")
@@ -405,7 +405,7 @@ def test_escolhida_a_versao_do_cte_o_pdf_dela_volta(lab, pdf_do_xml, vale, valor
     assert _valor(lab, ch) == "outro"
     entregar(lab, *_pedido_como_a_coleta(lab, zipar(y)))
     assert _valor(lab, ch) is None
-    lab.sql(f"select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->{vale}->>'versao') from xml_pasta_conferencias")
+    lab.sql(f"select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->{vale}->>'versao', array(select v->>'versao' from jsonb_array_elements(versoes) v)) from xml_pasta_conferencias")
     lab.robo.retomar()
     assert _valor(lab, ch) == valor and not aviso(lab)
     # pedidos seguintes: o PDF continua sendo o da versão que vale, sem gerar de novo nem trocar o arquivo
@@ -426,7 +426,7 @@ def test_escolha_trocada_troca_o_pdf(lab, pdf_do_xml):  # noqa: F811
     entregar(lab, *lab.pedido(("a.zip", zipar(x)), servico="cte_rem"))
     entregar(lab, *lab.pedido(("b.zip", zipar(y)), servico="cte_rem"))
     for vale, valor in ((0, "outro"), (1, "99.00")):
-        lab.sql(f"select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->{vale}->>'versao') from xml_pasta_conferencias")
+        lab.sql(f"select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->{vale}->>'versao', array(select v->>'versao' from jsonb_array_elements(versoes) v)) from xml_pasta_conferencias")
         lab.robo.retomar()
         assert _valor(lab, ch) == valor
 
@@ -436,7 +436,7 @@ def test_com_o_pdf_desligado_a_escolha_nao_gera_pdf(lab, pdf_do_xml, monkeypatch
     (x, _), (y, _) = um_cte(1), um_cte(1, valor=99.0)
     entregar(lab, *lab.pedido(("a.zip", zipar(x)), servico="cte_rem"))
     entregar(lab, *lab.pedido(("b.zip", zipar(y)), servico="cte_rem"))
-    lab.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao') from xml_pasta_conferencias")
+    lab.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao', array(select v->>'versao' from jsonb_array_elements(versoes) v)) from xml_pasta_conferencias")
     lab.robo.retomar()
     assert pdf_do_xml == [] and set(tudo(lab)) == {"092026/a.zip"}
 
@@ -457,7 +457,7 @@ def test_pdf_da_versao_que_nao_vale_nao_entra(lab, pdf_do_xml):  # noqa: F811
     (x, ch), (y, _) = um_cte(1), um_cte(1, valor=99.0)
     entregar(lab, *lab.pedido(("a.zip", zipar(x)), servico="cte_rem"))
     entregar(lab, *lab.pedido(("b.zip", zipar(y)), servico="cte_rem"))
-    lab.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao') from xml_pasta_conferencias")
+    lab.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao', array(select v->>'versao' from jsonb_array_elements(versoes) v)) from xml_pasta_conferencias")
     lab.robo.retomar()
     d = dacte(lab, ch, pdf_fiscal.gerar(b"99.00", "57"))
     assert entregar(lab, *lab.pedido(("b.zip", zipar(y)), servico="cte_rem"), d) == sorted([d[1], *[p[1] for p in lab.pedido(("b.zip", zipar(y)), servico="cte_rem")]])
@@ -469,7 +469,7 @@ def test_sem_como_gerar_o_pdf_o_aviso_diz_e_o_proximo_pedido_tenta_de_novo(lab, 
     (x, ch), (y, _) = um_cte(1), um_cte(1, valor=99.0)
     entregar(lab, *lab.pedido(("a.zip", zipar(x, um_cte(2)[0])), servico="cte_rem"))
     entregar(lab, *lab.pedido(("b.zip", zipar(y)), servico="cte_rem"))
-    lab.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao') from xml_pasta_conferencias")
+    lab.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->0->>'versao', array(select v->>'versao' from jsonb_array_elements(versoes) v)) from xml_pasta_conferencias")
     with monkeypatch.context() as m:
         if defeito == "biblioteca":
             m.setattr(pdf_fiscal, "gerar", lambda *a: None)

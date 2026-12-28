@@ -32,7 +32,7 @@ FALHA = 'Entrega no Drive pendente. O robô tentará novamente com os arquivos j
 CONFLITO = ('Entrega pendente: o Drive já tem um arquivo com o mesmo nome e conteúdo diferente. Mova ou renomeie o que '
             'está lá para o robô enviar o novo.')
 PAUSADA = 'A entrega no Drive está em pausa. Os arquivos já foram coletados e serão enviados quando ela for retomada.'
-SEM_PASTA = 'Entrega pendente: falta cadastrar o código e o nome da pasta desta empresa no Drive. Fale com a LotiVisse.'
+SEM_PASTA = 'Entrega pendente: falta confirmar o código e o apelido desta empresa em Empresas, Pastas no Drive.'
 OCUPADA = 'A pasta desta empresa está sendo atualizada no Drive. O robô continua em seguida.'
 AGUARDANDO_DANFE = 'Entrega pendente: o Drive ainda precisa reconciliar o conjunto de DANFEs.'
 LOCAL_MUDOU = 'Entrega pendente: um arquivo salvo foi alterado ou apagado antes do envio. Peça a coleta desta competência de novo.'
@@ -292,7 +292,8 @@ class EntregaDrive:
             return
         # a pausa e a pasta ocupada não são falha: a volta aparece logo
         falhas = 0 if aviso in (PAUSADA, OCUPADA) else self._espera.get(caminho.name, (0, 0.0))[0] + 1
-        self._espera[caminho.name] = (falhas, time.monotonic() + min(3600, 30 * 2 ** min(falhas, 7)))
+        teto = 300 if aviso == SEM_PASTA else 3600  # quem acabou de confirmar a pasta está olhando a tela
+        self._espera[caminho.name] = (falhas, time.monotonic() + min(teto, 30 * 2 ** min(falhas, 7)))
 
     def _recuperar_suspensas(self) -> None:
         """Na partida e a cada 10 minutos: um robô antigo na mesma pasta pode ter guardado o pedido de uma tarefa que ainda vale.
@@ -323,6 +324,8 @@ class EntregaDrive:
             for detalhe in pedido['campos']['detalhes'].values():
                 if isinstance(detalhe, dict):  # aponta nomes do acervo, que não são os da pasta (até o portal ler a pasta)
                     detalhe.pop('importacao_xml', None)
+            pedido['campos'] = json.loads(json.dumps(pedido['campos'], ensure_ascii=False).replace(
+                arquivos.ONDE_CONFERIR, arquivos.ONDE_CONFERIR_NO_PORTAL))
             gravar_json_atomico(caminho, pedido)
         lista = {}
         for tipo, lote in pedido['arquivos'].items():

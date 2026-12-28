@@ -22,7 +22,7 @@ import zipfile
 import zlib
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass, field
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
 import drive_pdfs
@@ -78,6 +78,8 @@ _PDF_AVULSO = re.compile(r"(\d{44})\.pdf")
 AVISO_LOTIVISSE = "O robô registrou a ocorrência para a LotiVisse; se ela se repetir, fale com a LotiVisse."
 PASTA_CONFERIR_XML = "Conferir XML"
 AVISO_CONFERENCIA_XML = "Aviso do Sistema.txt"
+ONDE_CONFERIR = f"Abra {AVISO_CONFERENCIA_XML} na raiz da empresa e confira os XMLs antes de importar."
+ONDE_CONFERIR_NO_PORTAL = "Veja as versões em Empresas, Pastas no Drive. A LotiVisse confere qual vale."  # entrega pela pasta (Spec 03)
 
 
 def pasta_competencia(competencia: str) -> str:
@@ -762,13 +764,15 @@ def _versoes_ja_destacadas(empresa: Path, pasta_mes: Path, nome_tipo: str, compe
 
 def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo: Alvo, tipo: str,
                      competencia: str, *, versoes_a_conferir: Sequence[tuple[str, bytes]] = (),
-                     periodo: tuple[date, date] | None = None, trava_publicacao=None) -> dict | None:
+                     periodo: tuple[date, date] | None = None, trava_publicacao=None,
+                     ja_decididas: Callable[[dict], dict] = lambda divergencias: {}) -> dict | None:
     """Guarda os anexos atribuídos à empresa como vieram (ZIP continua ZIP) soltos na pasta da competência
     ("<MMAAAA>/NF-e Saida 2026-11.zip") e mantém ao lado a pasta "<tipo> - R$ total" com os PDFs.
     Os totais são calculados pelo conteúdo, só com as notas do alvo. Um original ilegível (ZIP truncado, por
     exemplo) não é apagado nem conta no total: sai em "ilegiveis", e a competência não fica conciliada.
     Respostas incompatíveis e cópias de conferência servem só como prova de divergência. Sem anexos novos,
-    retorna resultado apenas se já houver conflito nesta empresa, neste serviço e nesta competência."""
+    retorna resultado apenas se já houver conflito nesta empresa, neste serviço e nesta competência.
+    `ja_decididas`: das divergências, as notas em que a LotiVisse já disse qual versão vale, com ela."""
     nome_tipo = TIPOS.get(tipo, tipo)
     if not brutos and not versoes_a_conferir and not any(
         (pasta_validada / nome).exists() for nome in (competencia, pasta_competencia(competencia))
@@ -832,8 +836,12 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
             pendencias[info.chave][dados] = info
     for chave, grupo in pendencias.items():
         divergencias.setdefault(chave, {}).update(grupo)
+    decididas = ja_decididas(divergencias) if divergencias else {}
     conciliadas = [(info, dados) for info, dados in conciliadas if info.chave not in divergencias]
-    if not brutos and not divergencias:
+    conciliadas += [(info, dados) for chave, (info, dados) in decididas.items()
+                    if chave not in canceladas and (info.situacao in ("100", "150") or not info.situacao)]
+    divergencias = {chave: grupo for chave, grupo in divergencias.items() if chave not in decididas}
+    if not brutos and not divergencias and not decididas:
         return None
     notas, valor = _total_conciliado(conciliadas)
     pasta_atual = _pasta_do_tipo(pasta_mes, nome_tipo)
@@ -851,7 +859,8 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         if divergencias else (None, {})
     )
     importaveis = {info.chave: hashlib.sha256(dados).hexdigest()
-                   for info, dados in conciliadas if info.situacao in ("100", "150") and not ilegiveis}
+                   for info, dados in conciliadas if info.situacao in ("100", "150") and not ilegiveis
+                   and (info.chave not in decididas or any(dados == xml for _, xml in todos))}  # a escolhida pode só estar em Conferir XML
     if conferencia:
         conferencia["a_conferir"] = sorted(divergencias)
         conferencia["importaveis"] = importaveis
@@ -909,7 +918,7 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         conferencia["pdf_incompleto"] = True
     return {"novos": novos, "repetidos": repetidos, "notas": notas, "valor": valor, "pasta": str(pasta),
             "guardados": guardados, "pasta_zip": str(pasta_mes), "pdfs": pdfs, "ilegiveis": ilegiveis, "conferencia_xml": conferencia,
-            "importaveis": importaveis,
+            "importaveis": importaveis, "a_conferir": [str(pasta_validada / c) for copias in provas_divergencia.values() for c in copias],
             "pdfs_cte_entrega": [f"{info.chave}.pdf" for info, _ in conciliadas
                                  if GERAR_PDF and info.modelo == "57" and info.situacao in ("100", "150")],
             "pdf_pendente": relatorio["sem_pdf"], "pdf_refeitos": relatorio["refeitos"]}

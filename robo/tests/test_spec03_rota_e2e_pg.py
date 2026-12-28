@@ -32,7 +32,7 @@ class Cena:
         for v in valores:
             self.amb.sql(f"""update organizacoes set drive_rotas='{{"sefaz_pb":"{v}"}}'""")
 
-    def coletar(self, status="concluido", situacao="concluido", meses_atras=0, entrega=True, **servicos):
+    def coletar(self, status="concluido", situacao="concluido", meses_atras=0, entrega=True, mensagem="", **servicos):
         """Reserva a tarefa e termina a coleta pelo caminho real do robô. `servicos`: serviço -> [(nome, bytes)]."""
         _agendar(self.amb, meses_atras)
         t = json.loads(self.amb.sql("select row_to_json(r)::text from xml_atf_reservar_lote('r1', '', 15) r"))
@@ -47,8 +47,8 @@ class Cena:
                 for nome, dados in arqs:
                     (pasta / nome).write_bytes(dados)
                     gravados.setdefault(servico, {})[(pasta / nome).relative_to(self.amb.raiz).as_posix()] = entrega_drive.assinatura(pasta / nome)
-        detalhes = {s: {"situacao": situacao, "mensagem": f"{situacao} {s}", "importacao_xml": {"x": 1}} for s in servicos}
-        r = robo_xml.Resultado(status, "fim", 1, detalhes, "", gravados=gravados,
+        detalhes = {s: {"situacao": situacao, "mensagem": mensagem or f"{situacao} {s}", "importacao_xml": {"x": 1}} for s in servicos}
+        r = robo_xml.Resultado(status, mensagem or "fim", 1, detalhes, "", gravados=gravados,
                                entrega={s: a for s, a in gravados.items() if s == "nfe_saida"} if entrega else {})
         assert self.robo._finalizar(t, r)
         return t
@@ -207,7 +207,7 @@ def test_escolha_da_lotivisse_e_aplicada_na_passada_mesmo_sem_pedido(cena):
     cena.coletar(nfe_saida=[("b.zip", zipar(cena.nota(1, valor=999.0)))])
     cena.passada()
     assert "Aviso do Sistema.txt" in cena.vista()
-    cena.amb.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->1->>'versao') from xml_pasta_conferencias")
+    cena.amb.sql("select xml_pasta_escolher_versao(pasta_id, competencia, item, versoes->1->>'versao', array(select v->>'versao' from jsonb_array_elements(versoes) v)) from xml_pasta_conferencias")
     cena.passada()
     [unico] = cena.vista().values()
     assert b"999.00" in unico
@@ -386,3 +386,13 @@ def test_falha_ao_perguntar_a_rota_nao_perde_o_resultado_da_coleta(cena, monkeyp
     assert (cena.tarefa(t)["status"], cena.tarefa(t)["detalhes"]["certidao"]["situacao"], cena.fila()) == ("concluido", "concluido", [])
     assert not cena.amb.drive.exists(), "sem rota, o documento segue pela cópia periódica, como antes"
     assert set(cena.vista()) == ({"Documentos/Certidão.pdf"} if rota else set())
+
+
+def test_na_rota_nova_o_erro_de_divergencia_aponta_para_o_portal(cena):
+    """O aviso na raiz da empresa só existe na entrega antiga."""
+    texto = f"XMLs divergentes em 1 chave(s). {arquivos.ONDE_CONFERIR}"
+    cena.rota("preparando", "nova")
+    t = cena.coletar("erro", "erro", mensagem=texto, nfe_saida=[("a.zip", zipar(cena.nota(1)))])
+    cena.passada()
+    fim = cena.tarefa(t)
+    assert fim["mensagem"] == fim["detalhes"]["nfe_saida"]["mensagem"] == f"XMLs divergentes em 1 chave(s). {arquivos.ONDE_CONFERIR_NO_PORTAL}"

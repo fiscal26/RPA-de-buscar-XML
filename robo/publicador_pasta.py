@@ -12,7 +12,7 @@ import shutil
 import time
 from collections.abc import Callable, Collection, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 
 import arquivos
@@ -52,10 +52,6 @@ def _nome_do_solto(item: Item) -> str:
 
 def _publicado(a: dict) -> Publicado:
     return Publicado(a["origem"], a["servico"], a["solto"], tuple(Item(**i) for i in a["itens"]))
-
-
-def _item(versao: dict) -> Item:
-    return Item(**{c: versao[c] for c in ("id", "conteudo", "qualidade", "situacao", "recebido_em")})
 
 
 @dataclass(frozen=True)
@@ -117,8 +113,7 @@ class _Mes:
         return [a for a in self.d["arquivos"] if a["estado"] in estados]
 
     def conferencias(self) -> dict[str, Conferencia]:
-        return {i: Conferencia(tuple(map(_item, c["versoes"])), next((_item(v) for v in c["versoes"] if v["versao"] == c["vale"]), None))
-                for i, c in self.d["conferencias"].items()}
+        return {i: Conferencia.do_banco(c) for i, c in self.d["conferencias"].items()}
 
 
 class PublicadorPasta:
@@ -150,11 +145,16 @@ class PublicadorPasta:
         do_pedido, md5s = {caminho for _, caminho, _ in recebidos}, {caminho: {md5} for _, caminho, md5 in recebidos}
         if mes.d["versao"] == 0:  # a pasta começa com o que o acervo já tinha
             recebidos = [*self._acervo_do_mes(mes, recebidos), *recebidos]
-        fora, sumiram, incompletos, avisos, originais, documentos = set(), set(), set(), {}, [], []
+        fora, sumiram, incompletos, avisos, originais, documentos, copias = set(), set(), set(), {}, [], [], []
         for servico, caminho, md5 in recebidos:
             dados = self._do_acervo(mes.org, caminho, md5=md5)
             if dados is None and caminho not in do_pedido:  # mudou enquanto a pasta era lida: a próxima passada lê de novo
                 raise Pendente("ocupado", caminho)
+            if f"/{arquivos.PASTA_CONFERIR_XML}/" in caminho:  # versões que só a coleta viu: vão à conferência, nunca à pasta
+                fora.add(caminho)
+                if dados is not None:
+                    copias.append((servico, caminho, dados))
+                continue
             if servico in _TODOS and not _e_dacte(servico, caminho):
                 if dados is None:
                     log.warning("O arquivo recebido não está mais no acervo: %s", caminho)
@@ -173,9 +173,14 @@ class PublicadorPasta:
                 sumiram.add(caminho)
             else:  # o CT-e foi cancelado ou entrou em conferência, e a coleta retirou o PDF
                 fora.add(caminho)
-        lidos = []
+        lidos, versoes_da_coleta = [], []
         alvo = arquivos.Alvo(tarefa["ie"], tarefa.get("cnpj") or "", _TODOS)
-        pertence = self._pertence(mes, alvo, [dados for _, _, dados in originais])
+        pertence = self._pertence(mes, alvo, [dados for _, _, dados in (*originais, *copias)])
+        for servico, caminho, dados in copias:
+            try:
+                versoes_da_coleta.append((selecao.ler(dados, PurePosixPath(caminho).name, servico, mes.competencia[:7], pertence), caminho))
+            except selecao.Ilegivel:
+                log.warning("A cópia para conferência não abre: %s", caminho)
         for servico, caminho, dados in originais:
             nome, do_servico = PurePosixPath(caminho).name, avisos.setdefault(servico, {})
             try:
@@ -190,10 +195,10 @@ class PublicadorPasta:
                     do_servico.setdefault(tipo, []).append(nome)
                     fora.add(caminho)
             lidos.append((lido, caminho))
-        self._decidir(mes, lidos, tarefa, documentos, avisos, incompletos)
+        self._decidir(mes, lidos, tarefa, documentos, avisos, incompletos, versoes_da_coleta)
         self._convergir(mes)
         na_pasta = {(i["id"], a["origem"]) for a in mes.d["arquivos"] for i in a["itens"]}
-        versoes = {_item(i) for a in mes.d["arquivos"] for i in a["itens"]}
+        versoes = {selecao.do_banco(i) for a in mes.d["arquivos"] for i in a["itens"]}
         # nota que tem conferência, aberta ou decidida: a versão que não está na pasta só existe neste arquivo
         fora |= {caminho for lido, caminho in lidos for i in (*lido.itens.values(), *(v for vs in lido.divergentes.values() for v in vs))
                  if i.id in mes.d["conferencias"] and i not in versoes}
@@ -318,40 +323,64 @@ class PublicadorPasta:
 
     # ------------------------------------------------------------------------------------------------ decisão
     def _aplicar_escolhas(self, mes: _Mes) -> None:
-        lidos = []
+        for _ in range(3):  # o banco dá por aplicadas todas as que houver: a que chegar no meio do cálculo entra na conta seguinte
+            lidos = self._escolhidas(mes)
+            if not lidos or self._tentar(mes, lidos, None):
+                self._convergir(mes)
+                return
+        raise Pendente("ocupado")
+
+    def _escolhidas(self, mes: _Mes) -> list[tuple[Lido, str]]:
+        """Só a nota escolhida, solta: o resto do arquivo já foi tratado quando chegou. A que perdeu o original volta a esperar."""
+        na_pasta = {selecao.do_banco(i) for a in mes.no_estado("publicada") for i in a["itens"]}
+        lidos, perdidas = [], []
         for i, c in mes.d["conferencias"].items():
             if c["vale"] and not c["aplicada"]:
                 v = next(v for v in c["versoes"] if v["versao"] == c["vale"])
-                # só a nota escolhida, solta: o resto do arquivo já foi tratado quando chegou
-                lidos.append((Lido(v["origem"], v["servico"], {i: _item(v)}, {}, {}, 1, 0, ()), v["caminho"]))
-        if lidos:
-            self._decidir(mes, lidos, None)
-            self._convergir(mes)
+                item = selecao.do_banco(v)
+                try:
+                    if item not in na_pasta:
+                        self._original(mes, v["caminho"], v["origem"])
+                except Pendente:
+                    perdidas.append((i, c["vale"]))
+                    continue
+                lidos.append((Lido(v["origem"], v["servico"], {i: item}, {}, {}, 1, 0, ()), v["caminho"]))
+        for i, versao in perdidas:
+            log.warning("O original da versão escolhida de %s não existe mais: a nota volta à conferência.", i)
+            mes.rpc("xml_pasta_versao_perdida", p_pasta=mes.d["pasta_id"], p_competencia=mes.competencia, p_item=i, p_versao=versao)
+        if perdidas:
+            mes.ler()
+        return lidos
 
-    def _decidir(self, mes: _Mes, lidos: list[tuple[Lido, str]], tarefa: dict | None, documentos: Sequence[Documento] = (),
-                 avisos: dict | None = None, incompletos: Collection[str] = ()) -> None:
+    def _decidir(self, mes: _Mes, lidos: list[tuple[Lido, str]], tarefa: dict, documentos: Sequence[Documento] = (),
+                 avisos: dict | None = None, incompletos: Collection[str] = (), copias: Sequence[tuple[Lido, str]] = ()) -> None:
         """Todos os arquivos do pedido em uma só decisão. Se a pasta mudou no meio do cálculo, calcula de novo."""
         for _ in range(3):
-            try:
-                decisao = self._calcular(mes, lidos, documentos, avisos or {}, incompletos, recalculo=tarefa is None)
-            except BaseException:  # nada foi decidido: os bytes já separados não servem a ninguém
-                shutil.rmtree(self._separados(mes), ignore_errors=True)
-                raise
-            if decisao is None:
+            if self._tentar(mes, lidos, tarefa, documentos, avisos, incompletos, copias):
                 return
-            if self._gravar(mes, decisao, tarefa):
-                mes.ler()
-                return
-            mes.ler()
-            self._convergir(mes)
         raise Pendente("ocupado")
+
+    def _tentar(self, mes: _Mes, lidos: list[tuple[Lido, str]], tarefa: dict | None, documentos: Sequence[Documento] = (),
+                avisos: dict | None = None, incompletos: Collection[str] = (), copias: Sequence[tuple[Lido, str]] = ()) -> bool:
+        try:
+            decisao = self._calcular(mes, lidos, documentos, avisos or {}, incompletos, copias, recalculo=tarefa is None)
+        except BaseException:  # nada foi decidido: os bytes já separados não servem a ninguém
+            shutil.rmtree(self._separados(mes), ignore_errors=True)
+            raise
+        if decisao is None:
+            return True
+        gravou = self._gravar(mes, decisao, tarefa)
+        mes.ler()
+        if not gravou:
+            self._convergir(mes)
+        return gravou
 
     def _gravar(self, mes: _Mes, decisao: dict, tarefa: dict | None) -> bool:
         return mes.rpc("xml_pasta_decidir", p_tarefa=tarefa and tarefa["id"], p_tentativa=tarefa and tarefa["tentativa_id"],
                        p_pasta=mes.d["pasta_id"], p_competencia=mes.competencia, p_versao=mes.d["versao"], **decisao)
 
     def _calcular(self, mes: _Mes, lidos: list[tuple[Lido, str]], documentos: Sequence[Documento], avisos: dict,
-                  incompletos: Collection[str], recalculo: bool) -> dict | None:
+                  incompletos: Collection[str], copias: Sequence[tuple[Lido, str]], recalculo: bool) -> dict | None:
         """A decisão no formato do banco. Nulo: o pedido não muda nada. O recálculo é gravado sempre: é ele que dá as escolhas
         por aplicadas."""
         publicadas = mes.no_estado("publicada")
@@ -359,14 +388,15 @@ class PublicadorPasta:
         docs = {a["itens"][0]["id"]: a for a in publicadas if a["itens"][0]["id"].startswith("doc:")}
         abertas = mes.conferencias()
         versoes = {(i, v["versao"]): v for i, c in mes.d["conferencias"].items() for v in c["versoes"]}
-        publicados, apagados, sem_original = tuple(atuais), set(), []
+        publicados, apagados, sem_original, do_pedido = tuple(atuais), set(), [], lidos
         if not recalculo:
             todos = [lido for lido, _ in lidos]
             vieram = {i for lido in todos for i in lido.itens} | {d.id for d in documentos} | {AVISO}
             # depois de uma conferência é o publicador que gera o PDF do CT-e: pedir a nota de novo é pedir o PDF também
             vieram |= {f"doc:dacte:{i[5:]}" for lido in todos for i in (*lido.itens, *lido.divergentes) if i in abertas}
             apagados = self._apagados(mes, [a for a in publicadas if vieram & {i["id"] for i in a["itens"]}])
-            em_conferencia = selecao.em_conflito(todos, abertas) | {i for i, c in abertas.items() if c.vale is None}
+            vistas_na_coleta = [lido for lido, _ in copias]
+            em_conferencia = selecao.em_conflito([*todos, *vistas_na_coleta], abertas) | {i for i, c in abertas.items() if c.vale is None}
             volta = {p: self._como_volta(mes, p, a, todos, abertas, em_conferencia) for p, a in atuais.items() if a["id"] in apagados}
             publicados = tuple(p for p in atuais if volta.get(p, "original") == "original")
             sem_original = [atuais[p]["id"] for p, como in volta.items() if como == "nenhum"]
@@ -380,6 +410,10 @@ class PublicadorPasta:
                         versoes.setdefault((item.id, item.versao), _versao(item, p.origem, atuais[p]["caminho"], p.servico))
             na_pasta = {i.id for p in publicados for i in p.itens}
             lidos = [(selecao.segurar(lido, em_conferencia - na_pasta), caminho) for lido, caminho in lidos]
+            pasta = Lido("", "", {i.id: i for p in publicados for i in p.itens}, {}, {}, 0, 0, ())
+            divergem = selecao.em_conflito([*todos, *vistas_na_coleta, pasta], abertas)
+            lidos += [(replace(presa, itens={}), caminho) for copia, caminho in copias
+                      if (presa := selecao.segurar(copia, divergem)).divergentes]
         fontes = {p.origem: a["caminho"] for p, a in atuais.items()} | {lido.sha256: caminho for lido, caminho in lidos}
         abertos = {} if recalculo else {lido.sha256: lido for lido, _ in lidos}  # no recálculo, cada um só tem a nota escolhida
         conferencias: dict[str, list[dict]] = {}
@@ -390,14 +424,17 @@ class PublicadorPasta:
             for i, vistas in decisao.em_conferencia.items():
                 abertas[i] = Conferencia(vistas)
                 for v in vistas:
-                    dono = donos.get((i, v.versao))
-                    versoes.setdefault((i, v.versao), _versao(v, dono.origem, fontes[dono.origem], dono.servico) if dono
-                                       else _versao(v, lido.sha256, caminho, lido.servico))
+                    dono, veio = donos.get((i, v.versao)), v in (lido.itens.get(i), *lido.divergentes.get(i, ()))
+                    # a versão que tinha perdido o original chegou de novo: volta a poder ser escolhida
+                    if (i, v.versao) not in versoes or (dono or veio) and versoes[i, v.versao].get("indisponivel"):
+                        versoes[i, v.versao] = (_versao(v, dono.origem, fontes[dono.origem], dono.servico) if dono
+                                                else _versao(v, lido.sha256, caminho, lido.servico))
                 conferencias[i] = [versoes[i, v.versao] for v in vistas]
+        conferencias = {i: self._com_campos(mes, vistas, abertos) for i, vistas in conferencias.items()}
 
         ausentes = dict(mes.d["ausentes"])
-        for servico in () if recalculo else {lido.servico for lido, _ in lidos if any(i.startswith("nota:") for i in (*lido.itens, *lido.divergentes))} - {*incompletos, *mes.d["ja_refeitos"]}:
-            vieram = {i for lido, _ in lidos if lido.servico == servico for i in (*lido.itens, *lido.divergentes)}
+        for servico in () if recalculo else {lido.servico for lido, _ in do_pedido if any(i.startswith("nota:") for i in (*lido.itens, *lido.divergentes))} - {*incompletos, *mes.d["ja_refeitos"]}:
+            vieram = {i for lido, _ in do_pedido if lido.servico == servico for i in (*lido.itens, *lido.divergentes)}
             faltam = {i.id for p in atuais if p.servico == servico for i in p.itens if i.id.startswith("nota:")} - vieram
             ausentes.pop(servico, None)
             if faltam:
@@ -424,6 +461,20 @@ class PublicadorPasta:
             linha["drive_id"] = id_  # o banco usa o do arquivo antigo quando há troca
         return {"p_arquivos": [{"id": a["id"]} for a in ficam] + entram, "p_conferencias": conferencias, "p_ausentes": ausentes,
                 "p_sem_original": sem_original, "p_avisos": avisos}
+
+    def _com_campos(self, mes: _Mes, versoes: list[dict], abertos: dict[str, Lido]) -> list[dict]:
+        """As versões com os campos em que diferem, para quem vai escolher. Só se calcula quando chega versão nova."""
+        if all("campos" in v for v in versoes):
+            return versoes
+        xmls: list[bytes | None] = []
+        for v in versoes:
+            try:
+                lido = abertos.get(v["origem"]) or self._reabrir(mes, self._original(mes, v["caminho"], v["origem"]), v["caminho"], v["servico"])
+                xmls.append(lido.xml(selecao.do_banco(v)))
+            except (Pendente, selecao.Ilegivel, KeyError) as erro:
+                log.warning("Versão em conferência sem o XML para comparar: %s", erro)
+                xmls.append(None)
+        return [{**v, "campos": campos} for v, campos in zip(versoes, selecao.diferencas(xmls), strict=True)]
 
     @staticmethod
     def _documentos(mes: _Mes, docs: dict[str, dict], recebidos: Sequence[Documento], antes: dict[str, Item],

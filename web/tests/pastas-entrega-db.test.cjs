@@ -49,7 +49,7 @@ beforeEach(async () => {
 test("a migração roda de novo sem perder nada", async () => {
   await decidir([arquivo("1.zip", [1])]);
   const antes = await ler();
-  await db.exec(fs.readFileSync(require.resolve("../supabase/migrations/20261224170000_pastas_entrega.sql"), "utf8"));
+  for (const m of ["20261224170000_pastas_entrega", "20261228100000_portal_pastas"]) await db.exec(fs.readFileSync(require.resolve(`../supabase/migrations/${m}.sql`), "utf8"));
   assert.deepEqual(await ler(), antes);
 });
 
@@ -246,7 +246,7 @@ test("divergência espera a LotiVisse; versão ainda não vista reabre a confer�
   const [v1, v2, v3] = ["x", "y", "z"].map((versao) => ({ versao }));
   const escolher = async (conteudo, papel = "admin") => {
     await db.exec(`update perfis set papel='${papel}' where id='${BIA}'; set t.uid='${BIA}'; set role authenticated`);
-    try { return await um("select xml_pasta_escolher_versao($1,$2,'nota:1',$3)", [PASTA, MES, conteudo]); }
+    try { return await um("select xml_pasta_escolher_versao($1,$2,'nota:1',$3,'{x,y,z}')", [PASTA, MES, conteudo]); }
     finally { await db.exec(`reset role; reset t.uid; update perfis set papel='usuario' where id='${BIA}'`); }
   };
   await decidir([arquivo("1.zip", [1])], { conferencias: { "nota:1": [v1, v2] }, ausentes: { nfce: 2 } });

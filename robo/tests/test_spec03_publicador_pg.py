@@ -57,6 +57,11 @@ def fora_da_pasta(entregue):
     return sorted(caminho for caminho, a in entregue.items() if a["estado"] != "confirmada")
 
 
+def vistas(item: str) -> str:
+    """As versões que a pessoa vê na tela quando escolhe."""
+    return f"array(select v->>'versao' from xml_pasta_conferencias c, jsonb_array_elements(c.versoes) v where c.item = '{item}')"
+
+
 class Lab:
     def __init__(self, sock, banco, raiz, drive, tarefa):
         self.sock, self.banco, self.raiz, self.real, self.tarefa = sock, banco, raiz, drive, tarefa
@@ -268,7 +273,7 @@ def test_versoes_divergentes_esperam_a_escolha_e_o_recalculo_aplica(lab):
     lab.robo.retomar()
     assert "a.zip" in lab.visivel()
     pasta = lab.sql("select id from xml_pastas_entrega")
-    assert lab.sql(f"select xml_pasta_escolher_versao('{pasta}','{MES}-01','{item}','{versoes[1]['versao']}')") == "t"
+    assert lab.sql(f"select xml_pasta_escolher_versao('{pasta}','{MES}-01','{item}','{versoes[1]['versao']}', {vistas(item)})") == "t"
     lab.robo.retomar()
     assert lab.notas() == Counter("125") and any(b"999.00" in d for d in lab.visivel().values())
     assert lab.sql("select aplicada from xml_pasta_conferencias") == "t"
@@ -281,7 +286,7 @@ def test_escolha_da_versao_que_ja_esta_na_pasta_encerra_sem_mexer(lab):
     lab.entregar(UM_DOIS)
     lab.entregar(("e.zip", zipar(nota(1, valor=999.0))))
     item, versao = lab.sql("select item || ' ' || (versoes->0->>'versao') from xml_pasta_conferencias").split()
-    lab.sql(f"select xml_pasta_escolher_versao((select id from xml_pastas_entrega),'{MES}-01','{item}','{versao}')")
+    lab.sql(f"select xml_pasta_escolher_versao((select id from xml_pastas_entrega),'{MES}-01','{item}','{versao}', {vistas(item)})")
     lab.robo.retomar()
     assert lab.visivel() == {"a.zip": UM_DOIS[1]}
     assert lab.sql("select aplicada from xml_pasta_conferencias") == "t"
@@ -292,7 +297,7 @@ def test_escolha_feita_durante_o_calculo_faz_calcular_de_novo(lab):
     lab.entregar(("e.zip", zipar(nota(1, valor=999.0))))
     item, versao = lab.sql("select item || ' ' || (versoes->1->>'versao') from xml_pasta_conferencias").split()
     lab.antes["xml_pasta_decidir"] = lambda: lab.sql(
-        f"select xml_pasta_escolher_versao((select id from xml_pastas_entrega),'{MES}-01','{item}','{versao}')")
+        f"select xml_pasta_escolher_versao((select id from xml_pastas_entrega),'{MES}-01','{item}','{versao}', {vistas(item)})")
     lab.entregar(TRES)
     assert lab.vigia.nomes.count("xml_pasta_decidir") == 4
     lab.robo.retomar()
@@ -465,7 +470,7 @@ def test_uma_pasta_com_defeito_nao_impede_a_retomada_das_outras(lab, monkeypatch
 def _escolher(lab, posicao, chave):
     linha = lab.sql(f"select item || ' ' || (versoes->{posicao}->>'versao') from xml_pasta_conferencias where item like '%{chave}%'")
     item, versao = linha.split()
-    assert lab.sql(f"select xml_pasta_escolher_versao((select id from xml_pastas_entrega),'{MES}-01','{item}','{versao}')") == "t"
+    assert lab.sql(f"select xml_pasta_escolher_versao((select id from xml_pastas_entrega),'{MES}-01','{item}','{versao}', {vistas(item)})") == "t"
 
 
 def test_escolha_ja_aplicada_nao_depende_mais_do_original(lab):
