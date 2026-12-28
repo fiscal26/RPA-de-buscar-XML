@@ -12,7 +12,7 @@ import shutil
 import time
 from collections.abc import Callable, Collection, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
 import arquivos
@@ -412,7 +412,7 @@ class PublicadorPasta:
             lidos = [(selecao.segurar(lido, em_conferencia - na_pasta), caminho) for lido, caminho in lidos]
             pasta = Lido("", "", {i.id: i for p in publicados for i in p.itens}, {}, {}, 0, 0, ())
             divergem = selecao.em_conflito([*todos, *vistas_na_coleta, pasta], abertas)
-            lidos += [(replace(presa, itens={}), caminho) for copia, caminho in copias
+            lidos += [(presa, caminho) for copia, caminho in copias
                       if (presa := selecao.segurar(copia, divergem)).divergentes]
         fontes = {p.origem: a["caminho"] for p, a in atuais.items()} | {lido.sha256: caminho for lido, caminho in lidos}
         abertos = {} if recalculo else {lido.sha256: lido for lido, _ in lidos}  # no recálculo, cada um só tem a nota escolhida

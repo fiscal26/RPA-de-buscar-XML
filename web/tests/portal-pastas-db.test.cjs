@@ -128,6 +128,10 @@ test("inscrição estadual nova: só a LotiVisse passa a pasta da antiga, e só 
   await db.exec(`delete from xml_empresas where org_id='${A}' and ie='${PADARIA}'`);
   assert.equal(await nomear(ANA, MERCADO, "7", "Padaria"), "codigo_repetido");
   assert.equal((await pastas(ADM))[`A${MERCADO}`].codigo_de_removida, true);
+  // o pedido da inscrição antiga ainda vai entregar nessa pasta
+  await db.query(`insert into xml_tarefas(agendamento_id,org_id,ie,nome,status,tipos) values($1,$2,$3,'Padaria','pendente','{nfce}')`, [AG, A, PADARIA]);
+  assert.equal(await nomear(ADM, MERCADO, "7", "Padaria"), "codigo_repetido");
+  await db.exec("delete from xml_tarefas");
   assert.equal(await nomear(ADM, MERCADO, "7", "Padaria"), "codigo_de_removida");
   const id = await um("select id from xml_pastas_entrega");
   const assumir = await como(ADM, "select xml_pasta_nomear($1,$2,'7','Padaria','',true) r", [A, MERCADO]);
@@ -161,6 +165,13 @@ test("só a LotiVisse escolhe, entre as versões que viu e que ainda existem", a
   const reserva = await um("select xml_publicador_reservar($1)", [A]);
   const perdida = (versao) => um("select xml_pasta_versao_perdida($1,$2,$3,$4,'nota:1',$5)", [A, reserva, pasta, MES, versao]);
   assert.equal(await perdida("a"), false, "não é a escolhida");
+  const outra = "select xml_pasta_versao_perdida($1,$2,$3,$4,'nota:1','b')";
+  assert.equal(await um(outra, [A, uuid(999), pasta, MES]), false, "reserva de outro robô");
+  await rota(B, "nova");
+  const reservaB = await um("select xml_publicador_reservar($1)", [B]);
+  assert.ok(reservaB);
+  assert.equal(await um(outra, [B, reservaB, pasta, MES]), false, "pasta de outro escritório");
+  await db.query("select xml_publicador_soltar($1,$2)", [B, reservaB]);
   assert.equal(await perdida("b"), true);
   await db.query("select xml_publicador_soltar($1,$2)", [A, reserva]);
   assert.equal(await escolher(ADM, "b", ["a", "b"]), false, "o original não existe mais");

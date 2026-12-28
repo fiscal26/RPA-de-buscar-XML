@@ -99,7 +99,6 @@ const chaveTratada = (org: string, ie: string, competencia: string, chave: strin
 
 /** As notas em conferência que a pasta já trata: o aviso tirado do pedido não as cita de novo. */
 export function notasTratadas(conferencias: ConferenciaResumo[]) {
-  const chaves = new Set(conferencias.filter((c) => c.item.startsWith("nota:"))
-    .map((c) => chaveTratada(c.org_id, c.ie, c.competencia, c.item.slice(5))));
+  const chaves = new Set(conferencias.map((c) => chaveTratada(c.org_id, c.ie, c.competencia, c.item.replace(/^nota:/, ""))));
   return (org: string, ie: string, competencia: string, chave: string) => chaves.has(chaveTratada(org, ie, competencia, chave));
 }

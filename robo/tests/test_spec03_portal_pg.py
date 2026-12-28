@@ -98,6 +98,11 @@ def test_respostas_em_conflito_sem_arquivo_novo_abrem_a_conferencia(lab):  # noq
     assert lab.sql("select ausentes from xml_pasta_meses") == "{}", "as cópias não dizem que as outras notas faltaram"
     entregar(lab, pedido)
     assert conferencias(lab) == {item: c}
+    escolher(lab, item, versao_de(c, "999.00"))
+    lab.robo.retomar()
+    r, pedido = coletar(lab, conferir=[("a.zip", UM_DOIS[1]), ("b.zip", OUTRA)])
+    assert r["conferencia_xml"] is None and (r["notas"], r["valor"]) == (1, 999.0), "a escolha vale mesmo sem arquivo novo"
+    assert r["importaveis"] == {}, "a escolhida que só está em Conferir XML não é importável"
 
 
 def test_copia_que_nao_diverge_da_pasta_nao_abre_conferencia_nem_e_publicada(lab):  # noqa: F811
@@ -112,6 +117,17 @@ def test_copia_que_nao_diverge_da_pasta_nao_abre_conferencia_nem_e_publicada(lab
     assert conferencias(lab) == {} and lab.visivel() == {"a.zip": UM_DOIS[1]}
 
 
+def test_uma_copia_so_que_diverge_da_pasta_abre_a_conferencia(lab):  # noqa: F811
+    """A outra cópia se perdeu na VPS: a divergência é com o que já foi entregue."""
+    lab.entregar(UM_DOIS)
+    _, pedido = coletar(lab, conferir=[("a.zip", UM_DOIS[1]), ("b.zip", OUTRA)])
+    next(lab.raiz / c for _, c, _ in pedido if b"999.00" not in (lab.raiz / c).read_bytes()).unlink()
+    estados = entregar(lab, pedido)
+    assert {e["estado"] for e in estados.values()} == {"so_na_vps"}
+    [c] = conferencias(lab).values()
+    assert len(c["versoes"]) == 2 and lab.visivel() == {"a.zip": UM_DOIS[1]}
+
+
 def test_a_tela_recebe_so_os_campos_que_diferem(lab):  # noqa: F811
     lab.entregar(UM_DOIS)
     lab.entregar(("e.zip", OUTRA))
@@ -119,6 +135,11 @@ def test_a_tela_recebe_so_os_campos_que_diferem(lab):  # noqa: F811
     a, b = (v["campos"] for v in c["versoes"])
     assert a.keys() == b.keys() and all(a[k] != b[k] for k in a) and "999.00" in b.values()
     assert not any("xNome" in k for k in a)
+    # o original de uma delas se perde: a comparação já feita continua na tela
+    next(lab.raiz.rglob("e.zip")).unlink()
+    entregue = conferencias(lab)
+    lab.entregar(("h.zip", zipar(nota(1, valor=999.0), nota(3))))
+    assert [v["campos"] for v in conferencias(lab).popitem()[1]["versoes"]] == [v["campos"] for v in entregue.popitem()[1]["versoes"]] == [a, b]
 
 
 def test_original_da_escolhida_sumiu_a_conferencia_reabre_e_a_outra_escolha_segue(lab):  # noqa: F811
@@ -143,6 +164,19 @@ def test_original_da_escolhida_sumiu_a_conferencia_reabre_e_a_outra_escolha_segu
     escolher(lab, um, v["versao"])
     lab.robo.retomar()
     assert lab.notas() == Counter("123") and any(b"999.00" in d for d in lab.visivel().values())
+
+
+def test_escolher_a_que_ja_esta_na_pasta_nao_precisa_do_original(lab):  # noqa: F811
+    lab.entregar(UM_DOIS)
+    lab.entregar(("e.zip", zipar(nota(2), nota(3))))  # a 3 vai solta: o ZIP inteiro repetiria a 2
+    lab.entregar(("f.zip", zipar(nota(3, valor=777.0))))
+    antes = lab.visivel()
+    [(item, c)] = conferencias(lab).items()
+    next(lab.raiz.rglob("e.zip")).unlink()
+    escolher(lab, item, versao_de(c, "100.00"))
+    lab.robo.retomar()
+    [c] = conferencias(lab).values()
+    assert c["aplicada"] and not any(v.get("indisponivel") for v in c["versoes"]) and lab.visivel() == antes
 
 
 def test_escolha_feita_durante_o_recalculo_nao_e_dada_por_aplicada_sem_ter_entrado(lab):  # noqa: F811
