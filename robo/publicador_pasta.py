@@ -195,6 +195,7 @@ class PublicadorPasta:
                     do_servico.setdefault(tipo, []).append(nome)
                     fora.add(caminho)
             lidos.append((lido, caminho))
+        self._reencontradas(mes, [*lidos, *versoes_da_coleta])
         self._decidir(mes, lidos, tarefa, documentos, avisos, incompletos, versoes_da_coleta)
         self._convergir(mes)
         na_pasta = {(i["id"], a["origem"]) for a in mes.d["arquivos"] for i in a["itens"]}
@@ -208,8 +209,10 @@ class PublicadorPasta:
 
     def _acervo_do_mes(self, mes: _Mes, recebidos: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
         """Os arquivos com os nomes que o robô dá, menos os do pedido e os que só vieram em pedido cancelado."""
-        pasta = self.raiz.joinpath(*PurePosixPath(recebidos[0][1]).parts[:6])
-        if mes.anual or not pasta.is_dir():
+        # pela empresa, não pelo arquivo: o pedido pode trazer só cópias de Conferir XML, que fica fora da pasta do mês
+        empresa, competencia = self.raiz.joinpath(*PurePosixPath(recebidos[0][1]).parts[:5]), mes.competencia[:7]
+        pasta = next((p for p in (empresa / competencia, empresa / f"{competencia[5:]}{competencia[:4]}") if p.is_dir()), None)
+        if mes.anual or not pasta:
             return []
         achados: list[tuple[str, Path]] = []
         for servico, nome in arquivos.TIPOS.items():
@@ -330,6 +333,17 @@ class PublicadorPasta:
                 return
         raise Pendente("ocupado")
 
+    def _reencontradas(self, mes: _Mes, lidos: list[tuple[Lido, str]]) -> None:
+        """A versão que tinha perdido o original chegou de novo: volta a poder ser escolhida, sem mexer na escolha que houver."""
+        perdidas = {(i, v["versao"]) for i, c in mes.d["conferencias"].items() for v in c["versoes"] if v.get("indisponivel")}
+        for lido, caminho in lidos:
+            for v in (*lido.itens.values(), *(v for vs in lido.divergentes.values() for v in vs)):
+                if (v.id, v.versao) in perdidas:
+                    perdidas.remove((v.id, v.versao))
+                    mes.rpc("xml_pasta_versao_voltou", p_pasta=mes.d["pasta_id"], p_competencia=mes.competencia, p_item=v.id,
+                            p_versao=_versao(v, lido.sha256, caminho, lido.servico))
+                    mes.ler()
+
     def _escolhidas(self, mes: _Mes) -> list[tuple[Lido, str]]:
         """Só a nota escolhida, solta: o resto do arquivo já foi tratado quando chegou. A que perdeu o original volta a esperar."""
         na_pasta = {selecao.do_banco(i) for a in mes.no_estado("publicada") for i in a["itens"]}
@@ -424,9 +438,8 @@ class PublicadorPasta:
             for i, vistas in decisao.em_conferencia.items():
                 abertas[i] = Conferencia(vistas)
                 for v in vistas:
-                    dono, veio = donos.get((i, v.versao)), v in (lido.itens.get(i), *lido.divergentes.get(i, ()))
-                    # a versão que tinha perdido o original chegou de novo: volta a poder ser escolhida
-                    if (i, v.versao) not in versoes or (dono or veio) and versoes[i, v.versao].get("indisponivel"):
+                    if (i, v.versao) not in versoes:
+                        dono = donos.get((i, v.versao))
                         versoes[i, v.versao] = (_versao(v, dono.origem, fontes[dono.origem], dono.servico) if dono
                                                 else _versao(v, lido.sha256, caminho, lido.servico))
                 conferencias[i] = [versoes[i, v.versao] for v in vistas]

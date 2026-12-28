@@ -24,6 +24,7 @@ Module._load = function (pedido, pai, ...resto) {
   return carregar.call(this, deProjeto && pedido.startsWith('@/') ? path.join(raiz, pedido.slice(2)) : pedido, pai, ...resto);
 };
 const { carregarNotificacoes } = require('../lib/notificacoes.ts');
+const { temPastas } = require('../lib/pastas-dados.ts');
 const { documentoDoItem, rotuloCampo, valorCampo, sugerirApelido, camposDiferentes } = require('../lib/pastas.ts');
 
 const cadeia = (data, error = null) => {
@@ -31,10 +32,10 @@ const cadeia = (data, error = null) => {
     : nome === 'range' ? (de, ate) => cadeia(data && data.slice(de, ate + 1), error) : () => q) });
   return q;
 };
-const cliente = ({ tarefas = [], bloqueadas = [], conferencias = [], falha = null }) => ({
+const cliente = ({ tarefas = [], bloqueadas = [], conferencias = [], falha = null, rota = [{ id: 'o' }] }) => ({
   rpc: (nome) => nome === 'xml_pastas_portal' ? cadeia(falha ? null : bloqueadas, falha)
     : nome === 'xml_conferencias_portal' ? cadeia(falha ? null : conferencias, falha) : cadeia(null),
-  from: (tabela) => cadeia(tabela === 'xml_tarefas' ? tarefas : []),
+  from: (tabela) => cadeia(tabela === 'xml_tarefas' ? tarefas : tabela === 'organizacoes' ? rota : []),
 });
 const avisos = (dados, admin = false) => carregarNotificacoes(cliente(dados), admin);
 
@@ -79,6 +80,26 @@ test('depois da escolha os dois avisos somem, e a consulta com falha mostra o do
   const l = await avisos(dados);
   assert.deepEqual([titulos(l, 'XMLs divergentes').length, titulos(l, 'Nota em mais').length], [0, 0]);
   assert.equal(titulos(await avisos({ ...dados, falha: { code: '08006', message: 'x' } }), 'XMLs divergentes').length, 1);
+});
+
+test('nota resolvida que volta a divergir: o pedido avisa até a pasta receber a versão nova', async () => {
+  const conferencias = [nota(UMA, { vale: 'v' })];
+  const visto = async (resto, extra) => titulos(await avisos({ tarefas: [{ ...pedido([UMA], extra), ...resto }], conferencias }), 'XMLs divergentes').length;
+  assert.equal(await visto({ status: 'entregando' }), 1, 'a pasta ainda não sabe da versão nova');
+  assert.equal(await visto({ status: 'erro' }), 0, 'entregue: se fosse nova, a conferência teria reaberto');
+  assert.equal(await visto({ status: 'erro' }, { copias_destacadas: false }), 1, 'a cópia não foi gravada e não chega à pasta');
+  assert.equal(titulos(await avisos({ tarefas: [{ ...pedido([UMA]), status: 'entregando' }], conferencias: [nota(UMA)] }), 'XMLs divergentes').length, 0);
+});
+
+test('consulta das pastas com falha é avisada, só para quem tem a entrega nova', async () => {
+  const falha = { code: '57014', message: 'canceling statement due to statement timeout' };
+  const [n] = titulos(await avisos({ falha }), 'Pastas no Drive com consulta parcial');
+  assert.equal(n.gravidade, 'alerta');
+  assert.ok(!/statement/.test(n.texto));
+  assert.deepEqual(titulos(await avisos({ falha, rota: [] }), 'Pastas'), []);
+  assert.deepEqual(titulos(await avisos({ falha: { code: 'PGRST202', message: 'x' } }), 'Pastas'), [], 'banco sem a migração');
+  assert.deepEqual(titulos(await avisos({}), 'Pastas'), []);
+  assert.deepEqual([await temPastas(cliente({ falha })), await temPastas(cliente({ falha, rota: [] })), await temPastas(cliente({}))], [true, false, false]);
 });
 
 test('na entrega por empresa, o aviso do pedido não manda abrir o arquivo que não existe lá', async () => {

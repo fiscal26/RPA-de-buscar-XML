@@ -60,10 +60,10 @@ test("a tela mostra só o escritório da pessoa, só com a rota do Drive, e nada
 });
 
 test("o escritório confirma o nome, fica registrado quem foi, e a empresa bloqueada diz por quê", async () => {
-  await db.query(`insert into xml_tarefas(agendamento_id,org_id,ie,nome,status,tipos) values($1,$2,$3,'Mercado','entregando','{nfce}')`, [AG, A, MERCADO]);
+  await db.query(`insert into xml_tarefas(agendamento_id,org_id,ie,nome,status,tipos) values($1,$2,$3,'Mercado','entregando','{nfce}'),($1,$2,$4,'Padaria','entregando','{nfe_saida}')`, [AG, A, MERCADO, PADARIA]);
   assert.equal(await nomear(ANA, PADARIA, " 7 ", "Padaria"), "ok");
   const { [`A${PADARIA}`]: p, [`A${MERCADO}`]: m, [`A${LOJA}`]: l } = await pastas(ANA);
-  assert.deepEqual([p.nome_pasta, p.confirmada_nome, p.entregue, p.pode_mudar, p.codigo_de], ["7-Padaria", "Ana", false, true, null]);
+  assert.deepEqual([p.nome_pasta, p.confirmada_nome, p.entregue, p.pode_mudar, p.codigo_de, p.esperando], ["7-Padaria", "Ana", false, true, null, 0]);
   assert.deepEqual([m.nome_pasta, m.codigo_de, m.esperando], [null, "7-Padaria", 1]);
   assert.deepEqual([l.codigo_de, l.esperando], [null, 0]);
   assert.equal(await nomear(ANA, MERCADO, "7", "Mercado"), "codigo_repetido");
@@ -173,6 +173,15 @@ test("só a LotiVisse escolhe, entre as versões que viu e que ainda existem", a
   assert.equal(await um(outra, [B, reservaB, pasta, MES]), false, "pasta de outro escritório");
   await db.query("select xml_publicador_soltar($1,$2)", [B, reservaB]);
   assert.equal(await perdida("b"), true);
+  const voltou = (org, quem, v) => um("select xml_pasta_versao_voltou($1,$2,$3,$4,'nota:1',$5)", [org, quem, pasta, MES, JSON.stringify(v)]);
+  const nova = { ...v("b", "cb"), caminho: "x/y/g.zip", origem: "g" };
+  assert.equal(await voltou(A, uuid(999), nova), false, "reserva de outro robô");
+  assert.equal(await voltou(A, reserva, v("a", "ca")), false, "essa não estava perdida");
+  await db.exec("begin");
+  assert.equal(await voltou(A, reserva, nova), true);
+  const versaoB = await um("select versoes->1 from xml_pasta_conferencias");
+  assert.deepEqual([versaoB.caminho, versaoB.origem, "indisponivel" in versaoB], ["x/y/g.zip", "g", false]);
+  await db.exec("rollback");
   await db.query("select xml_publicador_soltar($1,$2)", [A, reserva]);
   assert.equal(await escolher(ADM, "b", ["a", "b"]), false, "o original não existe mais");
   const reaberta = (await como(ANA, "select * from xml_conferencias_portal()"))[0];
@@ -184,9 +193,32 @@ test("só a LotiVisse escolhe, entre as versões que viu e que ainda existem", a
   assert.deepEqual(await um("select xml_conferencias_decididas($1,$2,$3)", [B, PADARIA, MES]), {}, "a mesma inscrição em outro escritório");
 });
 
+test("quem é da LotiVisse e não tem nome no perfil não mostra o e-mail ao escritório", async () => {
+  await db.exec(`update perfis set nome='' where id in ('${ADM}','${ANA}')`);
+  try {
+    assert.equal(await nomear(ADM, PADARIA, "7", "Padaria"), "ok");
+    assert.equal(await nomear(ANA, LOJA, "8", "Loja"), "ok");
+    const tela = await pastas(ANA);
+    assert.deepEqual([tela[`A${PADARIA}`].confirmada_nome, tela[`A${LOJA}`].confirmada_nome], ["LotiVisse", "ana@ficticio.test"]);
+    await comecar(PADARIA);
+    const pasta = await um("select id from xml_pastas_entrega where ie=$1", [PADARIA]);
+    await db.query("insert into xml_pasta_conferencias(pasta_id,competencia,item,versoes) values($1,$2,'nota:1','[{\"versao\":\"a\"},{\"versao\":\"b\"}]')", [pasta, MES]);
+    assert.equal((await como(ADM, "select xml_pasta_escolher_versao($1,$2,'nota:1','a','{a,b}') r", [pasta, MES]))[0].r, true);
+    assert.equal((await como(ANA, "select escolhida_nome from xml_conferencias_portal()"))[0].escolhida_nome, "LotiVisse");
+  } finally { await db.exec(`update perfis set nome='Adm' where id='${ADM}'; update perfis set nome='Ana' where id='${ANA}'`); }
+});
+
+test("o escritório lê se tem a entrega nova sem passar pelas funções da tela", async () => {
+  await db.exec("grant select on organizacoes to authenticated"); // no Supabase, é o padrão; quem filtra é a política
+  const sql = "select id from organizacoes where drive_rotas->>'sefaz_pb' is not null";
+  assert.deepEqual(await como(ANA, sql), [{ id: A }]);
+  await rota(A, null);
+  assert.deepEqual(await como(ANA, sql), []);
+});
+
 test("sem login ninguém consulta, e o portal não chama o que é do robô", async () => {
   for (const [papel, chamadas] of [["anon", ["xml_pastas_portal()", "xml_conferencias_portal()", "xml_pasta_nomear(null,null,null,null,null)", "xml_pasta_renomeada(null,null,null)"]],
-    ["authenticated", ["xml_pasta_versao_perdida(null,null,null,null,null,null)", "xml_conferencias_decididas(null,null,null)", "xml_pasta_pedidos(null,null)"]],
+    ["authenticated", ["xml_pasta_versao_perdida(null,null,null,null,null,null)", "xml_pasta_versao_voltou(null,null,null,null,null,null)", "xml_conferencias_decididas(null,null,null)", "xml_pasta_pedidos(null,null)"]],
     ["service_role", ["xml_pasta_nomear(null,null,null,null,null)"]]]) {
     await db.exec(`set role ${papel}`);
     try { for (const f of chamadas) await assert.rejects(db.query(`select ${f}`), /permission denied/, `${papel} ${f}`); } finally { await db.exec("reset role"); }

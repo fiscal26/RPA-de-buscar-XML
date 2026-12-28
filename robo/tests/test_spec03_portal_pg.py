@@ -18,6 +18,7 @@ from armazenamento import ContextoArmazenamento, abrir_empresa
 from publicador_pasta import Pendente
 from test_spec03_publicador_pg import (A, CNPJ, IE, MES, TRES, UM_DOIS, amb, lab, nota, pg, pytestmark, vistas,  # noqa: F401
                                        zipar)
+from util import evento
 
 OUTRA = zipar(nota(1, valor=999.0))
 
@@ -64,8 +65,12 @@ def test_pasta_com_nome_corrigido_continua_a_mesma_antes_e_depois_de_renomear_no
     lab.entregar(TRES)
     assert lab.notas() == Counter("123"), "ainda na pasta de nome antigo, que ninguém renomeou no Drive"
     assert set(json.loads(lab.sql("select json_agg(drive_id) from xml_pastas_drive"))) == ids, "nenhuma pasta nova"
+    [antiga] = [f for f in lab.real.f.values() if f["pasta"] and f["nome"] == "7-Padaria"]
+    antiga["nome"] = "8-Pão"  # a pessoa renomeou no Drive
     lab.entregar(("c.zip", zipar(nota(4))))
-    assert lab.notas() == Counter("1234")
+    caminho = lab.acervo("Fatura.pdf", b"%PDF-x").relative_to(lab.raiz).as_posix()
+    lab.robo.entregar(lab.tarefa, "2026-10", [("faturas", caminho, hashlib.md5(b"%PDF-x").hexdigest())])  # outro mês
+    assert {k.split("/Empresas/")[1].split("/")[0] for k in lab.real.arvore() if "/Empresas/" in k} == {"8-Pão"}
 
 
 def test_versao_que_veio_em_pedido_cancelado_chega_ao_portal_e_a_escolha_encerra_a_divergencia(lab):  # noqa: F811
@@ -103,6 +108,24 @@ def test_respostas_em_conflito_sem_arquivo_novo_abrem_a_conferencia(lab):  # noq
     r, pedido = coletar(lab, conferir=[("a.zip", UM_DOIS[1]), ("b.zip", OUTRA)])
     assert r["conferencia_xml"] is None and (r["notas"], r["valor"]) == (1, 999.0), "a escolha vale mesmo sem arquivo novo"
     assert r["importaveis"] == {}, "a escolhida que só está em Conferir XML não é importável"
+
+
+@pytest.mark.parametrize("antes, conferir, depois", [
+    ([], [("a.zip", UM_DOIS[1]), ("b.zip", OUTRA)], []),                       # só respostas em conflito
+    ([UM_DOIS, ("e.zip", OUTRA)], [], []),                                     # conferência antiga e consulta sem arquivo
+    ([], [("a.zip", UM_DOIS[1]), ("b.zip", OUTRA)], [TRES]),                   # dois serviços, o primeiro só com cópias
+])
+def test_primeiro_pedido_so_com_copias_leva_o_que_o_mes_ja_tinha(lab, antes, conferir, depois):  # noqa: F811
+    lab.acervo("NF-e Saida 2026-09.zip", zipar(nota(5), nota(6)))
+    if antes:
+        coletar(lab, *antes)
+    _, pedido = coletar(lab, conferir=conferir)
+    assert pedido and all("Conferir XML" in c for _, c, _ in pedido)
+    if depois:
+        pedido += coletar(lab, *depois, tipo="nfe_entrada")[1]
+    entregar(lab, pedido)
+    assert lab.notas() >= Counter("56"), "o que já estava guardado não pode ficar para trás"
+    assert len(conferencias(lab)) == 1
 
 
 def test_copia_que_nao_diverge_da_pasta_nao_abre_conferencia_nem_e_publicada(lab):  # noqa: F811
@@ -166,6 +189,26 @@ def test_original_da_escolhida_sumiu_a_conferencia_reabre_e_a_outra_escolha_segu
     assert lab.notas() == Counter("123") and any(b"999.00" in d for d in lab.visivel().values())
 
 
+def test_versao_perdida_volta_a_lista_sem_reabrir_a_que_ja_foi_resolvida(lab):  # noqa: F811
+    lab.entregar(UM_DOIS)
+    lab.entregar(("e.zip", OUTRA))
+    [(item, c)] = conferencias(lab).items()
+    nova, da_pasta = versao_de(c, "999.00"), versao_de(c, "100.00")
+    escolher(lab, item, nova)
+    next(lab.raiz.rglob("e.zip")).unlink()
+    lab.robo.retomar()
+    escolher(lab, item, da_pasta)
+    lab.robo.retomar()
+    lab.entregar(("g.zip", zipar(nota(1, valor=999.0), nota(3))))
+    agora = conferencias(lab)[item]
+    v = next(v for v in agora["versoes"] if v["versao"] == nova)
+    assert (agora["vale"], agora["aplicada"]) == (da_pasta, True), "a escolha feita continua"
+    assert "indisponivel" not in v and v["caminho"].endswith("g.zip") and v["campos"]
+    escolher(lab, item, nova)
+    lab.robo.retomar()
+    assert lab.notas() == Counter("123") and any(b"999.00" in d for d in lab.visivel().values())
+
+
 def test_escolher_a_que_ja_esta_na_pasta_nao_precisa_do_original(lab):  # noqa: F811
     lab.entregar(UM_DOIS)
     lab.entregar(("e.zip", zipar(nota(2), nota(3))))  # a 3 vai solta: o ZIP inteiro repetiria a 2
@@ -203,12 +246,15 @@ def test_a_coleta_nao_conta_a_escolhida_que_esta_cancelada(lab, escolhida, conta
     lab.robo.retomar()
     r, _ = coletar(lab, ("a.zip", zipar(nota(1))), ("b.zip", zipar(nota(1, valor=999.0, status="101"))))
     assert (r["conferencia_xml"], r["notas"]) == (None, contadas)
+    if escolhida == "100":
+        r, _ = coletar(lab, ("ev.xml", evento(CNPJ, item[5:])))
+        assert (r["conferencia_xml"], r["notas"]) == (None, 0), "o evento de cancelamento vale para a escolhida"
     if escolhida == "101":
         r, _ = coletar(lab, ("c.zip", zipar(nota(1, valor=999.0))))
         assert (r["conferencia_xml"], r["notas"]) == (None, 0), "a mesma nota sem o cancelamento não volta a valer"
 
 
-def test_versao_nunca_vista_banco_mudo_ou_outra_empresa_continuam_divergentes(lab):  # noqa: F811
+def test_versao_nunca_vista_ou_banco_mudo_continuam_divergentes(lab):  # noqa: F811
     r, pedido = coletar(lab, UM_DOIS, ("e.zip", OUTRA))
     entregar(lab, pedido)
     [(item, c)] = conferencias(lab).items()

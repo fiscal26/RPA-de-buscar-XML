@@ -10,7 +10,7 @@ import { consultaDriveFalhaDesde, copiaDriveParadaDesde } from "@/lib/suspensao"
 import { expandirTipos, nomeTipo, ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
 import { carregarSaltos } from "@/lib/nfce-dados";
 import { notasTratadas, type ConferenciaResumo, type PastaEmpresa } from "@/lib/pastas";
-import { carregarBloqueadas, resumirConferencias } from "@/lib/pastas-dados";
+import { carregarBloqueadas, resumirConferencias, temRota } from "@/lib/pastas-dados";
 import { resumoPainel, type AgendamentoPainel, type TarefaPainel } from "@/lib/painel";
 
 export type Notificacao = {
@@ -31,7 +31,7 @@ type ConferenciaXml = {
   }>;
 };
 type TarefaComConferencia = {
-  org_id: string; agendamento_id: string; ie: string; nome: string;
+  org_id: string; agendamento_id: string; ie: string; nome: string; status: string;
   detalhes: unknown; concluido_em: string | null; criado_em: string;
 };
 const LIMITE_CONFERENCIAS = 500;
@@ -56,7 +56,9 @@ function avisosConferenciaXml(tarefas: TarefaComConferencia[], tratada: ReturnTy
       const chave = JSON.stringify([t.org_id, t.ie, competencia, tipo]);
       if (vistos.has(chave)) continue;
       vistos.add(chave);
-      const n = dados.quantidade - (dados.a_conferir ?? []).filter((c) => tratada(t.org_id, t.ie, competencia, c)).length;
+      // sem a cópia destacada, a versão nova não chega à pasta: só o pedido sabe dela
+      const entregue = t.status !== "entregando" && dados.copias_destacadas;
+      const n = dados.quantidade - (dados.a_conferir ?? []).filter((c) => tratada(t.org_id, t.ie, competencia, c, entregue)).length;
       if (n <= 0) continue;
       mostrados.add(chave);
       const quantas = n === 1 ? "Uma chave fiscal tem" : `${n} chaves fiscais têm`;
@@ -157,21 +159,21 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
     supabase.from("xml_nfe_notas").select("org_id, cnpj, encontrada_em").gte("encontrada_em", ontem).limit(5000),
     carregarLembretesCadastroMei(supabase, podeCadastrarMei).catch(() => []),
     // Usa a mesma sessão/RLS do sino e busca conferências independentemente dos 50 agendamentos recentes.
-    supabase.from("xml_tarefas").select("org_id, agendamento_id, ie, nome, detalhes, concluido_em, criado_em")
+    supabase.from("xml_tarefas").select("org_id, agendamento_id, ie, nome, status, detalhes, concluido_em, criado_em")
       .not("detalhes->conferencia_xml", "is", null).neq("status", "cancelado")
       .order("criado_em", { ascending: false }).order("id", { ascending: false }).limit(LIMITE_CONFERENCIAS + 1),
     // só o escritório confirma a ciência: a LotiVisse vê o salto na tela da empresa
     admin ? [] : carregarSaltos(supabase).catch(() => []),
-    carregarBloqueadas(supabase).catch(() => []),
+    carregarBloqueadas(supabase).catch(() => null),
     // sem esta resposta, o aviso tirado do pedido aparece inteiro
-    resumirConferencias(supabase).catch(() => []),
+    resumirConferencias(supabase).catch(() => null),
   ]);
   const recorteConferencias = erroConferencias
     ? (tarefas ?? []).filter((t) => t.status !== "cancelado")
     : (conferencias ?? []).slice(0, LIMITE_CONFERENCIAS);
   const mostrados = new Set<string>();
-  const lista: Notificacao[] = [...lembretesMei, ...avisosPastas(bloqueadas, conferenciasPasta, admin),
-    ...avisosConferenciaXml(recorteConferencias as TarefaComConferencia[], notasTratadas(conferenciasPasta), mostrados),
+  const lista: Notificacao[] = [...lembretesMei, ...avisosPastas(bloqueadas ?? [], conferenciasPasta ?? [], admin),
+    ...avisosConferenciaXml(recorteConferencias as TarefaComConferencia[], notasTratadas(conferenciasPasta ?? []), mostrados),
     ...avisosPdf((tarefas ?? []).filter((t) => t.status !== "cancelado") as unknown as TarefaComPdf[], mostrados)];
   if (erroConferencias || (conferencias?.length ?? 0) > LIMITE_CONFERENCIAS) {
     lista.push({ id: "xml-conferencia:consulta-parcial", tipo: "acao", gravidade: "alerta",
@@ -179,6 +181,11 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
       texto: erroConferencias ? "A consulta ao histórico falhou. Confira os avisos recentes e reabra o sino para tentar novamente."
         : "O sino mostra as conferências mais recentes. Consulte as execuções anteriores e o aviso na pasta da empresa.",
       link: "/painel/agendamentos", quando: null });
+  }
+  if ((!bloqueadas || !conferenciasPasta) && await temRota(supabase)) {
+    lista.push({ id: "pastas:consulta-parcial", tipo: "acao", gravidade: "alerta", titulo: "Pastas no Drive com consulta parcial",
+      texto: "Não foi possível conferir as empresas sem pasta e as notas em mais de uma versão. Reabra o sino para tentar novamente.",
+      link: "/painel/empresas/pastas", quando: null });
   }
 
   const outrasAcoes = ((tarefas ?? []) as unknown as TarefaPainel[]).map((t) => {

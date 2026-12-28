@@ -30,7 +30,7 @@ export default async function Empresas({ searchParams }: { searchParams: Promise
     supabase.from("xml_mei_cadastros").select("org_id, cnpj, nome, ativo, inicio_atividade, inicio_mei, fim_mei"),
     supabase.from("xml_tarefas").select("org_id, ie").contains("detalhes", { mei_nfse: { detectado_no_xml: true } }).limit(10000),
     lerTodosMei<DecisaoMei>(supabase.from("xml_mei_acompanhamento").select("org_id,cnpj,estado,origem,motivo,versao").order("org_id").order("cnpj")),
-    temPastas(supabase).catch(() => false),
+    temPastas(supabase),
   ]);
   const empresas = (e ?? []) as unknown as Empresa[];
   const acessos = (a ?? []) as Acesso[];

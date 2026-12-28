@@ -17,9 +17,17 @@ export async function carregarPastas(supabase: SupabaseClient): Promise<PastaEmp
   return data;
 }
 
+/** Há escritório com a entrega nova entre os que a pessoa vê. Não depende das funções da tela: serve para saber o que dizer
+ *  quando elas falham. Sem resposta, é como se não houvesse. */
+export async function temRota(supabase: SupabaseClient): Promise<boolean> {
+  const { data } = await supabase.from("organizacoes").select("id").not("drive_rotas->>sefaz_pb", "is", null).limit(1);
+  return Boolean(data?.length);
+}
+
 export async function temPastas(supabase: SupabaseClient): Promise<boolean> {
   const { data, error } = await supabase.rpc("xml_pastas_portal").select("*").limit(1);
-  conferir("Pastas no Drive", error);
+  // com a consulta fora do ar, o atalho continua: é a página que explica a falha
+  if (error && !semFuncao(error.code)) return temRota(supabase);
   return Boolean(data?.length);
 }
 

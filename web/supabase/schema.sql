@@ -7577,20 +7577,23 @@ create or replace function public.xml_pastas_portal() returns table (
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   with quem as (select public.sou_admin() as admin, public.minha_org() as org),
   orgs as (select o.id, o.nome, q.admin from quem q join public.organizacoes o on q.admin or o.id = q.org where o.drive_rotas ? 'sefaz_pb'),
+  -- uma leitura só dos pedidos, e não uma por empresa: no dia da ativação nenhuma tem pasta
+  esperando as materialized (
+    select t.org_id, t.ie, count(*)::integer as n, max(t.nome) as nome from public.xml_tarefas t join orgs o on o.id = t.org_id
+     where t.status = 'entregando' and t.nfse_empresa_id is null group by t.org_id, t.ie),
   identidades as (
     select e.org_id, e.ie from public.xml_empresas e join orgs o on o.id = e.org_id
     union select p.org_id, p.ie from public.xml_pastas_entrega p join orgs o on o.id = p.org_id
            where exists (select 1 from public.xml_pasta_meses m where m.pasta_id = p.id)
-    union select t.org_id, t.ie from public.xml_tarefas t join orgs o on o.id = t.org_id where t.status = 'entregando' and t.nfse_empresa_id is null)
+    union select t.org_id, t.ie from esperando t)
   select i.org_id, o.nome, i.ie, coalesce(e.cnpj, ''), coalesce(e.nome, p.apelido, t.nome, ''), e.id is not null, coalesce(e.codigo, ''),
-         p.codigo, p.apelido, p.nome, coalesce(p.renomear_de, ''), p.confirmada_nome, p.confirmada_em, m.tem, coalesce(t.n, 0)::integer, r.nome,
+         p.codigo, p.apelido, p.nome, coalesce(p.renomear_de, ''), p.confirmada_nome, p.confirmada_em, m.tem, coalesce(t.n, 0), r.nome,
          coalesce(r.removida, false), o.admin or not m.tem
     from identidades i join orgs o on o.id = i.org_id
     left join public.xml_empresas e on e.org_id = i.org_id and e.ie = i.ie
     left join public.xml_pastas_entrega p on p.org_id = i.org_id and p.ie = i.ie
     cross join lateral (select exists (select 1 from public.xml_pasta_meses x where x.pasta_id = p.id) as tem) m
-    left join lateral (select count(*) as n, max(x.nome) as nome from public.xml_tarefas x
-                        where p.id is null and x.org_id = i.org_id and x.ie = i.ie and x.status = 'entregando' and x.nfse_empresa_id is null) t on true
+    left join esperando t on p.id is null and t.org_id = i.org_id and t.ie = i.ie
     -- de quem é a pasta que já usa o código do cadastro desta empresa (PO-78-35)
     left join lateral (select x.nome, not c.tem as removida
                          from public.xml_pastas_entrega x
@@ -7607,7 +7610,7 @@ $$;
 create or replace function public.xml_pasta_nomear(p_org uuid, p_ie text, p_codigo text, p_apelido text, p_visto text, p_assumir boolean default false)
 returns text language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare
-  v_admin boolean := public.sou_admin(); v_pasta public.xml_pastas_entrega; v_outra public.xml_pastas_entrega; v_entregue boolean; v_quem public.perfis;
+  v_admin boolean := public.sou_admin(); v_pasta public.xml_pastas_entrega; v_outra public.xml_pastas_entrega; v_entregue boolean; v_quem public.perfis; v_nome_de_quem text;
   v_codigo text := normalize(btrim(p_codigo), nfc); v_apelido text := normalize(btrim(p_apelido), nfc); v_nome text := v_codigo || '-' || v_apelido;
 begin
   if not v_admin and p_org is distinct from public.minha_org() then return 'sem_empresa'; end if;
@@ -7642,13 +7645,15 @@ begin
                 and (lower(p.renomear_de) = lower(v_nome) or starts_with(lower(p.renomear_de), lower(v_codigo) || '-'))) then return 'aguarda_renomear'; end if;
 
   select q.* into v_quem from public.perfis q where q.id = auth.uid();
+  -- o escritório vê este nome: quem é da LotiVisse e não tem nome no perfil não expõe o e-mail
+  v_nome_de_quem := coalesce(nullif(v_quem.nome, ''), case when v_admin then 'LotiVisse' else v_quem.email end, '');
   if v_pasta.id is null then
     insert into public.xml_pastas_entrega (org_id, ie, codigo, apelido, confirmada_por, confirmada_nome)
-    values (p_org, p_ie, v_codigo, v_apelido, v_quem.id, coalesce(nullif(v_quem.nome, ''), v_quem.email, ''));
+    values (p_org, p_ie, v_codigo, v_apelido, v_quem.id, v_nome_de_quem);
     return 'ok';
   end if;
   update public.xml_pastas_entrega p set ie = p_ie, codigo = v_codigo, apelido = v_apelido, confirmada_por = v_quem.id,
-         confirmada_nome = coalesce(nullif(v_quem.nome, ''), v_quem.email, ''), confirmada_em = clock_timestamp(),
+         confirmada_nome = v_nome_de_quem, confirmada_em = clock_timestamp(),
          -- o nome que a pasta tem hoje no Drive, se não é o novo
          renomear_de = case when v_entregue and coalesce(nullif(p.renomear_de, ''), p.nome) <> v_nome then coalesce(nullif(p.renomear_de, ''), p.nome) else '' end
    where p.id = v_pasta.id;
@@ -7706,7 +7711,7 @@ begin
   update public.xml_pasta_meses m set versao = m.versao + 1 where m.pasta_id = p_pasta and m.competencia = p_competencia;
   select q.* into v_quem from public.perfis q where q.id = auth.uid();
   update public.xml_pasta_conferencias c set vale = p_versao, aplicada = false, escolhida_por = v_quem.id,
-         escolhida_nome = coalesce(nullif(v_quem.nome, ''), v_quem.email, ''), escolhida_em = clock_timestamp()
+         escolhida_nome = coalesce(nullif(v_quem.nome, ''), 'LotiVisse'), escolhida_em = clock_timestamp()
    where c.pasta_id = p_pasta and c.competencia = p_competencia and c.item = p_item;
   return found;
 end $$;
@@ -7724,6 +7729,20 @@ begin
   return found;
 end $$;
 
+-- A versão que tinha perdido o original chegou de novo: volta a poder ser escolhida. Não mexe na escolha que já houver.
+create or replace function public.xml_pasta_versao_voltou(p_org uuid, p_reserva uuid, p_pasta uuid, p_competencia date, p_item text, p_versao jsonb)
+returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  if not public.xml_publicador_travar(p_org, p_reserva) then return false; end if;
+  update public.xml_pasta_conferencias c set criado_em = case when c.vale is null then now() else c.criado_em end, versoes = (
+      select jsonb_agg(case when v->>'versao' = p_versao->>'versao' then (v || p_versao) - 'indisponivel' else v end order by n)
+        from jsonb_array_elements(c.versoes) with ordinality x(v, n))
+   where c.pasta_id = p_pasta and c.competencia = p_competencia and c.item = p_item
+     and c.versoes @> jsonb_build_array(jsonb_build_object('versao', p_versao->>'versao', 'indisponivel', true))
+     and exists (select 1 from public.xml_pastas_entrega p where p.id = p_pasta and p.org_id = p_org);
+  return found;
+end $$;
+
 -- Para a coleta: as notas da empresa e do mês em que a LotiVisse já disse qual versão vale.
 create or replace function public.xml_conferencias_decididas(p_org uuid, p_ie text, p_competencia date) returns jsonb
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
@@ -7737,10 +7756,10 @@ declare f regprocedure;
 begin
   for f in select p.oid::regprocedure from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace
             and p.proname in ('xml_pasta_pedidos', 'xml_pastas_portal', 'xml_pasta_nomear', 'xml_pasta_renomeada', 'xml_conferencias_portal',
-              'xml_pasta_escolher_versao', 'xml_pasta_versao_perdida', 'xml_conferencias_decididas') loop
+              'xml_pasta_escolher_versao', 'xml_pasta_versao_perdida', 'xml_pasta_versao_voltou', 'xml_conferencias_decididas') loop
     execute format('revoke all on function %s from public, anon, authenticated, service_role', f);
     if f::text !~ 'xml_pasta_pedidos' then
-      execute format('grant execute on function %s to %I', f, case when f::text ~ 'versao_perdida|decididas' then 'service_role' else 'authenticated' end);
+      execute format('grant execute on function %s to %I', f, case when f::text ~ 'versao_perdida|versao_voltou|decididas' then 'service_role' else 'authenticated' end);
     end if;
   end loop;
 end $$;

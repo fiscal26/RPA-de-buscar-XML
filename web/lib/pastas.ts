@@ -97,8 +97,12 @@ export const LIMITE_CAMPOS = 30;
 
 const chaveTratada = (org: string, ie: string, competencia: string, chave: string) => JSON.stringify([org, ie, competencia.slice(0, 7), chave]);
 
-/** As notas em conferência que a pasta já trata: o aviso tirado do pedido não as cita de novo. */
+/** As notas em conferência que a pasta já trata: o aviso tirado do pedido não as cita de novo. `entregue`: a pasta já recebeu o
+ *  que o pedido trouxe. Antes disso, a nota resolvida que voltou a divergir só aparece no pedido. */
 export function notasTratadas(conferencias: ConferenciaResumo[]) {
-  const chaves = new Set(conferencias.map((c) => chaveTratada(c.org_id, c.ie, c.competencia, c.item.replace(/^nota:/, ""))));
-  return (org: string, ie: string, competencia: string, chave: string) => chaves.has(chaveTratada(org, ie, competencia, chave));
+  const chaves = new Map(conferencias.map((c) => [chaveTratada(c.org_id, c.ie, c.competencia, c.item.replace(/^nota:/, "")), !c.vale]));
+  return (org: string, ie: string, competencia: string, chave: string, entregue: boolean) => {
+    const aberta = chaves.get(chaveTratada(org, ie, competencia, chave));
+    return aberta === true || (aberta === false && entregue);
+  };
 }
