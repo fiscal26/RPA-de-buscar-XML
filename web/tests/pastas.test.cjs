@@ -24,7 +24,7 @@ Module._load = function (pedido, pai, ...resto) {
   return carregar.call(this, deProjeto && pedido.startsWith('@/') ? path.join(raiz, pedido.slice(2)) : pedido, pai, ...resto);
 };
 const { carregarNotificacoes } = require('../lib/notificacoes.ts');
-const { temPastas } = require('../lib/pastas-dados.ts');
+const { temPastas, resumirConferencias, carregarBloqueadas } = require('../lib/pastas-dados.ts');
 const { documentoDoItem, rotuloCampo, valorCampo, sugerirApelido, camposDiferentes } = require('../lib/pastas.ts');
 
 const cadeia = (data, error = null) => {
@@ -118,6 +118,17 @@ test('empresas sem pasta: um aviso por escritório, que volta quando a lista mud
   assert.deepEqual(pastas.map((n) => n.titulo), ['2 empresas estão sem pasta no Drive', 'Loja 3 está sem pasta no Drive']);
   assert.match(pastas[1].texto, /^Outro\. 1 pedido está parado/);
   assert.notEqual(pastas[0].id, uma.id);
+});
+
+test('as consultas em páginas têm ordem fixa: sem ela, uma linha pode sair duas vezes e outra nenhuma', async () => {
+  const ordem = {};
+  const q = (nome) => new Proxy({}, { get: (_, m) => m === 'then' ? (ok) => Promise.resolve({ data: [], error: null }).then(ok)
+    : (...a) => { if (m === 'order') (ordem[nome] ??= new Set()).add(a[0]); return q(nome); } });
+  const cliente = { rpc: (nome) => q(nome) };
+  await resumirConferencias(cliente);
+  await carregarBloqueadas(cliente);
+  for (const c of ['pasta_id', 'competencia', 'item']) assert.ok(ordem.xml_conferencias_portal?.has(c), c);
+  for (const c of ['org_id', 'ie']) assert.ok(ordem.xml_pastas_portal?.has(c), c);
 });
 
 test('mais de 500 notas em conferência: nenhuma fica de fora da comparação', async () => {

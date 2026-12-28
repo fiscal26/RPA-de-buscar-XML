@@ -80,6 +80,11 @@ test("fora do cadastro: sem entrega nem pedido não segura o código; com um dos
   await nomear(ANA, PADARIA, "7", "Padaria");
   await db.exec(`delete from xml_empresas where org_id='${A}' and ie='${PADARIA}'`);
   assert.equal((await pastas(ANA))[`A${MERCADO}`].codigo_de, null, "a tela não aponta um bloqueio que não existe");
+  // a NFS-e da mesma empresa vai por outra rota: não usa esta pasta
+  await db.query("insert into xml_nfse_empresas(id,org_id,cnpj,nome) values($1,$2,'11222333000181','Padaria')", [uuid(70), A]);
+  await db.query(`insert into xml_tarefas(agendamento_id,org_id,ie,nome,status,tipos,nfse_empresa_id) values($1,$2,$3,'Padaria','entregando','{nfse_emitidas}',$4)`, [AG, A, PADARIA, uuid(70)]);
+  assert.equal((await pastas(ANA))[`A${MERCADO}`].codigo_de, null);
+  await db.exec("delete from xml_tarefas; delete from xml_nfse_empresas");
   await db.query(`insert into xml_tarefas(agendamento_id,org_id,ie,nome,status,tipos) values($1,$2,$3,'Padaria','entregando','{nfce}')`, [AG, A, PADARIA]);
   assert.equal((await pastas(ANA))[`A${MERCADO}`].codigo_de, "7-Padaria");
   assert.equal(await nomear(ANA, MERCADO, "7", "Mercado"), "codigo_repetido", "o pedido da outra ainda vai usar a pasta");
