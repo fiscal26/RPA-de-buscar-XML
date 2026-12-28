@@ -1219,7 +1219,7 @@ class Portal:
         for t, mes in sorted(tarefas, key=lambda x: x[0]["concluido_em"]):
             for servico in nfse.SERVICO_DO_ARQUIVO.values():
                 if t[servico]:
-                    historico.sem_notas.setdefault(mes, {})[servico] = datetime.fromisoformat(t["concluido_em"]).astimezone()
+                    historico.sem_notas.setdefault(mes, {})[servico] = datetime.fromisoformat(t["concluido_em"])
                 elif servico in t["tipos"]:  # pedido de novo e com notas: vale o arquivo da pasta
                     historico.sem_notas.get(mes, {}).pop(servico, None)
         return historico

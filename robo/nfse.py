@@ -21,7 +21,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
@@ -36,6 +36,7 @@ PASTA_EMITIDAS = "NFS-e Emitidas"
 PASTA_RECEBIDAS = "NFS-e Recebidas"
 PLANILHA = "Retenções NFS-e"
 AVISO_DO_MES = "Aviso do Sistema.txt"
+_BRASILIA = timezone(timedelta(hours=-3))  # o servidor pode estar em UTC
 _CHAVE_ACESSO = re.compile(r"[0-9]{50}")
 # Formato TSDec15V2 do esquema nacional para vServ.
 _VALOR_SERVICO = re.compile(r"(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{2})?")
@@ -566,7 +567,7 @@ def lote_abrasf(xmls: list[bytes], competencia: str, agora: datetime | None = No
     """Junta as NFS-e do padrão nacional num XML só, no envelope ABRASF (EnviarLoteRpsSincronoResposta >
     ListaNfse > CompNfse), do jeito que os sistemas contábeis (Domínio) importam o mês inteiro. Cada nota vai
     como veio do portal, byte a byte: a assinatura digital continua válida."""
-    agora = agora or datetime.now()
+    agora = agora or datetime.now(_BRASILIA)
     lote = competencia[:4] + competencia[5:7]
     partes = [b"<?xml version='1.0' encoding='UTF-8'?>\n",
               b'<EnviarLoteRpsSincronoResposta xmlns="http://www.abrasf.org.br/nfse.xsd">\n',
@@ -724,7 +725,7 @@ def _avisar_no_mes(pasta: Path, competencia: str, linhas: list[str], publicar):
         "O XML e o PDF separados de uma nota que saiu podem continuar na pasta. Não importe esses arquivos.\n"
         "Se faltarem o XML e o PDF separados de uma nota que entrou, peça o mês de novo.\n"
         "Se alguém alterou o lote ou a planilha no Drive, o robô não troca o arquivo. Nesse caso, fale com a LotiVisse.")
-    texto = f"{anterior or cabecalho}\n\nEm {datetime.now():%d/%m/%Y, às %H:%M}\n" + "\n".join(linhas) + "\n"
+    texto = f"{anterior or cabecalho}\n\nEm {datetime.now(_BRASILIA):%d/%m/%Y, às %H:%M}\n" + "\n".join(linhas) + "\n"
     publicar(arquivo, lambda temporario: temporario.write_text(texto, encoding="utf-8"))
 
 
@@ -755,7 +756,7 @@ def _refazer_entregues(acervo: Acervo, empresa: Path, nome: str, pedida: str, hi
             nao_refeitos.append(competencia)
             continue
         if competencia == pedida and not sairam and all(
-                (datetime.fromtimestamp(d.arquivo.stat().st_mtime) if d.arquivo.exists() else vazios[SERVICO_DO_ARQUIVO[d.nome]])
+                (datetime.fromtimestamp(d.arquivo.stat().st_mtime, _BRASILIA) if d.arquivo.exists() else vazios[SERVICO_DO_ARQUIVO[d.nome]].astimezone(_BRASILIA))
                 .strftime("%Y-%m") <= competencia for d in mudancas):
             continue  # pedido de novo depois de uma entrega feita com o mês ainda aberto: nota nova é o esperado
         if confirmar_reserva is not None:

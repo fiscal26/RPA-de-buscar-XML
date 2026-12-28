@@ -2,6 +2,7 @@
 o escritório é avisado, mesmo que o pedido seja de outro mês e mesmo que o robô caia no caminho."""
 import os
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -211,6 +212,29 @@ def test_resultado_recusado_pelo_banco_e_repetido(esc):
     assert {"competencia": "2026-09-01", "valor": 300.0, "quantidade": 1} in r.detalhes["mei_nfse"]["refeitos"]
 
 
+def test_confirmar_nao_esquece_o_que_mudou_depois_do_envio(esc):
+    esc.pedir("2026-09", SETEMBRO)
+    t = {**tarefa(esc.chaves, TODOS), "data_inicio": "2026-10-01"}
+    antigo = esc.pedir("2026-10", [evento(3, C1)], aceito=False)
+    esc.pedir("2026-10", [evento(4, C2)], aceito=False)
+    robo_xml.confirmar_nfse(esc.cfg, t, antigo)
+    assert esc.pedir("2026-10", []).detalhes["nfse_refeitos"]["meses"] == [{"competencia": "2026-09", "sairam": 2, "entraram": 0}]
+
+
+def test_hora_do_aviso_e_a_de_brasilia(esc, monkeypatch):
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    try:
+        esc.pedir("2026-09", SETEMBRO)
+        antes = datetime.now(nfse._BRASILIA)
+        esc.pedir("2026-10", [evento(3, C1)])
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    escrita = datetime.strptime(re.search(r"Em (.+)", esc.aviso("2026-09"))[1], "%d/%m/%Y, às %H:%M")
+    assert abs((escrita - antes.replace(tzinfo=None)).total_seconds()) < 120
+
+
 def test_confirmar_com_a_pasta_ocupada_so_repete_a_mensagem(esc, monkeypatch):
     esc.pedir("2026-09", SETEMBRO)
     abrir = nfse.abrir_empresa
@@ -270,8 +294,9 @@ def test_mes_aberto_pedido_de_novo_nao_avisa_nota_nova_mas_avisa_a_que_saiu(esc)
     assert esc.lote("2026-09") == [C1, C2] == esc.planilha("2026-09") and "nfse_refeitos" not in r.detalhes and not esc.aviso("2026-09")
     r = esc.pedir("2026-08", [nota(3, C3, "3", mes="2026-08")])
     assert esc.lote("2026-08") == [C3] and "nfse_refeitos" not in r.detalhes
-    # agora os dois foram entregues com o mês encerrado: qualquer mudança avisa
-    esc.pedir("2026-09", [evento(4, C1)])
+    for arq in esc.arquivo("2026-09", "NFS-e Emitidas 092026.xml").parent.iterdir():
+        os.utime(arq, (durante, durante))
+    esc.pedir("2026-09", [evento(4, C1)])  # nota que sai avisa sempre
     assert "saiu a nota 1" in esc.aviso("2026-09")
 
 
@@ -333,7 +358,7 @@ def test_suspensao_entre_dois_meses_para_e_o_proximo_pedido_termina(esc):
     t = {**tarefa(esc.chaves, TODOS), "data_inicio": "2026-10-01", "data_fim": "2026-10-31"}
 
     def confirmar(*, forcar=False):
-        if esc.lote("2026-08") == []:
+        if forcar and esc.lote("2026-08") == []:  # sem forçar, o robô só pergunta ao banco a cada 30 segundos
             raise robo_xml.ReservaTarefaPerdida
 
     with pytest.raises(robo_xml.ReservaTarefaPerdida):

@@ -177,6 +177,25 @@ def test_regravado_da_pasta_com_rota_nao_e_atualizado_pela_rotina(lab):
     assert [(lab.drive / rel).read_bytes() for rel in rels] == [b"versao 1", b"versao 2"]
 
 
+@com_pg
+@precisa
+def test_recusado_do_drive_deixa_de_ser_avisado_quando_a_pasta_passa_a_entrega_nova(lab):
+    """O arquivo que alguém alterou no Drive: na pasta nova esta rotina não o confere mais, e o aviso ficaria preso no sino."""
+    rels = [_arquivo(lab.raiz, A, o, "lote.xml", conteudo=b"versao 1") for o in ("sefaz_pb", "nfse_nacional")]
+    lab.rodar()
+    for rel in rels:
+        (lab.drive / rel).write_bytes(b"anotado pelo escritorio")
+        registrar_versao_anterior(lab.raiz / rel)
+        (lab.raiz / rel).write_bytes(b"versao 2")
+        _envelhecer(lab.raiz / rel)
+    lab.rodar(ok=False)  # a cópia periódica acusa o conflito
+    assert drive_regravados.recusados_no_drive(lab.raiz)["quantidade"] == 2
+    lab.rota("preparando")
+    lab.rodar(ok=False)
+    visto = drive_regravados.recusados_no_drive(lab.raiz)
+    assert visto["quantidade"] == 1 and "nfse_nacional" in visto["exemplos"][0]
+
+
 @precisa
 @pytest.mark.parametrize("rotina", ["reativado", "regravado"])
 def test_rota_que_muda_depois_das_exclusoes_ja_vale_para_a_copia_seguinte(tmp_path, monkeypatch, rotina):
