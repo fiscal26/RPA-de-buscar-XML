@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
+import entrega_nfse
 from armazenamento import (ContextoArmazenamento, IdentidadeArmazenamentoInvalida, abrir_empresa, area_do_contexto, arquivo_validado,
                            criar_subpasta_validada, gravar_json_atomico, pasta_da_competencia, publicar_arquivo)
 
@@ -36,6 +37,7 @@ PASTA_EMITIDAS = "NFS-e Emitidas"
 PASTA_RECEBIDAS = "NFS-e Recebidas"
 PLANILHA = "Retenções NFS-e"
 AVISO_DO_MES = "Aviso do Sistema.txt"
+AVISO_NA_PASTA_NOVA = "Aviso do Sistema - NFS-e.txt"  # ali a pasta do mês é a mesma do ATF, que tem o aviso dele
 _BRASILIA = timezone(timedelta(hours=-3))  # o servidor pode estar em UTC
 _CHAVE_ACESSO = re.compile(r"[0-9]{50}")
 # Formato TSDec15V2 do esquema nacional para vServ.
@@ -511,6 +513,7 @@ class ResultadoNfse:
     nao_refeitos: list[str] = field(default_factory=list)    # mudaram, mas o robô não pôde refazer: só a LotiVisse resolve
     receitas: list[dict] = field(default_factory=list)       # faturamento que mudou nos meses registrados no banco
     lotes: list[Path] = field(default_factory=list)  # o mês num XML só (envelope ABRASF), emitidas e recebidas
+    entregas: dict[str, Path] = field(default_factory=dict)  # com a pasta nova: AAAA-MM -> lista do que o mês entrega
 
 
 class Acervo:
@@ -717,30 +720,82 @@ def _linhas_do_aviso(acervo: Acervo, competencia: str, mudancas: list[_Derivado]
     return linhas
 
 
-def _avisar_no_mes(pasta: Path, competencia: str, linhas: list[str], publicar, repetido: bool):
+_MUDOU = (
+    "O conteúdo deste mês mudou depois da entrega. Cada registro abaixo diz quais arquivos o robô refaz e quais notas mudaram.\n"
+    "Se você já importou este mês, confira essas notas no seu sistema contábil.\n"
+    "Este aviso pode chegar antes dos arquivos. Antes de importar, confira se eles já estão de acordo com o último registro.\n\n")
+_NA_PASTA_DE_HOJE = _MUDOU + (
+    "O XML e o PDF separados de uma nota que saiu podem continuar na pasta. Não importe esses arquivos.\n"
+    "Se faltarem o XML e o PDF separados de uma nota que entrou, peça o mês de novo.\n"
+    "Se alguém alterou o lote ou a planilha no Drive, o robô não troca o arquivo. Nesse caso, fale com a LotiVisse.")
+_NA_PASTA_NOVA = _MUDOU + (
+    f"O XML separado da nota cancelada fica na pasta Consulta NFS-e, em {entrega_nfse.CANCELADAS}. Não importe esse arquivo.\n"
+    "Se faltarem o XML e o PDF separados de uma nota que entrou, peça o mês de novo.\n"
+    "Se alguém alterou o lote ou a planilha nesta pasta, o robô mantém o arquivo alterado e põe o novo ao lado, com o mesmo nome.\n"
+    "Nesse caso, importe só o mais recente.")
+_PASTA_ANTIGA = (
+    "Este mês já tinha sido entregue na pasta antiga da NFS-e. A pasta antiga não é mais atualizada.\n"
+    "Use só os arquivos desta pasta.")
+
+
+def _anterior(pasta: Path, competencia: str, nome: str) -> tuple[Path, str]:
+    arquivo = arquivo_validado(pasta, nome)
+    return arquivo, (arquivo.read_text(encoding="utf-8-sig").rstrip() if arquivo.exists()
+                     else f"Aviso do Sistema: NFS-e de {_mes(competencia)}")
+
+
+def _avisar_no_mes(pasta: Path, competencia: str, linhas: list[str], publicar, repetido: bool, entrega: bool):
     """Aviso que se acumula. `repetido`: a mudança anterior ainda não foi aceita pelo portal, e o mesmo registro, escrito antes de
     uma queda, entra uma vez."""
-    arquivo = arquivo_validado(pasta, AVISO_DO_MES)
-    anterior = arquivo.read_text(encoding="utf-8-sig").rstrip() if arquivo.exists() else ""
-    if repetido and set(linhas[1:]) <= set(anterior.rpartition("\n\nEm ")[2].splitlines()):  # depois da queda pode faltar só um dos arquivos
+    arquivo, texto = _anterior(pasta, competencia, AVISO_NA_PASTA_NOVA if entrega else AVISO_DO_MES)
+    if repetido and set(linhas[1:]) <= set(texto.rpartition("\n\nEm ")[2].splitlines()):  # depois da queda pode faltar só um dos arquivos
         return
-    cabecalho = (
-        f"Aviso do Sistema: NFS-e de {_mes(competencia)}\n\n"
-        "O conteúdo deste mês mudou depois da entrega. Cada registro abaixo diz quais arquivos o robô refaz e quais notas mudaram.\n"
-        "Se você já importou este mês, confira essas notas no seu sistema contábil.\n"
-        "Este aviso pode chegar antes dos arquivos. Antes de importar, confira se eles já estão de acordo com o último registro.\n\n"
-        "O XML e o PDF separados de uma nota que saiu podem continuar na pasta. Não importe esses arquivos.\n"
-        "Se faltarem o XML e o PDF separados de uma nota que entrou, peça o mês de novo.\n"
-        "Se alguém alterou o lote ou a planilha no Drive, o robô não troca o arquivo. Nesse caso, fale com a LotiVisse.")
-    texto = f"{anterior or cabecalho}\n\nEm {datetime.now(_BRASILIA):%d/%m/%Y, às %H:%M}\n" + "\n".join(linhas) + "\n"
+    explicacao = _NA_PASTA_NOVA if entrega else _NA_PASTA_DE_HOJE
+    if explicacao not in texto:
+        texto += f"\n\n{explicacao}"
+    texto += f"\n\nEm {datetime.now(_BRASILIA):%d/%m/%Y, às %H:%M}\n" + "\n".join(linhas) + "\n"
     publicar(arquivo, lambda temporario: temporario.write_text(texto, encoding="utf-8"))
 
 
-def _refazer_entregues(acervo: Acervo, empresa: Path, nome: str, pedida: str, historico: Historico, publicar, confirmar_reserva) -> list[str]:
+def _comecar_entrega(cache: Cache, pasta: Path, competencia: str, publicar):
+    """Antes de o mês mudar. Se ele já estava na pasta antiga, o aviso diz que ela parou."""
+    entrega_nfse.mexer(cache, competencia)
+    nomes = [f"{sub} {competencia[5:7] + competencia[:4]}.xml" for sub in (PASTA_EMITIDAS, PASTA_RECEBIDAS)]
+    if entrega_nfse.lista_do_mes(pasta).exists() or not any((pasta / n).exists() for n in (*nomes, f"{PLANILHA} {competencia}.xlsx")):
+        return
+    arquivo, texto = _anterior(pasta, competencia, AVISO_NA_PASTA_NOVA)
+    if _PASTA_ANTIGA not in texto:
+        publicar(arquivo, lambda temporario: temporario.write_text(f"{texto}\n\n{_PASTA_ANTIGA}\n", encoding="utf-8"))
+
+
+def _lugares(acervo: Acervo, pasta: Path, competencia: str) -> dict[str, tuple[str, str]]:
+    """O lugar de cada arquivo do mês na pasta nova (PO-78-34 e 41). O lote sem notas e o PDF da cancelada saem de lá."""
+    emitidas, recebidas, _ = acervo.do_mes(competencia)
+    lugares = {}
+    for sub, notas in ((PASTA_EMITIDAS, emitidas), (PASTA_RECEBIDAS, recebidas)):
+        lote = f"{sub} {competencia[5:7] + competencia[:4]}.xml"
+        if (pasta / lote).exists():
+            lugares[lote] = (entrega_nfse.MES, "") if notas else (entrega_nfse.SAI, "sem_notas")
+        for arq in sorted((pasta / sub).iterdir()) if (pasta / sub).is_dir() else ():
+            if not _CHAVE_ACESSO.fullmatch(arq.stem) or arq.suffix not in (".xml", ".pdf"):
+                continue
+            lugar = (entrega_nfse.CONSULTA, sub)
+            if arq.stem in acervo.canceladas:
+                lugar = (entrega_nfse.CONSULTA, entrega_nfse.CANCELADAS) if arq.suffix == ".xml" else (entrega_nfse.SAI, "cancelada")
+            lugares[f"{sub}/{arq.name}"] = lugar
+    if (pasta / f"{PLANILHA} {competencia}.xlsx").exists():
+        lugares[f"{PLANILHA} {competencia}.xlsx"] = (entrega_nfse.MES, "Documentos")
+    if (pasta / AVISO_NA_PASTA_NOVA).exists():
+        lugares[AVISO_NA_PASTA_NOVA] = (entrega_nfse.MES, "")
+    return lugares
+
+
+def _refazer_entregues(acervo: Acervo, empresa: Path, nome: str, pedida: str, historico: Historico, publicar, confirmar_reserva,
+                       comecar: Callable[[Path, str], object] | None = None) -> tuple[list[str], list[str]]:
     """Compara o que já foi entregue com o acervo inteiro, e não com o que chegou agora: se o robô cair depois de avançar o NSU, o
-    próximo pedido ainda percebe. Só refaz o que existe na pasta ou o que foi pedido e saiu sem notas. Devolve os meses que mudaram
-    e não puderam ser refeitos."""
-    indice, nao_refeitos = acervo.cache.indice, []
+    próximo pedido ainda percebe. Só refaz o que existe na pasta ou o que foi pedido e saiu sem notas. Devolve os meses refeitos e os
+    que mudaram e não puderam ser refeitos. `comecar`: com a pasta nova, chamado antes de cada mês mudar."""
+    indice, feitos, nao_refeitos = acervo.cache.indice, [], []
     meses = {f"{m[2]}-{m[1]}" if m[1] else m[3] for p in empresa.iterdir()
              if (m := re.fullmatch(r"(0[1-9]|1[0-2])([0-9]{4})|([0-9]{4}-(?:0[1-9]|1[0-2]))", p.name)) and p.is_dir()}
     meses |= historico.sem_notas.keys() & {n.competencia for n, _ in acervo.notas.values()}
@@ -768,17 +823,20 @@ def _refazer_entregues(acervo: Acervo, empresa: Path, nome: str, pedida: str, hi
                 .strftime("%Y-%m") <= competencia for d in mudancas)
         if confirmar_reserva is not None:
             confirmar_reserva(forcar=True)
+        if comecar is not None:
+            comecar(pasta, competencia)
         if not com_mes_aberto:  # pedido de novo depois de uma entrega feita com o mês aberto: nota nova é o esperado
             anterior = indice.setdefault("refeitos", {}).get(competencia)
             pendente = anterior or {"sairam": [], "entraram": []}
             indice["refeitos"][competencia] = {"sairam": sorted({*pendente["sairam"], *sairam} - entraram),
                                                "entraram": sorted({*pendente["entraram"], *entraram} - sairam)}
             acervo.cache.salvar()
-            _avisar_no_mes(pasta, competencia, _linhas_do_aviso(acervo, competencia, mudancas), publicar, anterior is not None)
+            _avisar_no_mes(pasta, competencia, _linhas_do_aviso(acervo, competencia, mudancas), publicar, anterior is not None, comecar is not None)
         for derivado in mudancas:
             publicar(derivado.arquivo, derivado.escrever)
+        feitos.append(competencia)
         log.info("   NFS-e de %s refeita: %d nota(s) saíram e %d entraram.", _mes(competencia), len(sairam), len(entraram))
-    return nao_refeitos
+    return feitos, nao_refeitos
 
 
 def confirmar_aceito(destino: str | Path, contexto: ContextoArmazenamento, refeitos: dict):
@@ -792,8 +850,9 @@ def confirmar_aceito(destino: str | Path, contexto: ContextoArmazenamento, refei
 def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, competencia: str,
                        destino: str | Path, *, pdf: bool = True, com_emitidas: bool = True,
                        com_recebidas: bool = True, relatorio: bool = True, atualizar: bool = True,
-                       historico: Historico | None = None, confirmar_reserva=None) -> ResultadoNfse:
-    """Coleta, documentos e faturamento compartilham a trava da identidade consultada."""
+                       historico: Historico | None = None, confirmar_reserva=None, entrega: bool = False) -> ResultadoNfse:
+    """Coleta, documentos e faturamento compartilham a trava da identidade consultada. `entrega`: o escritório recebe a NFS-e
+    pela pasta nova, e cada mês que mudar fica devendo a entrega."""
     if (contexto.origem, contexto.tipo_documento) != ("nfse_nacional", "cnpj"):
         raise ErroADN("A NFS-e exige o contexto do CNPJ consultado.")
 
@@ -820,8 +879,14 @@ def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, com
             res.novos_documentos = atualizar_cache(cliente, cache, confirmar_reserva=confirmar_reserva)
         acervo = Acervo(cache, cnpj)
         historico = historico or Historico()
+        comecar = (lambda pasta, mes: _comecar_entrega(cache, pasta, mes, publicar)) if entrega else None
         if atualizar:
-            res.nao_refeitos = _refazer_entregues(acervo, empresa, contexto.nome, competencia, historico, publicar, confirmar_reserva)
+            feitos, res.nao_refeitos = _refazer_entregues(acervo, empresa, contexto.nome, competencia, historico, publicar,
+                                                          confirmar_reserva, comecar)
+            if entrega:  # e os meses que uma queda deixou pela metade, mesmo com o lote já certo
+                for mes in sorted({*feitos, *entrega_nfse.na_situacao(cache, "mexendo")} - {*res.nao_refeitos, competencia}):
+                    pasta = pasta_da_competencia(empresa, mes)
+                    entrega_nfse.aprontar(cache, mes, pasta, _lugares(acervo, pasta, mes))
         derivados = _derivados(acervo, pasta_mes, competencia, contexto.nome)
         # em qualquer arquivo do mês, e não só nos pedidos: nada é gravado, e o faturamento não encolhe
         if perdidas := set().union(*(d.antes for d in derivados)) - acervo.notas.keys():
@@ -830,6 +895,8 @@ def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, com
                 return res
             raise ErroADN(f"O Portal Nacional não devolveu {len(perdidas)} nota(s) que o escritório já tinha recebido de "
                           f"{_mes(competencia)}. Os arquivos entregues foram mantidos. Fale com a LotiVisse.")
+        if comecar is not None:
+            comecar(pasta_mes, competencia)
         emitidas_mes, recebidas_mes, res.canceladas = acervo.do_mes(competencia)
         emitidas = emitidas_mes if com_emitidas else []
         recebidas = recebidas_mes if com_recebidas else []
@@ -876,6 +943,10 @@ def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, com
                 res.relatorio = derivado.arquivo
             else:
                 res.lotes.append(derivado.arquivo)
+        if entrega:
+            entrega_nfse.aprontar(cache, competencia, pasta_mes, _lugares(acervo, pasta_mes, competencia))
+            res.entregas = {m: entrega_nfse.lista_do_mes(pasta_da_competencia(empresa, m))
+                            for m in sorted(entrega_nfse.a_entregar(cache, {competencia}))}
         res.resumo_mei = acervo.receita(competencia)
         res.detectado_mei = acervo.emitiu_como_mei()
         atuais = (acervo.receita(m) for m in sorted(historico.receitas.keys() - set(res.nao_refeitos)))

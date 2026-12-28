@@ -83,6 +83,7 @@ class Resultado:
     gravados: dict[str, dict[str, str]] = field(default_factory=dict)  # tudo o que o pedido guardou, até de serviço com erro
     caixa_ocupada: bool = False      # nada foi consultado: no portal, a tarefa volta à fila
     nfse_refeitos: dict = field(default_factory=dict)  # meses de NFS-e já avisados, quando o portal aceitar o resultado
+    nfse_entregas: dict = field(default_factory=dict)  # com a pasta nova: mês (AAAA-MM) -> lista do que ele entrega
 
 
 CAIXA_OCUPADA = "A caixa ATF está ocupada para este login. A consulta não foi enviada."
@@ -2163,7 +2164,7 @@ class Robo:
 
 
 # ====================================================================== NFS-e (Portal Nacional)
-def _texto_dos_refeitos(meses: list[dict]) -> str:
+def _texto_dos_refeitos(meses: list[dict], aviso: str) -> str:
     """PO-78-39 e 40: o que a tela mostra no serviço quando um mês já entregue mudou."""
     def conta(n: int, um: str, varios: str) -> list[str]:
         return [f"{um} 1 nota" if n == 1 else f"{varios} {n} notas"] if n else []
@@ -2174,7 +2175,7 @@ def _texto_dos_refeitos(meses: list[dict]) -> str:
     quais = nomes[0] if len(nomes) == 1 else ", ".join(nomes[:-1]) + " e " + nomes[-1] if len(nomes) <= 3 else (
         f"{len(nomes)} meses, de {nomes[0]} a {nomes[-1]}")
     return (f"O robô refez {quais}, já entregue{'s' if len(nomes) > 1 else ''}: {movimento}. "
-            f"Antes de usar, abra o Aviso do Sistema.txt na pasta d{'o mês' if len(nomes) == 1 else 'e cada mês'}.")
+            f"Antes de usar, abra o {aviso} na pasta d{'o mês' if len(nomes) == 1 else 'e cada mês'}.")
 
 
 def confirmar_nfse(cfg: dict, t: dict, r: Resultado):
@@ -2234,6 +2235,8 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
                           com_recebidas="nfse_recebidas" in tipos, relatorio="nfse_retencoes" in tipos)
             if confirmar_reserva is not None:
                 opcoes["confirmar_reserva"] = confirmar_reserva
+            if t.get("pela_pasta"):
+                opcoes["entrega"] = True
             anteriores = nfse.meses_sem_busca(competencia, t.get("meses_consultados") or [])
             r = nfse.baixar_competencia(cliente, contexto, competencia, destino, historico=t.get("historico"), **opcoes)
             # O cache contém emitidas mesmo se o usuário escolheu só salvar as recebidas.
@@ -2247,6 +2250,7 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
                     if extra.nao_refeitos:
                         r.nao_refeitos = sorted({*r.nao_refeitos, mes})
                         continue
+                    r.entregas |= extra.entregas
                     n = len(extra.emitidas) + len(extra.recebidas)
                     meses_mei.append(extra.resumo_mei)
                     if n:
@@ -2301,7 +2305,7 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
         meses = [{"competencia": m, "sairam": len(v["sairam"]), "entraram": len(v["entraram"])} for m, v in r.refeitos.items()]
         detalhes["nfse_refeitos"] = {"meses": meses}
         servico = detalhes[next(tipo for tipo in tipos if tipo in detalhes)]
-        servico["mensagem"] = f"{servico['mensagem']}. {_texto_dos_refeitos(meses)}"
+        servico["mensagem"] = f"{servico['mensagem']}. {_texto_dos_refeitos(meses, nfse.AVISO_NA_PASTA_NOVA if t.get("pela_pasta") else nfse.AVISO_DO_MES)}"
     if r.nao_refeitos:
         detalhes["nfse_nao_refeitos"] = {"meses": r.nao_refeitos}  # aparece no sino da LotiVisse
     if r.canceladas:
@@ -2311,7 +2315,7 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
     pasta = r.pasta.parent.relative_to(Path(destino).resolve()).as_posix() if r.pasta else ""
     return Resultado("concluido" if total else "sem_notas", "NFS-e: " + ", ".join(partes) if partes else "NFS-e: nada a baixar",
                      qtd_xml=total, detalhes=detalhes, pasta=pasta,
-                     nfse_refeitos=r.refeitos)
+                     nfse_refeitos=r.refeitos, nfse_entregas=r.entregas)
 
 
 ESPERA_CNPJ_RECEBIDAS_SEGUNDOS = 10 * 60  # espera da vez de um CNPJ consultado noutro escritório
