@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 import suspensos
+from armazenamento import ContextoArmazenamento, abrir_empresa, pasta_da_competencia
 from test_spec01_robo_parado_c import REPO, _PostgREST, _linha, _linhas_da_unidade, _robo
 from test_spec01_suspensos import A, B, _arquivo_do_escritorio
 
@@ -204,6 +205,40 @@ def test_o12_reativacao_com_o_robo_parado_segue_pelo_timer_uma_vez(tmp_path):
         _rodar(raiz, destino, casa, banco.cert)
         assert _chegou(destino, raiz, retido), "o retido do reativado não seguiu"
         assert suspensos.reativados_pendentes(raiz) == [], "a cópia única do reativado não foi concluída"
+    finally:
+        banco.parar()
+
+
+@precisa
+@pytest.mark.parametrize("mudanca", [{"ativo": False}, {"drive_rotas": {"sefaz_pb": "preparando"}}], ids=["suspenso", "rota nova"])
+def test_mudanca_no_meio_do_ciclo_vale_para_a_copia_do_mesmo_ciclo(tmp_path_factory, monkeypatch, mudanca):
+    """A cópia do reativado pode demorar. Quem é suspenso, ou sai da entrega antiga, enquanto ela roda não recebe mais nada."""
+    tmp_path = tmp_path_factory.mktemp("c")  # caminho curto, como na VPS
+    raiz, destino = tmp_path / "raiz", tmp_path / "drive"
+    raiz.mkdir()
+    destino.mkdir()
+    banco = _Banco(tmp_path, [_linha(A, True), _linha(B, True)])
+    executar, mudou = subprocess.run, []
+
+    def durante_o_reativado(argv, **k):
+        resultado = executar(argv, **k)
+        if "--reativados" in argv:
+            next(linha for linha in banco.linhas if linha["id"] == A).update(mudanca)
+            mudou.append(argv)
+        return resultado
+    try:
+        casa = _casa(tmp_path, banco.porta)
+        outra_origem, b = _novo(raiz, A, "a.xml"), _novo(raiz, B, "b.xml")
+        with abrir_empresa(raiz, ContextoArmazenamento("portal", A, "sefaz_pb", "ie", "160100003", "Padaria", "15", "Contábil")) as empresa:
+            a = pasta_da_competencia(empresa, "2026-11") / "a.zip"
+        a.write_bytes(b"PK")
+        os.utime(a, (time.time() - 300,) * 2)
+        monkeypatch.setattr(subprocess, "run", durante_o_reativado)
+        passos = _rodar(raiz, destino, casa, banco.cert)
+        assert len(mudou) == 1 and all(codigo == 0 for _, codigo, _ in passos), passos
+        assert not _chegou(destino, raiz, a), "a cópia usou a lista feita antes da mudança"
+        assert _chegou(destino, raiz, outra_origem) == ("drive_rotas" in mudanca), "a rota só tira a pasta do ATF; a suspensão tira tudo"
+        assert _chegou(destino, raiz, b), "o vizinho não recebeu"
     finally:
         banco.parar()
 
