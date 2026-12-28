@@ -2244,6 +2244,9 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
                 for mes in anteriores:
                     extra = nfse.baixar_competencia(cliente, contexto, mes, destino, atualizar=False,
                                                     **opcoes)
+                    if extra.nao_refeitos:
+                        r.nao_refeitos = sorted({*r.nao_refeitos, mes})
+                        continue
                     n = len(extra.emitidas) + len(extra.recebidas)
                     meses_mei.append(extra.resumo_mei)
                     if n:

@@ -649,6 +649,7 @@ class _Derivado:
     arquivo: Path
     notas: list[NotaServico]
     antes: set[str]
+    corrigidas: set[str]  # a mesma nota, com outro conteúdo
     mudou: bool
     escrever: Callable[[Path], object]
 
@@ -662,6 +663,7 @@ def _derivados(acervo: Acervo, pasta: Path, competencia: str, empresa: str) -> l
     emitidas, recebidas, _ = acervo.do_mes(competencia)
     todas = [*emitidas, *recebidas]
     planilha = arquivo_validado(pasta, f"{PLANILHA} {competencia}.xlsx")
+    corrigidas = lambda antes, agora: {c for c in antes.keys() & agora.keys() if antes[c] != agora[c]}  # noqa: E731
     atuais = [_linha_da_planilha(n) for n in todas]
     try:
         linhas = _notas_da_planilha(planilha) if planilha.exists() else []
@@ -669,14 +671,14 @@ def _derivados(acervo: Acervo, pasta: Path, competencia: str, empresa: str) -> l
     except Exception as erro:  # planilha de outra versão ou ilegível: é refeita, mas não diz quais notas mudaram
         log.warning("Planilha %s não lida e refeita: %s", planilha.name, erro)
         linhas, antes = None, {n.chave for n in todas}
-    lista = [_Derivado(PLANILHA, planilha, todas, antes, linhas is None or sorted(linhas, key=str) != sorted(atuais, key=str),
+    lista = [_Derivado(PLANILHA, planilha, todas, antes, corrigidas({c[0]: c for c in linhas or ()}, {c[0]: c for c in atuais}), linhas is None or sorted(linhas, key=str) != sorted(atuais, key=str),
                        lambda destino: relatorio_retencoes(emitidas, recebidas, destino, empresa, competencia))]
     for sub, notas in ((PASTA_EMITIDAS, emitidas), (PASTA_RECEBIDAS, recebidas)):
         arquivo = arquivo_validado(pasta, f"{sub} {competencia[5:7] + competencia[:4]}.xml")
         xmls = [_DECLARACAO.sub(b"", acervo.xml(n)).strip() for n in notas]
         no_lote = _notas_do_lote(arquivo.read_bytes()) if arquivo.exists() else []
-        chaves = {c.decode() for xml in no_lote for c in re.findall(rb'<(?:\w+:)?infNFSe[^>]*\bId=["\']NFS([0-9]{50})', xml)}
-        lista.append(_Derivado(sub, arquivo, notas, chaves, sorted(no_lote) != sorted(xmls),
+        por_chave = {c.decode(): xml for xml in no_lote for c in re.findall(rb'<(?:\w+:)?infNFSe[^>]*\bId=["\']NFS([0-9]{50})', xml)}
+        lista.append(_Derivado(sub, arquivo, notas, set(por_chave), corrigidas(por_chave, {n.chave: x for n, x in zip(notas, xmls)}), sorted(no_lote) != sorted(xmls),
                                lambda destino, xmls=xmls: destino.write_bytes(lote_abrasf(xmls, competencia))))
     return lista
 
@@ -689,9 +691,13 @@ def _linhas_do_aviso(acervo: Acervo, competencia: str, mudancas: list[_Derivado]
     linhas = [f"Arquivos refeitos: {', '.join(d.arquivo.name for d in mudancas)}."]
     mudaram = set().union(*(d.antes ^ d.chaves for d in mudancas))
     validas = set().union(*(d.chaves for d in mudancas))
-    notas = [acervo.notas[c][0] for c in mudaram]
+    corrigidas = set().union(*(d.corrigidas for d in mudancas)) - mudaram
+    notas = [acervo.notas[c][0] for c in mudaram | corrigidas]
     for nota in sorted(notas, key=lambda n: (n.emissao, n.numero.zfill(15))):
         sub = PASTA_EMITIDAS if so_digitos(nota.prestador_doc) == acervo.dono else PASTA_RECEBIDAS
+        if nota.chave in corrigidas:
+            linhas.append(f"{sub}: a nota {nota.numero} teve dados atualizados. Chave {nota.chave}")
+            continue
         if nota.chave in validas:
             linhas.append(f"{sub}: entrou a nota {nota.numero}. Chave {nota.chave}")
             continue
@@ -704,18 +710,19 @@ def _linhas_do_aviso(acervo: Acervo, competencia: str, mudancas: list[_Derivado]
                 if nova.competencia != competencia:
                     motivo += f" (se ainda não recebeu, peça {_mes(nova.competencia)})"
         linhas.append(f"{sub}: saiu a nota {nota.numero}, {motivo}. Chave {nota.chave}")
-    if not mudaram:
-        linhas.append("Nenhuma nota entrou ou saiu. Havia uma nota repetida ou um dado que foi atualizado.")
+    if not notas:
+        linhas.append("Nenhuma nota entrou, saiu ou teve dados atualizados. Os arquivos foram refeitos com as mesmas notas.")
     linhas += [f"O lote {d.arquivo.name} ficou sem nenhuma nota. Não importe este arquivo."
                for d in mudancas if d.nome != PLANILHA and not d.notas]
     return linhas
 
 
-def _avisar_no_mes(pasta: Path, competencia: str, linhas: list[str], publicar):
-    """Aviso que se acumula. O mesmo registro, repetido depois de uma queda, entra uma vez."""
+def _avisar_no_mes(pasta: Path, competencia: str, linhas: list[str], publicar, repetido: bool):
+    """Aviso que se acumula. `repetido`: a mudança anterior ainda não foi aceita pelo portal, e o mesmo registro, escrito antes de
+    uma queda, entra uma vez."""
     arquivo = arquivo_validado(pasta, AVISO_DO_MES)
     anterior = arquivo.read_text(encoding="utf-8-sig").rstrip() if arquivo.exists() else ""
-    if set(linhas[1:]) <= set(anterior.rpartition("\n\nEm ")[2].splitlines()):  # depois da queda pode faltar só um dos arquivos
+    if repetido and set(linhas[1:]) <= set(anterior.rpartition("\n\nEm ")[2].splitlines()):  # depois da queda pode faltar só um dos arquivos
         return
     cabecalho = (
         f"Aviso do Sistema: NFS-e de {_mes(competencia)}\n\n"
@@ -755,17 +762,19 @@ def _refazer_entregues(acervo: Acervo, empresa: Path, nome: str, pedida: str, hi
             log.warning("NFS-e de %s não refeita: %d nota(s) do que já foi entregue não está no acervo.", _mes(competencia), len(perdidas))
             nao_refeitos.append(competencia)
             continue
-        if competencia == pedida and not sairam and all(
+        com_mes_aberto = competencia == pedida and not sairam and all(
+                d.chaves - d.antes and not d.corrigidas and
                 (datetime.fromtimestamp(d.arquivo.stat().st_mtime, _BRASILIA) if d.arquivo.exists() else vazios[SERVICO_DO_ARQUIVO[d.nome]].astimezone(_BRASILIA))
-                .strftime("%Y-%m") <= competencia for d in mudancas):
-            continue  # pedido de novo depois de uma entrega feita com o mês ainda aberto: nota nova é o esperado
+                .strftime("%Y-%m") <= competencia for d in mudancas)
         if confirmar_reserva is not None:
             confirmar_reserva(forcar=True)
-        pendente = indice.setdefault("refeitos", {}).get(competencia, {"sairam": [], "entraram": []})
-        indice["refeitos"][competencia] = {"sairam": sorted({*pendente["sairam"], *sairam} - entraram),
-                                           "entraram": sorted({*pendente["entraram"], *entraram} - sairam)}
-        acervo.cache.salvar()
-        _avisar_no_mes(pasta, competencia, _linhas_do_aviso(acervo, competencia, mudancas), publicar)
+        if not com_mes_aberto:  # pedido de novo depois de uma entrega feita com o mês aberto: nota nova é o esperado
+            anterior = indice.setdefault("refeitos", {}).get(competencia)
+            pendente = anterior or {"sairam": [], "entraram": []}
+            indice["refeitos"][competencia] = {"sairam": sorted({*pendente["sairam"], *sairam} - entraram),
+                                               "entraram": sorted({*pendente["entraram"], *entraram} - sairam)}
+            acervo.cache.salvar()
+            _avisar_no_mes(pasta, competencia, _linhas_do_aviso(acervo, competencia, mudancas), publicar, anterior is not None)
         for derivado in mudancas:
             publicar(derivado.arquivo, derivado.escrever)
         log.info("   NFS-e de %s refeita: %d nota(s) saíram e %d entraram.", _mes(competencia), len(sairam), len(entraram))
@@ -813,6 +822,14 @@ def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, com
         historico = historico or Historico()
         if atualizar:
             res.nao_refeitos = _refazer_entregues(acervo, empresa, contexto.nome, competencia, historico, publicar, confirmar_reserva)
+        derivados = _derivados(acervo, pasta_mes, competencia, contexto.nome)
+        # em qualquer arquivo do mês, e não só nos pedidos: nada é gravado, e o faturamento não encolhe
+        if perdidas := set().union(*(d.antes for d in derivados)) - acervo.notas.keys():
+            if not atualizar:  # mês anterior do MEI, que ninguém pediu: o resto segue
+                res.nao_refeitos = [competencia]
+                return res
+            raise ErroADN(f"O Portal Nacional não devolveu {len(perdidas)} nota(s) que o escritório já tinha recebido de "
+                          f"{_mes(competencia)}. Os arquivos entregues foram mantidos. Fale com a LotiVisse.")
         emitidas_mes, recebidas_mes, res.canceladas = acervo.do_mes(competencia)
         emitidas = emitidas_mes if com_emitidas else []
         recebidas = recebidas_mes if com_recebidas else []
@@ -849,13 +866,10 @@ def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, com
         # Todas as notas do mês num XML só, no envelope ABRASF (o que a importação da Domínio lê), e a planilha, que consolida as
         # duas direções. Desmarcar um serviço preserva o arquivo dele; não confirma ausência de notas.
         pedidos = {PASTA_EMITIDAS: com_emitidas, PASTA_RECEBIDAS: com_recebidas, PLANILHA: relatorio}
-        for derivado in _derivados(acervo, pasta_mes, competencia, contexto.nome):
+        for derivado in derivados:
             existe = derivado.arquivo.exists()
             if not pedidos[derivado.nome] or not (derivado.notas or existe):
                 continue
-            if perdidas := derivado.antes - acervo.notas.keys():
-                raise ErroADN(f"O Portal Nacional não devolveu {len(perdidas)} nota(s) que o escritório já tinha recebido de "
-                              f"{_mes(competencia)}. Os arquivos entregues foram mantidos. Fale com a LotiVisse.")
             if derivado.mudou or not existe:
                 publicar(derivado.arquivo, derivado.escrever)
             if derivado.nome == PLANILHA:

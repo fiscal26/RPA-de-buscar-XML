@@ -1,5 +1,6 @@
 """PO-78-39 e PO-78-40: a NFS-e de um mês já entregue mudou (cancelamento ou nota atrasada). O lote e a planilha são refeitos e
 o escritório é avisado, mesmo que o pedido seja de outro mês e mesmo que o robô caia no caminho."""
+import json
 import os
 import re
 import time
@@ -83,6 +84,25 @@ class Escritorio:
 @pytest.fixture
 def esc(cfg, chaves):  # noqa: F811
     return Escritorio(cfg, chaves)
+
+
+def perder_do_acervo(esc, chave):
+    arq = area_do_contexto(esc.raiz, "_cache", "portal", ORG, DONO) / "indice.json"
+    dados = json.loads(arq.read_text(encoding="utf-8"))
+    perdidos = {nsu: info for nsu, info in dados["documentos"].items() if info["chave"] == chave}
+    assert perdidos
+    arq.write_text(json.dumps({**dados, "documentos": {k: v for k, v in dados["documentos"].items() if k not in perdidos}}), encoding="utf-8")
+
+    def devolver():
+        agora = json.loads(arq.read_text(encoding="utf-8"))
+        arq.write_text(json.dumps({**agora, "documentos": {**agora["documentos"], **perdidos}}), encoding="utf-8")
+    return devolver
+
+
+def entregue_com_o_mes_aberto(esc):
+    durante = datetime(2026, 9, 15).timestamp()
+    for arq in esc.arquivo("2026-09", "NFS-e Emitidas 092026.xml").parent.iterdir():
+        os.utime(arq, (durante, durante))
 
 
 SETEMBRO = [nota(1, C1, "1", 1000.0), nota(2, C2, "2", 300.0)]
@@ -284,6 +304,49 @@ def test_acervo_que_perdeu_notas_nao_encolhe_mes_entregue(esc, caplog, mes):
         assert r.detalhes["nfse_nao_refeitos"] == {"meses": ["2026-09"]} and "refeitos" not in r.detalhes["mei_nfse"]
 
 
+@pytest.mark.parametrize("tipos", [["nfse_emitidas"], ["nfse_recebidas"], TODOS])
+def test_nota_perdida_em_um_servico_nao_deixa_o_mes_pedido_mudar_calado(esc, tipos):
+    """Falta uma recebida e a nota 1 foi cancelada: nada do mês muda, nem o faturamento, mesmo pedindo um serviço só."""
+    esc.pedir("2026-09", [*SETEMBRO, nota(3, C3, "3", recebida=True)])
+    devolver, antes = perder_do_acervo(esc, C3), esc.retrato()
+    r = esc.pedir("2026-09", [evento(4, C1)], tipos=tipos, status=("erro",))
+    assert "não devolveu 1 nota(s)" in r.mensagem and "mei_nfse" not in r.detalhes and esc.retrato() == antes
+    devolver()  # o acervo voltou completo: o cancelamento é aplicado e avisado
+    esc.pedir("2026-09", [], tipos=tipos)
+    assert esc.lote("2026-09") == [C2] and "saiu a nota 1" in esc.aviso("2026-09")
+
+
+def test_mes_aberto_refaz_tambem_o_servico_que_nao_foi_pedido(esc):
+    esc.pedir("2026-09", SETEMBRO[:1], tipos=["nfse_emitidas", "nfse_retencoes"])
+    entregue_com_o_mes_aberto(esc)
+    r = esc.pedir("2026-09", [SETEMBRO[1]], tipos=["nfse_recebidas"])
+    assert esc.lote("2026-09") == [C1, C2] and esc.planilha("2026-09") == [C1, C2]
+    assert not esc.aviso("2026-09") and "nfse_refeitos" not in r.detalhes
+
+
+def test_dado_corrigido_avisa_mesmo_com_o_mes_aberto_e_diz_qual_nota(esc):
+    esc.pedir("2026-09", SETEMBRO)
+    entregue_com_o_mes_aberto(esc)
+    esc.pedir("2026-09", [nota(3, C1, "1", 5000.0)])
+    assert f"a nota 1 teve dados atualizados. Chave {C1}" in esc.aviso("2026-09") and C2 not in esc.aviso("2026-09")
+    esc.pedir("2026-10", [nota(4, C2, "2", 900.0)])
+    assert f"a nota 2 teve dados atualizados. Chave {C2}" in esc.aviso("2026-09")
+    esc.pedir("2026-10", [nota(5, C2, "2", 950.0)])  # a mesma frase, em outra mudança
+    assert esc.aviso("2026-09").count("a nota 2 teve dados atualizados") == 2
+
+
+def test_mes_anterior_do_mei_com_nota_perdida_nao_derruba_o_pedido(esc):
+    agosto = nota(1, C3, "3", 700.0, mes="2026-08")
+    esc.pedir("2026-08", [agosto, nota(2, C1, "1", 1000.0)])
+    del esc.faturamento["2026-08"]  # nunca registrado
+    perder_do_acervo(esc, C3)
+    lote = esc.lote("2026-08")
+    r = esc.pedir("2026-09", [], mei=True)
+    assert r.status == "concluido" and esc.lote("2026-09") == [C1] and esc.lote("2026-08") == lote == [C3]
+    assert r.detalhes["nfse_nao_refeitos"] == {"meses": ["2026-08"]}
+    assert "2026-08-01" not in [m["competencia"] for m in r.detalhes["mei_nfse"]["meses"]]
+
+
 def test_mes_aberto_pedido_de_novo_nao_avisa_nota_nova_mas_avisa_a_que_saiu(esc):
     esc.pedir("2026-09", SETEMBRO[:1])
     esc.pedir("2026-08", [], em=datetime(2026, 8, 20))
@@ -329,7 +392,7 @@ def test_dado_corrigido_da_mesma_nota_chega_ao_lote_e_a_planilha(esc):
     wb = load_workbook(esc.arquivo("2026-09", "Retenções NFS-e 2026-09.xlsx"))
     assert [linha[6] for linha in wb["Emitidas"].iter_rows(min_row=2, max_row=3, values_only=True)] == [5000.0, 300.0]
     assert b"5000.00" in esc.arquivo("2026-09", "NFS-e Emitidas 092026.xml").read_bytes()
-    assert "Nenhuma nota entrou ou saiu" in esc.aviso("2026-09")
+    assert f"a nota 1 teve dados atualizados. Chave {C1}" in esc.aviso("2026-09")
 
 
 def test_historico_vem_do_banco_pelo_escritorio_e_vale_o_pedido_mais_recente(monkeypatch):
