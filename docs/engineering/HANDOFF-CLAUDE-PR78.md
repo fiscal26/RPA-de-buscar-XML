@@ -52,7 +52,7 @@ O que já pode ser feito é o ensaio da parada:
 
 1. `update organizacoes set drive_rotas = '{"sefaz_pb": "preparando"}' where id = '<escritório>';` A partir daqui ninguém escreve nessa pasta: a entrega por tarefa espera, com aviso na tela, e a cópia periódica a deixa de lado no ciclo seguinte do timer. As outras origens continuam.
 2. Esperar um ciclo do timer que **começou** depois do passo 1 e conferir a pasta em `_diagnostico/drive-exclusoes.txt`.
-3. Rodar o diagnóstico abaixo com `--drive`. Sobra em `sem_registro` o que ainda não chegou ao Drive e não tem quem o entregue. **Se sobrar algo, não ligar a rota nova:** ela não leva esses arquivos sozinha, e ninguém é avisado. Voltar a `null`, esperar outro ciclo e repetir.
+3. Rodar o diagnóstico abaixo com `--drive`. Sobra em `sem_registro` o que ainda não chegou ao Drive e não tem quem o entregue. **Se sobrar algo, não ligar a rota nova:** ela não leva esses arquivos sozinha, e ninguém é avisado. Voltar a `null`, esperar outro ciclo e repetir. Exceção: arquivo com mais de 35 dias, que nenhum ciclo leva. Anotar, seguir e pedir a competência depois de `nova`.
 4. Gravar `null` para voltar ao normal, só a partir de `preparando`: depois de `nova` não há volta. A cópia periódica só alcança os últimos 35 dias: não ensaiar com escritório suspenso, nem reativar durante o ensaio. Também não usar `mover_zips_antigos.py --mover` sem `--drive`: ele não pergunta a rota.
 
 Com o banco fora do ar, nada é copiado. Robô anterior a esta versão não conhece a rota: atualizar robô e `drive.sh` antes do passo 1 e não voltar de versão com a rota gravada. Não reaplicar sozinha uma migração anterior que recrie `xml_entrega_autorizar`: ela desfaz a pausa.

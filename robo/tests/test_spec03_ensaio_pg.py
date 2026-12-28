@@ -217,6 +217,8 @@ class Ensaio:
         esperado = {c: [v] for c, v in esperado.items()}
         diferencas = {c: f"esperado {esperado.get(c)}, na pasta {achado.get(c)}" for c in sorted({*esperado, *achado}) if esperado.get(c) != achado.get(c)}
         assert not diferencas, f"{etapa}: {json.dumps(diferencas, ensure_ascii=False, indent=1)}"
+        pastas = Counter(self.nova.caminho(i) for i, f in self.nova.f.items() if f["pasta"])
+        assert not [c for c, n in pastas.items() if c and n > 1], f"{etapa}: duas pastas com o mesmo nome"
         assert Counter(f["nome"] for f in self.nova.f.values() if f["lixeira"]) == Counter(lixeira), f"{etapa}: lixeira"
         if not suspenso:
             publicadas = int(self.lab("select count(*) from xml_publicacoes where estado='publicada'"))
@@ -406,11 +408,27 @@ def percurso(e):
     e.conferir("E8 vizinho", {**vizinho, **antiga, **nova}, lixeira=["Aviso do Sistema.txt", Path(solta).name, Path(escolhida).name])
     assert e.so_na_vps() == {}
     assert e.lab("select count(*) from xml_tarefas where status not in ('concluido','erro')") == "0"
-    assert not list((e.raiz / "_diagnostico").rglob("entregas-*/*.json")), "nenhum pedido esquecido na fila"
+    assert not list((e.raiz / "_diagnostico").glob("entregas-*/**/*.json")), "nenhum pedido esquecido na fila"
 
 
 def test_percurso_da_entrega_antiga_a_pasta_nova(ensaio):
     percurso(ensaio)
+
+
+def test_arquivo_velho_que_ficou_para_tras_so_chega_com_pedido_feito_depois_da_troca(ensaio):
+    """A cópia antiga não leva arquivo com mais de 35 dias, e o pedido repetido antes da troca não o faz andar."""
+    e, out = ensaio, "2026-10"
+    certidao = f"{NOVA}/102026/Documentos/Certidão de Débitos 2026-10.pdf"
+    e.pedir(A, out, certidao=[b"%PDF-certidao"])
+    [original] = e.raiz.rglob("Certidão de Débitos 2026-10.pdf")
+    os.utime(original, (time.time() - 40 * 86400,) * 2)
+    e.pedir(A, out, certidao=[b"%PDF-certidao"])
+    e.ciclo(cedo=True)
+    assert e.sem_registro() == ["102026/Certidão de Débitos/Certidão de Débitos 2026-10.pdf"] and e.arvore() == {}
+    ligar_nova(e)
+    e.pedir(A, out, certidao=[b"%PDF-certidao"])
+    e.entregar()
+    assert e.arvore() == {certidao: ["%PDF-certidao"]}
 
 
 # ------------------------------------------------------------------------------------------------ E4: todas as saídas
