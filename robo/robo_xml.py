@@ -82,6 +82,7 @@ class Resultado:
     entrega: dict[str, dict[str, str]] = field(default_factory=dict)
     gravados: dict[str, dict[str, str]] = field(default_factory=dict)  # tudo o que o pedido guardou, até de serviço com erro
     caixa_ocupada: bool = False      # nada foi consultado: no portal, a tarefa volta à fila
+    nfse_a_confirmar: dict = field(default_factory=dict)  # o que o acervo da NFS-e esquece quando o portal aceitar o resultado
 
 
 CAIXA_OCUPADA = "A caixa ATF está ocupada para este login. A consulta não foi enviada."
@@ -1619,8 +1620,15 @@ class Robo:
         except Exception as e:  # informativo: não pode derrubar o sinal de vida
             log.warning("Situação do envio ao Drive não lida: %s", e)
             lista, consultou, falhando = None, True, None
+        import drive_regravados
+        try:
+            recusados = drive_regravados.recusados_no_drive(self.cfg["pastas"]["destino"])
+        except Exception as e:
+            log.warning("Arquivos não atualizados no Drive não lidos: %s", e)
+            recusados = None
         # sem lista ou sem nenhuma consulta (drive.sh não reaplicado), conta da partida do robô
-        return {"lista_drive_em": lista or self.partida, "consulta_drive_falha_desde": falhando if consultou else self.partida}
+        return {"lista_drive_em": lista or self.partida, "consulta_drive_falha_desde": falhando if consultou else self.partida,
+                **({"drive_recusados": recusados} if recusados else {})}
 
     def processar(self, lote: list[dict]):
         self.em_curso = {}
@@ -1788,6 +1796,7 @@ class Robo:
             self.portal.confirmar_parada(t)
             return
         log.info("   NFS-e %s -> %s: %s", t["nome"], r.status, r.mensagem)
+        confirmar_nfse(self.cfg, t, r)
 
         if r.detalhes.get("mei_nfse"):
             try:
@@ -2133,6 +2142,31 @@ class Robo:
 
 
 # ====================================================================== NFS-e (Portal Nacional)
+def _texto_dos_refeitos(meses: list[dict]) -> str:
+    """PO-78-39 e 40: o que a tela mostra no serviço quando um mês já entregue mudou."""
+    def conta(n: int, um: str, varios: str) -> list[str]:
+        return [f"{um} 1 nota" if n == 1 else f"{varios} {n} notas"] if n else []
+
+    movimento = " e ".join(conta(sum(m["sairam"] for m in meses), "saiu", "saíram")
+                           + conta(sum(m["entraram"] for m in meses), "entrou", "entraram")) or "sem nota a mais nem a menos"
+    nomes = [f"{m['competencia'][5:]}/{m['competencia'][:4]}" for m in meses]
+    quais = nomes[0] if len(nomes) == 1 else ", ".join(nomes[:-1]) + " e " + nomes[-1] if len(nomes) <= 3 else (
+        f"{len(nomes)} meses, de {nomes[0]} a {nomes[-1]}")
+    return (f"O robô refez {quais}, já entregue{'s' if len(nomes) > 1 else ''}: {movimento}. "
+            f"Antes de usar, abra o Aviso do Sistema.txt na pasta d{'o mês' if len(nomes) == 1 else 'e cada mês'}.")
+
+
+def confirmar_nfse(cfg: dict, t: dict, r: Resultado):
+    """Depois que o portal aceitou o resultado. Se falhar, o próximo pedido só repete a mensagem."""
+    import nfse
+    if not r.nfse_a_confirmar:
+        return
+    try:
+        nfse.confirmar_aceito(cfg["pastas"]["destino"], contexto_nfse(t), **r.nfse_a_confirmar)
+    except (ArmazenamentoOcupado, IdentidadeArmazenamentoInvalida, OSError, nfse.ErroADN) as erro:
+        log.warning("   NFS-e %s: aviso de mês refeito fica pendente e será repetido: %s", t.get("nome"), erro)
+
+
 def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_reserva=None) -> Resultado:
     """Uma tarefa da NFS-e: abre o certificado A1 (só na memória), busca as notas da competência pela API
     oficial e devolve a situação de cada serviço (emitidas, recebidas, PDF, relatório de retenções)."""
@@ -2218,6 +2252,9 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
 
     detalhes, partes = {}, []
     detalhes["mei_nfse"] = {"meses": meses_mei, "detectado_no_xml": r.detectado_mei}
+    consultados = {m["competencia"] for m in meses_mei}
+    if outros := [m for m in r.receitas if m["competencia"] not in consultados]:  # o banco corrige só o mês que já tem registro
+        detalhes["mei_nfse"]["refeitos"] = outros
     for tipo, notas, rotulo in (("nfse_emitidas", r.emitidas, "emitida"), ("nfse_recebidas", r.recebidas, "recebida")):
         if tipo in tipos:
             detalhes[tipo] = ({"situacao": "concluido", "mensagem": f"{len(notas)} nota(s)", "arquivos": len(notas)} if notas
@@ -2236,13 +2273,19 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
     if "nfse_retencoes" in tipos:
         detalhes["nfse_retencoes"] = ({"situacao": "concluido", "mensagem": "relatório salvo", "arquivos": 1} if r.relatorio
                                       else {"situacao": "sem_movimento", "mensagem": "sem notas na competência", "sem_notas": True})
+    if r.refeitos:
+        meses = [{"competencia": m, "sairam": len(v["sairam"]), "entraram": len(v["entraram"])} for m, v in r.refeitos.items()]
+        detalhes["nfse_refeitos"] = {"meses": meses}
+        servico = detalhes[next(tipo for tipo in tipos if tipo in detalhes)]
+        servico["mensagem"] = f"{servico['mensagem']}. {_texto_dos_refeitos(meses)}"
     if r.canceladas:
         partes.append(f"{r.canceladas} cancelada(s) fora")
     if meses_extra:
         partes.append(f"e mais {sum(n for _, n in meses_extra)} nota(s) dos meses anteriores do ano (MEI)")
     pasta = r.pasta.parent.relative_to(Path(destino).resolve()).as_posix() if r.pasta else ""
     return Resultado("concluido" if total else "sem_notas", "NFS-e: " + ", ".join(partes) if partes else "NFS-e: nada a baixar",
-                     qtd_xml=total, detalhes=detalhes, pasta=pasta)
+                     qtd_xml=total, detalhes=detalhes, pasta=pasta,
+                     nfse_a_confirmar={"refeitos": r.refeitos, "receitas": [*r.receitas, *meses_mei]})
 
 
 ESPERA_CNPJ_RECEBIDAS_SEGUNDOS = 10 * 60  # espera da vez de um CNPJ consultado noutro escritório

@@ -14,6 +14,7 @@ import logging
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import rotas_drive
@@ -70,6 +71,24 @@ def _ler_confirmados(arquivo: Path, remoto: str) -> dict[str, str]:
         return {}
 
 
+def _ler_recusados(arquivo: Path, remoto: str | None = None) -> dict[str, str]:
+    """{caminho: desde quando} do que tem no Drive um conteúdo que o robô não gravou: a versão nova não foi enviada."""
+    try:
+        dados = json.loads(arquivo.read_text(encoding="utf-8"))
+        return {c: v for c, v in dados["recusados"].items() if isinstance(v, str)} if remoto in (None, dados["destino"]) else {}
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return {}
+
+
+def recusados_no_drive(raiz: str | Path) -> dict | None:
+    """Para o sinal de vida: quantos arquivos o robô não pôde atualizar, desde quando e onde estão os primeiros."""
+    recusados = _ler_recusados(arquivo_validado(Path(raiz) / "_diagnostico", CONFIRMADOS))
+    if not recusados:
+        return None
+    ordem = sorted(recusados, key=lambda c: (recusados[c], c))
+    return {"quantidade": len(ordem), "desde": recusados[ordem[0]], "exemplos": [c.split("/", 2)[-1] for c in ordem[:3]]}
+
+
 def _registros(diag: Path, fora: set[str]) -> dict[str, dict[str, list[str]]]:
     """{escritório: {caminho: versões que o robô substituiu}}, sem o que está fora da cópia periódica."""
     por_escritorio: dict[str, dict[str, list[str]]] = {}
@@ -84,8 +103,8 @@ def _registros(diag: Path, fora: set[str]) -> dict[str, dict[str, list[str]]]:
 
 
 def _atualizar_parte(raiz: Path, remoto: str, lista: Path, org: str, versoes: dict[str, list[str]],
-                     atuais: dict[str, str]) -> dict[str, str]:
-    """Confere, copia e confere de novo. Devolve os que ficaram com a versão atual no Drive."""
+                     atuais: dict[str, str]) -> dict[str, str | None]:
+    """Confere, copia e confere de novo. Devolve os que ficaram com a versão atual no Drive, e com None os que alguém alterou lá."""
     remotos = _no_drive(lista, remoto, sorted(atuais))
     trocar = [c for c in sorted(atuais) if remotos.get(c) in versoes[c] and remotos[c] != atuais[c]]
     alheios = [c for c in sorted(atuais) if c in remotos and remotos[c] != atuais[c] and c not in trocar]
@@ -101,7 +120,7 @@ def _atualizar_parte(raiz: Path, remoto: str, lista: Path, org: str, versoes: di
         feitos = sum(remotos.get(c) == atuais[c] for c in trocar)
         log.log(logging.INFO if feitos == len(trocar) else logging.WARNING,
                 "Escritório %s: %d de %d arquivo(s) regravados atualizados no Drive.", org, feitos, len(trocar))
-    return {c: md5 for c, md5 in atuais.items() if remotos.get(c) == md5}
+    return {c: md5 for c, md5 in atuais.items() if remotos.get(c) == md5} | dict.fromkeys(alheios)
 
 
 def _ciclo() -> int:
@@ -116,6 +135,7 @@ def atualizar(raiz: Path, remoto: str, exclusoes: Path, config: Path) -> int:
     iniciais = _registros(diag, fora)
     todos = {relativo for arquivos in iniciais.values() for relativo in arquivos}
     confirmados = {c: v for c, v in _ler_confirmados(registro_drive, remoto).items() if c in todos}
+    recusados = {c: v for c, v in _ler_recusados(registro_drive, remoto).items() if c in todos}
     falhou = parados = 0
     orgs = sorted(iniciais)
     inicio = _ciclo() % len(orgs) if orgs else 0  # rodízio: escritório com problema fixo não fica sempre na frente
@@ -134,6 +154,8 @@ def atualizar(raiz: Path, remoto: str, exclusoes: Path, config: Path) -> int:
             return 1
         com_rota = rotas_drive.ler(raiz)  # Spec 03 (02-F): nessa pasta só a entrega por tarefa escreve
         atuais = {c: md5 for c, md5 in atuais.items() if not rotas_drive.contem(com_rota, c)}
+        for c in [c for c in recusados if rotas_drive.contem(com_rota, c)]:
+            del recusados[c]  # na pasta nova a conferência é outra: o registro antigo não se resolveria nunca
         if suspenso or not atuais:
             continue
         # O robô continua gravando: as versões são lidas depois do arquivo, senão a que acabou de sair seria estranha
@@ -144,8 +166,14 @@ def atualizar(raiz: Path, remoto: str, exclusoes: Path, config: Path) -> int:
         for i in range(0, len(caminhos), POR_VEZ):
             parte = {c: atuais[c] for c in caminhos[i:i + POR_VEZ]}
             try:
-                confirmados.update(_atualizar_parte(raiz, remoto, lista, org, versoes, parte))
-                gravar_json_atomico(registro_drive, {"destino": remoto, "arquivos": confirmados})
+                feitos = _atualizar_parte(raiz, remoto, lista, org, versoes, parte)
+                confirmados.update({c: md5 for c, md5 in feitos.items() if md5})
+                for c in parte:
+                    if feitos.get(c, "") is None:
+                        recusados.setdefault(c, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                    else:
+                        recusados.pop(c, None)
+                gravar_json_atomico(registro_drive, {"destino": remoto, "arquivos": confirmados, "recusados": recusados})
                 seguidas = 0
             except (OSError, ValueError, subprocess.SubprocessError) as erro:
                 log.warning("%d arquivo(s) regravados do escritório %s ficaram para o próximo ciclo: %s", len(parte), org,
@@ -159,6 +187,8 @@ def atualizar(raiz: Path, remoto: str, exclusoes: Path, config: Path) -> int:
         if parados >= 2:
             log.warning("O Drive não respondeu para dois escritórios seguidos; o restante fica para o próximo ciclo.")
             return 1
+    if recusados != _ler_recusados(registro_drive, remoto):
+        gravar_json_atomico(registro_drive, {"destino": remoto, "arquivos": confirmados, "recusados": recusados})
     return falhou
 
 

@@ -119,6 +119,28 @@ function avisosPdf(tarefas: TarefaComPdf[], conferenciasMostradas: Set<string>):
   return avisos;
 }
 
+type MesRefeito = { competencia: string; sairam: number; entraram: number };
+const DIAS_NFSE_REFEITA = 30;
+
+/** PO-78-39 e 40: NFS-e cancelada ou atrasada mudou um mês já entregue. O pedido pode ter sido de outro mês. */
+function avisosNfseRefeita(tarefas: (TarefaComConferencia & { id: string })[]): Notificacao[] {
+  const contar = (n: number, um: string, varios: string) => (n === 0 ? [] : [n === 1 ? `${um} 1 nota` : `${varios} ${n} notas`]);
+  return tarefas.flatMap((t) => {
+    const lidos = (t.detalhes as { nfse_refeitos?: { meses?: unknown } } | null)?.nfse_refeitos?.meses;
+    const meses = (Array.isArray(lidos) ? lidos as MesRefeito[] : []).filter((m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(m?.competencia)
+      && Number.isSafeInteger(m.sairam) && Number.isSafeInteger(m.entraram));
+    const quando = t.concluido_em ?? t.criado_em;
+    if (!meses.length || Date.now() - Date.parse(quando) > DIAS_NFSE_REFEITA * 86_400_000) return [];
+    const partes = meses.slice(0, 3).map((m) => `${competenciaBR(m.competencia)}: ${[...contar(m.sairam, "saiu", "saíram"),
+      ...contar(m.entraram, "entrou", "entraram")].join(" e ") || "sem nota a mais nem a menos"}.`);
+    const resto = meses.length - partes.length;
+    if (resto > 0) partes.push(`E mais ${resto === 1 ? "1 mês, listado" : `${resto} meses, listados`} no pedido.`);
+    return [{ id: `nfse-refeita:${t.id}`, tipo: "acao" as const, gravidade: "erro" as const, titulo: `NFS-e já entregue mudou em ${t.nome || "Empresa"}`,
+      texto: `${partes.join(" ")} Se você já importou, abra o Aviso do Sistema.txt na pasta ${meses.length === 1 ? "do mês" : "de cada mês"} e confira.`,
+      link: `/painel/agendamentos/${encodeURIComponent(t.agendamento_id)}`, quando }];
+  });
+}
+
 /** Entrega na pasta de cada empresa: pedidos parados por falta de pasta e notas à espera da versão que vale. */
 function avisosPastas(bloqueadas: PastaEmpresa[], conferencias: ConferenciaResumo[], admin: boolean): Notificacao[] {
   const agrupar = <T,>(linhas: T[], chave: (x: T) => string) => {
@@ -183,6 +205,7 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
   const mostrados = new Set<string>();
   const lista: Notificacao[] = [...lembretesMei, ...avisosPastas(bloqueadas ?? [], conferenciasPasta ?? [], admin),
     ...avisosConferenciaXml(recorteConferencias as TarefaComConferencia[], notasTratadas(conferenciasPasta ?? []), mostrados),
+    ...avisosNfseRefeita((tarefas ?? []).filter((t) => t.status !== "cancelado")),
     ...avisosPdf((tarefas ?? []).filter((t) => t.status !== "cancelado") as unknown as TarefaComPdf[], mostrados)];
   if (erroConferencias || (conferencias?.length ?? 0) > LIMITE_CONFERENCIAS) {
     lista.push({ id: "xml-conferencia:consulta-parcial", tipo: "acao", gravidade: "alerta",
@@ -289,6 +312,16 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
           texto: `Desde ${dataHoraBR(semConsulta)} a rotina de envio não consegue conferir no banco os escritórios suspensos. `
             + "Os arquivos aguardam uma nova consulta. Chame o suporte. Só o administrador vê este aviso.",
           link: "/painel/agendamentos", quando: semConsulta });
+      }
+      const recusados = (agente.info as { drive_recusados?: { quantidade?: unknown; desde?: unknown; exemplos?: unknown } } | null)?.drive_recusados;
+      const n = recusados?.quantidade;
+      if (Number.isSafeInteger(n) && typeof recusados?.desde === "string") {
+        const lugares = Array.isArray(recusados.exemplos) ? recusados.exemplos.join("; ") : "";
+        lista.push({ id: `drive-recusados:${agente.id}:${recusados.desde}:${n}`, tipo: "robo", gravidade: "alerta",
+          titulo: n === 1 ? "1 arquivo não foi atualizado no Drive" : `${n} arquivos não foram atualizados no Drive`,
+          texto: `Desde ${dataHoraBR(recusados.desde)}. Alguém alterou a cópia que está no Drive, e o robô não a substitui. Combine com o escritório retirar ou renomear essa cópia: `
+            + `a atual vai no envio seguinte, se tiver até 35 dias. Onde: ${lugares}. Só o administrador vê este aviso.`,
+          link: "/painel/agendamentos", quando: recusados.desde });
       }
       if (desde) {
         lista.push({ id: `drive-parado:${agente.id}:${desde}`, tipo: "robo", gravidade: "erro", titulo: "Envio ao Drive parado",

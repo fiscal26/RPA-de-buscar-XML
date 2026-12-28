@@ -115,6 +115,26 @@ def test_arquivo_alterado_pelo_escritorio_nao_e_sobrescrito(amb):
     assert "escritório" in "".join(amb.saidas) and lote.name in "".join(amb.saidas), "o conflito precisa aparecer no log"
 
 
+def test_lotivisse_fica_sabendo_do_arquivo_que_o_robo_nao_pode_trocar(amb):
+    """H14: o lote refeito não chega e o log do servidor não basta. A anotação some quando o arquivo volta a ser atualizado."""
+    _pronto(amb, B)
+    lote, _ = _nfse(amb, B, N1)
+    _codigos(amb)
+    assert drive_regravados.recusados_no_drive(amb.raiz) is None
+    (amb.destino / lote).write_bytes(b"anotado pelo escritorio")
+    _nfse(amb, B, N1, N2)
+    _codigos(amb)
+    visto = drive_regravados.recusados_no_drive(amb.raiz)
+    assert visto["quantidade"] == 1 and visto["exemplos"][0].endswith(f"092026/{lote.name}") and visto["exemplos"][0].startswith("org_")
+    _codigos(amb)
+    assert drive_regravados.recusados_no_drive(amb.raiz) == visto, "a data é a do primeiro ciclo"
+    (amb.destino / lote).unlink()  # o escritório retira a cópia alterada e a cópia periódica leva a atual
+    _codigos(amb)
+    _codigos(amb)
+    assert (amb.destino / lote).read_bytes() == (amb.raiz / lote).read_bytes()
+    assert drive_regravados.recusados_no_drive(amb.raiz) is None
+
+
 def test_original_que_nao_foi_regravado_pelo_robo_continua_imutavel(amb):
     """Troca de bytes que não passou pela gravação do robô (disco danificado, cópia manual) não sai para o Drive."""
     _pronto(amb, B)
