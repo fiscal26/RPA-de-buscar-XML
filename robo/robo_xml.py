@@ -757,7 +757,7 @@ class Executor:
                 detalhes[tipo]["pdf"] = {"pendentes": len(pendente), "chaves": pendente[:20], "refeitos": refeitos[:10]}
                 if pendente and not conferencia_xml:
                     aviso = (f"PDF de {len(pendente)} nota(s) ainda não foi gerado; os XML estão completos. "
-                             f"Veja o {arquivos.AVISO_DO_SISTEMA} na pasta do tipo.")
+                             f"{arquivos.ONDE_VER_PDF}")
                     falhas.append(f"{nome}: {aviso}")
                     log.warning("   %s %s: %s", t.nome, nome, aviso)
                     if self.confirmar_entrega_drive:
@@ -827,7 +827,7 @@ class Executor:
                           f"({self.cfg['atf']['leituras_mensagens']} leituras e mais uma no final)")
         if falhas:
             partes.append("; ".join(falhas))
-        msg = "; ".join(partes) + "."
+        msg = "; ".join(partes).removesuffix(".") + "."
         if exige_conferencia or (faltando and final):
             status = "erro"
         elif any(d["arquivos"] or d["repetidos"] for d in detalhes.values()):

@@ -324,8 +324,10 @@ class EntregaDrive:
             for detalhe in pedido['campos']['detalhes'].values():
                 if isinstance(detalhe, dict):  # aponta nomes do acervo, que não são os da pasta (até o portal ler a pasta)
                     detalhe.pop('importacao_xml', None)
-            pedido['campos'] = json.loads(json.dumps(pedido['campos'], ensure_ascii=False).replace(
-                arquivos.ONDE_CONFERIR, arquivos.ONDE_CONFERIR_NO_PORTAL))
+            campos = json.dumps(pedido['campos'], ensure_ascii=False)
+            for antiga, nova in arquivos.ORIENTACAO_NA_PASTA_NOVA.items():
+                campos = campos.replace(antiga, nova)
+            pedido['campos'] = json.loads(campos)
             gravar_json_atomico(caminho, pedido)
         lista = {}
         for tipo, lote in pedido['arquivos'].items():

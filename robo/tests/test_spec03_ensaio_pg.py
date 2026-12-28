@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import gzip
+import hashlib
 import io
 import itertools
 import json
@@ -19,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pypdf import PdfReader
 
 import atf_pb
 import config
@@ -35,7 +37,8 @@ from test_atf_contexto import CaixaSimulada, CapturaSimulada
 from test_spec01_s6_c import _Banco, _casa, _rodar, precisa
 from test_spec02_entrega_e2e_pg import SCHEMA, Intermediario, _psql, pg  # noqa: F401
 from test_spec02_entrega_e2e_pg import pytestmark as com_pg
-from util import evento, nfe
+from util import cte as cte_sem_dados
+from util import evento, evento_cte, nfe
 from xml_completo import cte
 
 pytestmark = [com_pg, precisa]
@@ -93,6 +96,11 @@ def entrada(n, mes):
     return nfe(OUTRO, CNPJ, n, data=f"{mes}-05", ie_dest=IE)
 
 
+def frete(n, valor=b"80.00"):
+    """CT-e completo de 2026-11, com a empresa como remetente."""
+    return cte(n).replace(OUTRO.encode(), CNPJ.encode()).replace(b"160123453", IE.encode()).replace(b"80.00", valor)
+
+
 # ------------------------------------------------------------------------------------------------ leitura sem o código do produto
 def ler(dados: bytes) -> list[str]:
     """Nota: "número=valor". Aviso: título e números das notas. O resto: o próprio texto."""
@@ -106,12 +114,14 @@ def ler(dados: bytes) -> list[str]:
                 return sorted(x for n in z.namelist() for x in ler(z.read(n)))
         except zipfile.BadZipFile:
             return ["não abre"]
-    if m := re.search(rb"<chNFe>\d{25}(\d{9})\d+</chNFe><dhEvento>.*<tpEvento>110111<", dados, re.S):
+    if m := re.search(rb"<ch(?:NFe|CTe)>\d{25}(\d{9})\d+</ch(?:NFe|CTe)><dhEvento>.*<tpEvento>110111<", dados, re.S):
         return [f"cancelamento da {int(m[1])}"]
     if m := re.search(rb"<n[NC][FT]>(\d+)<.*<v(?:NF|TPrest)>([\d.]+)<", dados, re.S):
         return [f"{m[1].decode()}={m[2].decode()}"]
-    if dados[:4] == b"%PDF" and len(dados) > 2000:
-        return ["PDF gerado"]
+    if dados[:4] == b"%PDF" and len(dados) > 2000:  # gerado pelo robô: de qual CT-e e com qual valor
+        texto = re.sub(r"\s", "", "".join(p.extract_text() for p in PdfReader(io.BytesIO(dados)).pages))
+        [n] = {int(c) for c in re.findall(r"25\d{4}\d{14}57\d{3}(\d{9})\d{10}", texto)}
+        return [f"PDF do CT-e {n}: " + " ".join(v for v in ("80,00", "90,00") if v in texto)]
     texto = dados.decode("utf-8", "replace").lstrip("\ufeff")
     if texto.startswith("Aviso do Sistema — XMLs divergentes"):
         return [f"aviso antigo: {' '.join(str(int(c)) for c in re.findall(r'chave [0-9]{25}([0-9]{9})', texto))}"]
@@ -197,15 +207,18 @@ class Ensaio:
             arquivo = criar_subpasta_validada(pasta_da_competencia(empresa, "2026-01"), "sinal") / f"sinal {self.sinais}.txt"
         arquivo.write_text(f"{origem} {self.sinais}")
 
-    def arvore(self) -> dict[str, list[str]]:
-        """A pasta antiga e a nova numa só, como o escritório vê."""
+    def _pastas(self) -> dict[str, list[list[str]]]:
         tudo: dict[str, list[bytes]] = {f"pasta/{p.relative_to(self.antiga).as_posix()}": [p.read_bytes()] for p in self.antiga.rglob("*") if p.is_file()}
         for caminho, copias in self.nova.arvore().items():
             tudo.setdefault(caminho, []).extend(copias)
         curto = lambda c: c.removeprefix(f"{PORTAL}/").replace(f"org_{A}--Contábil/", "A/").replace(f"org_{B}--Vizinho/", "B/")  # noqa: E731
-        return {curto(c): [" ".join(ler(d)) for d in copias] for c, copias in tudo.items()}
+        return {curto(c): [ler(d) for d in copias] for c, copias in tudo.items()}
 
-    def conferir(self, etapa, esperado, lixeira=(), suspenso=False):
+    def arvore(self) -> dict[str, list[str]]:
+        """A pasta antiga e a nova numa só, como o escritório vê."""
+        return {c: [" ".join(itens) for itens in copias] for c, copias in self._pastas().items()}
+
+    def conferir(self, etapa, esperado, lixeira=(), suspenso=False, em_troca=False):
         self.sinais += 1
         self._sinal(A, "nfse_nacional")
         self._sinal(B, "sefaz_pb")
@@ -220,22 +233,25 @@ class Ensaio:
         pastas = Counter(self.nova.caminho(i) for i, f in self.nova.f.items() if f["pasta"])
         assert not [c for c, n in pastas.items() if c and n > 1], f"{etapa}: duas pastas com o mesmo nome"
         assert Counter(f["nome"] for f in self.nova.f.values() if f["lixeira"]) == Counter(lixeira), f"{etapa}: lixeira"
-        if not suspenso:
+        if not (suspenso or em_troca):
             publicadas = int(self.lab("select count(*) from xml_publicacoes where estado='publicada'"))
             assert publicadas == sum(c.startswith(NOVA) for c in achado), f"{etapa}: o banco e a pasta discordam"
             assert self.lab("select count(*) from xml_publicacoes where estado in ('criar','retirar')") == "0", f"{etapa}: troca pela metade"
 
     def so_na_vps(self) -> dict[str, tuple[int, str]]:
         """O que o ATF respondeu e não está em pasta nenhuma: conteúdo -> (arquivos em que está, situação no registro de entrega)."""
-        nas_pastas = {u for copias in self.arvore().values() for c in copias for u in c.split(" ")}
+        nas_pastas = {u for copias in self._pastas().values() for itens in copias for u in itens}
         registro = {(r["caminho"], r["md5"]): r["estado"] + (f": {r['motivo']}" if r["motivo"] else "")
                     for r in json.loads(self.lab("select coalesce(json_agg(e), '[]')::text from xml_entregas e"))}
         faltam: dict[str, list[str]] = {}
-        for p in self.raiz.glob(f"Arquivos por empresa v2/portal/org_{A}--*/sefaz_pb/**/*"):
+        base = self.raiz / "Arquivos por empresa v2"
+        for p in (*base.glob(f"portal/org_{A}--*/sefaz_pb/**/*"), *base.glob(f"_*/portal/{A}/**/*")):
             if p.is_file() and "_diagnostico" not in p.parts and p.suffix not in (".json", ".txt"):  # .json e .txt: controle do robô
+                situacao = registro.get((p.relative_to(self.raiz).as_posix(), hashlib.md5(p.read_bytes()).hexdigest()), "sem registro")
+                area = p.relative_to(base).parts[0]
                 for u in ler(p.read_bytes()):
-                    if not set(u.split(" ")) <= nas_pastas:
-                        faltam.setdefault(u, []).append(registro.get((p.relative_to(self.raiz).as_posix(), entrega_drive.assinatura(p)), "sem registro"))
+                    if u not in nas_pastas:
+                        faltam.setdefault(u, []).append(situacao if area == "portal" else area)
         return {u: (len(r), ", ".join(sorted(set(r)))) for u, r in faltam.items()}
 
     def sem_registro(self):
@@ -275,11 +291,24 @@ def ensaio(pg, monkeypatch):  # noqa: F811
     monkeypatch.setattr(robo_xml.cripto, "carregar_privada", lambda _: object())
     monkeypatch.setattr(robo_xml.cripto, "decifrar", lambda *_: "ficticia")
     e = Ensaio(pg, banco, base)
-    monkeypatch.setattr(entrega_drive, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: time.monotonic() + e.relogio}))
+    monkeypatch.setattr(entrega_drive, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: 1000 + e.relogio}))  # só anda quando o teste manda
     yield e
     e.inter.srv.shutdown()
     e.https.parar()
     shutil.rmtree(base, ignore_errors=True)
+
+
+def sem_acesso_do_navegador(e):
+    """Nenhuma função que o robô chamou pode ser chamada pelo navegador, com ou sem login. São tentadas de verdade."""
+    funcoes = sorted({nome for nome, *_ in e.inter.chamadas})
+    assert {"xml_publicador_reservar", "xml_pasta_decidir", "xml_publicacao_autorizar", "xml_entrega_registrar"} <= {*funcoes}
+    for papel in ("anon", "authenticated"):
+        for nome in funcoes:
+            argumentos = e.lab(f"select string_agg('null::' || format_type(t, null), ',' order by n) from pg_proc p, "
+                               f"unnest(p.proargtypes) with ordinality x(t, n) where p.oid = 'public.{nome}'::regproc")
+            with pytest.raises(RuntimeError, match="permission denied for function"):
+                e.lab(f"set role {papel}; select {nome}({argumentos})")
+        assert e.lab(f"set role {papel}; select count(*) from xml_empresas") == "0", "sem login ou sem escritório, nada aparece"
 
 
 def recusado(e, usuario, sql):
@@ -344,6 +373,7 @@ def percurso(e):
     e.entregar()
     e.conferir("E3 sem pasta", {**vizinho, **antiga})
     assert e.tarefa(metade)["mensagem"] == entrega_drive.SEM_PASTA
+    assert e.como(ESCRITORIO, f"select mensagem from xml_tarefas where id='{metade}'") == entrega_drive.SEM_PASTA, "o escritório vê o motivo"
     nomear = f"select xml_pasta_nomear('{A}','{IE}','0007','Padaria do Zé','')"
     assert e.como(ESCRITORIO, "select esperando, codigo_cadastro, codigo is null from xml_pastas_portal()") == "1|0007|t"
     assert (e.como(VIZINHO, "select count(*) from xml_pastas_portal()"), e.como(VIZINHO, nomear)) == ("0", "sem_empresa")
@@ -378,6 +408,8 @@ def percurso(e):
     t = e.pedir(A, sete, nfe_saida=lote)
     e.entregar()
     assert e.fim(t) == "erro"
+    mensagem = e.como(ESCRITORIO, f"select mensagem from xml_tarefas where id='{t}'")
+    assert mensagem.endswith("Veja as versões em Empresas, Pastas no Drive. A LotiVisse confere qual vale.") and "raiz da empresa" not in mensagem
     aviso, solta = f"{NOVA}/092026/Aviso do Sistema.txt", f"{NOVA}/092026/25260911222333000181550010000000121000000120.xml"
     nova |= {aviso: "NOTAS EM DUAS VERSÕES: 11 (nenhuma na pasta)", solta: "12=100.00",
              f"{NOVA}/092026/Documentos/Certidão de Débitos 2026-09.pdf": "%PDF-certidao de setembro"}
@@ -388,6 +420,8 @@ def percurso(e):
     assert e.como(ESCRITORIO, "select pode_escolher from xml_conferencias_portal()") == "f"
     recusado(e, ESCRITORIO, VER_CONFERENCIA.format(certa))
     assert e.como(VIZINHO, "select count(*) from xml_conferencias_portal()") == "0"
+    pasta = e.lab("select id from xml_pastas_entrega")
+    recusado(e, VIZINHO, f"select xml_pasta_escolher_versao('{pasta}','{sete}-01','{versoes[0]['versao']}','{{}}',array['{certa}'],'')")
     assert e.como(LOTIVISSE, VER_CONFERENCIA.format(certa)) == "t"
     e.entregar()
     del nova[aviso]
@@ -409,6 +443,7 @@ def percurso(e):
     assert e.so_na_vps() == {}
     assert e.lab("select count(*) from xml_tarefas where status not in ('concluido','erro')") == "0"
     assert not list((e.raiz / "_diagnostico").glob("entregas-*/**/*.json")), "nenhum pedido esquecido na fila"
+    sem_acesso_do_navegador(e)
 
 
 def test_percurso_da_entrega_antiga_a_pasta_nova(ensaio):
@@ -440,33 +475,86 @@ def test_cada_resposta_do_atf_chega_ao_lugar_dela(ensaio):
     original.write_bytes(original.read_bytes()[:-30])  # estragou na VPS depois de entregue
     ligar_nova(e)
     chave = re.search(rb'Id="NFe(\d+)"', saida(3, nov))[1].decode()
-    ct = cte(6).replace(OUTRO.encode(), CNPJ.encode()).replace(b"160123453", IE.encode())
+    chave7 = re.search(rb'Id="CTe(\d+)"', frete(7))[1].decode()
+    sem_pdf = cte_sem_dados("55444333000122", OUTRO, 8, data=f"{nov}-05", cnpj_rem=CNPJ, ie_rem=IE)
+    alheia = nfe("77666555000144", OUTRO, 9, data=f"{nov}-05")
     t = e.pedir(
         A, nov, nfe_saida=[zipar(saida(2, nov), saida(3, nov), evento(CNPJ, chave))], nfe_entrada=[gzip.compress(entrada(4, nov))],
-        nfce=[zipar(nfe(CNPJ, "", 5, data=f"{nov}-05", modelo="65", ie_emit=IE))], cte_rem=[zipar(ct)], cte_dest=[],
+        nfce=[zipar(nfe(CNPJ, "", 5, data=f"{nov}-05", modelo="65", ie_emit=IE), alheia)],
+        cte_rem=[zipar(frete(6), frete(7), evento_cte("11222333000181", chave7), sem_pdf)], cte_dest=[],
         faturas=[b"%PDF-fatura"], extrato=[b"<html>extrato</html>"], omissao=[b"\x89PNG omissao"], certidao=[b"%PDF-certidao"], cartao=[b"%PDF-cartao"],
         mei={"saidas": 100, "entradas": 1, "qtd_saidas": 1, "qtd_entradas": 1, "sem_movimento": False, "simei": True, "linhas": [["Tabela"]],
              "inicio_atividade": "2026-01-01"})
     e.entregar()
     fim = e.tarefa(t)
     assert (fim["status"], fim["detalhes"]["cte_dest"]["situacao"]) == ("erro", "sem_movimento"), "o arquivo estragado continua avisado no pedido"
+    assert fim["detalhes"]["cte_rem"]["mensagem"].endswith("Veja o Aviso do Sistema.txt na pasta da competência.")
     mes = f"{NOVA}/112026"
-    e.conferir("E4", {
+    na_pasta = {
         f"{ANTIGA}/112026/NF-e Saida 2026-11.zip": "1=100.00",
-        f"{mes}/Aviso do Sistema.txt": "ARQUIVOS QUE NÃO ABRIRAM: NF-e Saida 2026-11.zip",
+        f"{mes}/Aviso do Sistema.txt": "ARQUIVOS QUE NÃO ABRIRAM: NF-e Saida 2026-11.zip CT-e SEM PDF: 8",
         f"{mes}/NF-e Saida 2026-11 (2).zip": "2=100.00 3=100.00 cancelamento da 3",
         f"{mes}/NF-e Entrada 2026-11.gz": "4=100.00",
-        f"{mes}/NFC-e 2026-11.zip": "5=100.00",
-        f"{mes}/CT-e Remetente 2026-11.zip": "6=80.00",
-        f"{mes}/PDF CT-e/25261111222333000181570010000000061000000062.pdf": "PDF gerado",
+        f"{mes}/NFC-e 2026-11.xml": "5=100.00",  # veio num ZIP com nota de outra empresa: só a dela entra
+        f"{mes}/CT-e Remetente 2026-11.zip": "6=80.00 7=80.00 8=50.00 cancelamento da 7",
+        f"{mes}/PDF CT-e/25261111222333000181570010000000061000000062.pdf": "PDF do CT-e 6: 80,00",  # cancelado (7) não tem PDF
         f"{mes}/Documentos/Faturas 2026-11.pdf": "%PDF-fatura",
         f"{mes}/Documentos/Extrato de Pagamentos 2026-11.html": "<html>extrato</html>",
         f"{mes}/Documentos/Omissão e Inadimplência 2026-11.png": "\ufffdPNG omissao",
         f"{mes}/Documentos/Certidão de Débitos 2026-11.pdf": "%PDF-certidao",
         f"{mes}/Documentos/Conferência Cartão de Crédito 2026-11.pdf": "%PDF-cartao",
         f"{NOVA}/Dossiê MEI/Faturamento MEI 2026.xlsx": "planilha com 100",
-    })
-    assert e.so_na_vps() == {"não abre": (1, "sem registro")}
+    }
+    e.conferir("E4", na_pasta)
+    so_na_vps = {"não abre": (1, "sem registro"), "9=100.00": (1, "_nao_identificados")}
+    assert e.so_na_vps() == so_na_vps
+
+    # o mesmo CT-e com outro valor: a pasta fica com a versão entregue, sem PDF, até a LotiVisse escolher
+    e.pedir(A, nov, cte_rem=[zipar(frete(6, b"90.00"))], cte_dest=[])
+    e.entregar()
+    del na_pasta[f"{mes}/PDF CT-e/25261111222333000181570010000000061000000062.pdf"]
+    na_pasta[f"{mes}/Aviso do Sistema.txt"] = ("NOTAS EM DUAS VERSÕES: 6 " + na_pasta[f"{mes}/Aviso do Sistema.txt"]
+                                                  + " NOTAS QUE NÃO VIERAM NA ÚLTIMA COLETA: CT-e Remetente: 2")
+    e.conferir("E4 CT-e em duas versões", na_pasta, lixeira=["25261111222333000181570010000000061000000062.pdf"])
+    assert e.so_na_vps() == {**so_na_vps, "6=90.00": (2, "so_na_vps"), "PDF do CT-e 6: 80,00": (1, "sem registro")}
+
+
+def test_pausar_a_pasta_nova_segura_a_entrega_e_nao_volta_a_antiga(ensaio):
+    e, out = ensaio, "2026-10"
+    ligar_nova(e)
+    e.pedir(A, out, nfe_saida=[zipar(saida(1, out))])
+    e.entregar()
+    na_pasta = {f"{NOVA}/102026/NF-e Saida 2026-10.zip": "1=100.00"}
+    e.conferir("antes da pausa", na_pasta)
+    # pausa com a coleta pronta
+    t = e.pedir(A, out, nfe_saida=[zipar(saida(1, out), saida(2, out))])
+    e.rota("pausada")
+    e.entregar()
+    e.conferir("pausada", na_pasta)
+    assert e.fim(t) == "entregando" and e.como(ESCRITORIO, f"select mensagem from xml_tarefas where id='{t}'") == entrega_drive.PAUSADA
+    for volta in ("preparando", None):
+        with pytest.raises(RuntimeError):
+            e.rota(volta)
+    e.rota("nova")
+    e.entregar()
+    na_pasta = {f"{NOVA}/102026/NF-e Saida 2026-10.zip": "1=100.00 2=100.00"}
+    e.conferir("retomada", na_pasta)
+    assert e.fim(t) == "concluido"
+    # pausa no meio da troca de arquivos: a pasta fica como estava e termina na retomada
+    e.inter.depois["xml_pasta_decidir"] = f"""update organizacoes set drive_rotas='{{"sefaz_pb":"pausada"}}' where id='{A}'"""
+    t = e.pedir(A, out, nfe_saida=[zipar(*(saida(n, out) for n in (1, 2, 3)))], certidao=[b"%PDF-certidao"])
+    e.entregar()
+    e.entregar()
+    assert e.lab("select count(*) from xml_publicacoes where estado='criar'") == "2", "a troca começou"
+    e.conferir("pausada no meio", na_pasta, em_troca=True)
+    e.rota("nova")
+    e.entregar()
+    na_pasta = {f"{NOVA}/102026/NF-e Saida 2026-10.zip": "1=100.00 2=100.00 3=100.00", f"{NOVA}/102026/Documentos/Certidão de Débitos 2026-10.pdf": "%PDF-certidao"}
+    e.conferir("retomada no meio", na_pasta)
+    assert e.fim(t) == "concluido"
+    assert e.so_na_vps() == {}
+
+
 
 
 # ------------------------------------------------------------------------------------------------ E7: suspensão e cancelamento

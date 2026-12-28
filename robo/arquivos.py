@@ -79,7 +79,10 @@ AVISO_LOTIVISSE = "O robô registrou a ocorrência para a LotiVisse; se ela se r
 PASTA_CONFERIR_XML = "Conferir XML"
 AVISO_CONFERENCIA_XML = "Aviso do Sistema.txt"
 ONDE_CONFERIR = f"Abra {AVISO_CONFERENCIA_XML} na raiz da empresa e confira os XMLs antes de importar."
-ONDE_CONFERIR_NO_PORTAL = "Veja as versões em Empresas, Pastas no Drive. A LotiVisse confere qual vale."  # entrega pela pasta (Spec 03)
+ONDE_CONFERIR_NO_PORTAL = "Veja as versões em Empresas, Pastas no Drive. A LotiVisse confere qual vale."
+ONDE_VER_PDF = f"Veja o {AVISO_DO_SISTEMA} na pasta do tipo."
+# Na entrega pela pasta (Spec 03) o aviso fica em outro lugar: orientação da entrega antiga -> a da nova
+ORIENTACAO_NA_PASTA_NOVA = {ONDE_CONFERIR: ONDE_CONFERIR_NO_PORTAL, ONDE_VER_PDF: "Veja o Aviso do Sistema.txt na pasta da competência."}
 
 
 def pasta_competencia(competencia: str) -> str:
