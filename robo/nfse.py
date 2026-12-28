@@ -507,7 +507,8 @@ class ResultadoNfse:
     resumo_mei: dict = field(default_factory=dict)
     detectado_mei: bool = False
     refeitos: dict[str, dict] = field(default_factory=dict)  # meses já entregues que mudaram (PO-78-39 e 40)
-    receitas: list[dict] = field(default_factory=list)       # faturamento de todos os meses que mudou desde o último aceito pelo banco
+    nao_refeitos: list[str] = field(default_factory=list)    # mudaram, mas o robô não pôde refazer: só a LotiVisse resolve
+    receitas: list[dict] = field(default_factory=list)       # faturamento que mudou nos meses registrados no banco
     lotes: list[Path] = field(default_factory=list)  # o mês num XML só (envelope ABRASF), emitidas e recebidas
 
 
@@ -579,16 +580,37 @@ def lote_abrasf(xmls: list[bytes], competencia: str, agora: datetime | None = No
     return b"".join(partes)
 
 
+@dataclass
+class Historico:
+    """O que o banco já sabe da empresa. Vem pronto do portal; sem ele, vale só o que está na pasta."""
+    receitas: dict[str, tuple[float, int]] = field(default_factory=dict)   # AAAA-MM -> (valor, quantidade) registrados
+    sem_notas: dict[str, dict[str, datetime]] = field(default_factory=dict)  # AAAA-MM -> serviço pedido que saiu vazio e quando
+
+
+SERVICO_DO_ARQUIVO = {PASTA_EMITIDAS: "nfse_emitidas", PASTA_RECEBIDAS: "nfse_recebidas", PLANILHA: "nfse_retencoes"}
+
+
 def _notas_do_lote(lote: bytes) -> list[bytes]:
     return [n.strip() for n in re.findall(rb"<CompNfse>(.*?)</CompNfse>", lote, re.DOTALL)]
 
 
-def _chaves_da_planilha(arquivo: Path) -> list[str]:
+def _linha_da_planilha(nota: NotaServico) -> tuple:
+    return nota.chave, nota.valor_servico, nota.total_retido, nota.valor_liquido
+
+
+def _notas_da_planilha(arquivo: Path) -> list[tuple]:
     from openpyxl import load_workbook
+    nomes = [c for c, _ in COLUNAS]
+    colunas = [nomes.index(c) for c in ("Chave de acesso", "Valor do serviço", "Total retido", "Valor líquido")]
     wb = load_workbook(arquivo, read_only=True)
     try:
-        return [str(v) for aba in ("Emitidas", "Recebidas") for linha in wb[aba].iter_rows(values_only=True)
-                for v in linha if _CHAVE_ACESSO.fullmatch(str(v))]
+        notas = []
+        for aba in ("Emitidas", "Recebidas"):
+            linhas = wb[aba].iter_rows(values_only=True)
+            if next(linhas)[colunas[0]] != "Chave de acesso":
+                raise ValueError("colunas de outra versão")
+            notas += [tuple(linha[c] for c in colunas) for linha in linhas if linha[colunas[0]]]
+        return notas
     finally:
         wb.close()
 
@@ -639,13 +661,14 @@ def _derivados(acervo: Acervo, pasta: Path, competencia: str, empresa: str) -> l
     emitidas, recebidas, _ = acervo.do_mes(competencia)
     todas = [*emitidas, *recebidas]
     planilha = arquivo_validado(pasta, f"{PLANILHA} {competencia}.xlsx")
+    atuais = [_linha_da_planilha(n) for n in todas]
     try:
-        antes = _chaves_da_planilha(planilha) if planilha.exists() else []
+        linhas = _notas_da_planilha(planilha) if planilha.exists() else []
+        antes = {str(linha[0]) for linha in linhas}
     except Exception as erro:  # planilha de outra versão ou ilegível: é refeita, mas não diz quais notas mudaram
         log.warning("Planilha %s não lida e refeita: %s", planilha.name, erro)
-        antes = None
-    lista = [_Derivado(PLANILHA, planilha, todas, set(antes or ()) if antes is not None else {n.chave for n in todas},
-                       antes is None or sorted(antes) != sorted(n.chave for n in todas),
+        linhas, antes = None, {n.chave for n in todas}
+    lista = [_Derivado(PLANILHA, planilha, todas, antes, linhas is None or sorted(linhas, key=str) != sorted(atuais, key=str),
                        lambda destino: relatorio_retencoes(emitidas, recebidas, destino, empresa, competencia))]
     for sub, notas in ((PASTA_EMITIDAS, emitidas), (PASTA_RECEBIDAS, recebidas)):
         arquivo = arquivo_validado(pasta, f"{sub} {competencia[5:7] + competencia[:4]}.xml")
@@ -662,30 +685,28 @@ def _mes(competencia: str) -> str:
 
 
 def _linhas_do_aviso(acervo: Acervo, competencia: str, mudancas: list[_Derivado]) -> list[str]:
-    emitidas, recebidas, _ = acervo.do_mes(competencia)
-    agora = {n.chave for n in [*emitidas, *recebidas]}
+    linhas = [f"Arquivos refeitos: {', '.join(d.arquivo.name for d in mudancas)}."]
     mudaram = set().union(*(d.antes ^ d.chaves for d in mudancas))
-    linhas = []
-    for nota, _ in sorted(acervo.notas.values(), key=lambda x: (x[0].emissao, x[0].numero.zfill(15))):
-        if nota.chave not in mudaram:
-            continue
+    validas = set().union(*(d.chaves for d in mudancas))
+    notas = [acervo.notas[c][0] for c in mudaram]
+    for nota in sorted(notas, key=lambda n: (n.emissao, n.numero.zfill(15))):
         sub = PASTA_EMITIDAS if so_digitos(nota.prestador_doc) == acervo.dono else PASTA_RECEBIDAS
-        if nota.chave in agora:
+        if nota.chave in validas:
             linhas.append(f"{sub}: entrou a nota {nota.numero}. Chave {nota.chave}")
             continue
-        motivo, substituta = "cancelada", acervo.notas.get(acervo.canceladas.get(nota.chave, ""))
-        if acervo.canceladas.get(nota.chave):
+        motivo = "cancelada" if nota.chave in acervo.canceladas else "que não pertence mais a este mês"
+        if chave := acervo.canceladas.get(nota.chave):
             motivo = "substituída por outra nota"
-        if substituta:
-            motivo = f"substituída pela nota {substituta[0].numero} de {_mes(substituta[0].competencia)}"
-            if substituta[0].competencia != competencia:
-                motivo += f" (se ainda não recebeu, peça {_mes(substituta[0].competencia)})"
+            if chave in acervo.notas:
+                nova = acervo.notas[chave][0]
+                motivo = f"substituída pela nota {nova.numero} de {_mes(nova.competencia)}"
+                if nova.competencia != competencia:
+                    motivo += f" (se ainda não recebeu, peça {_mes(nova.competencia)})"
         linhas.append(f"{sub}: saiu a nota {nota.numero}, {motivo}. Chave {nota.chave}")
-    if not linhas:
-        linhas.append("Nenhuma nota entrou ou saiu. O robô retirou uma repetição ou atualizou os dados de uma nota.")
-    for d in mudancas:
-        if d.nome != PLANILHA and not d.notas:
-            linhas.append(f"O lote {d.arquivo.name} ficou sem nenhuma nota. Não importe este arquivo.")
+    if not mudaram:
+        linhas.append("Nenhuma nota entrou ou saiu. Havia uma nota repetida ou um dado que foi atualizado.")
+    linhas += [f"O lote {d.arquivo.name} ficou sem nenhuma nota. Não importe este arquivo."
+               for d in mudancas if d.nome != PLANILHA and not d.notas]
     return linhas
 
 
@@ -693,45 +714,52 @@ def _avisar_no_mes(pasta: Path, competencia: str, linhas: list[str], publicar):
     """Aviso que se acumula. O mesmo registro, repetido depois de uma queda, entra uma vez."""
     arquivo = arquivo_validado(pasta, AVISO_DO_MES)
     anterior = arquivo.read_text(encoding="utf-8-sig").rstrip() if arquivo.exists() else ""
-    corpo = "\n".join(linhas)
-    if anterior.endswith(corpo):
+    if set(linhas[1:]) <= set(anterior.rpartition("\n\nEm ")[2].splitlines()):  # depois da queda pode faltar só um dos arquivos
         return
     cabecalho = (
         f"Aviso do Sistema: NFS-e de {_mes(competencia)}\n\n"
-        "Este mês mudou no Portal Nacional depois da entrega. O robô refez o lote e a planilha de retenções que já existiam na pasta.\n"
-        "Se você já importou este mês, confira no seu sistema contábil as notas listadas abaixo.\n\n"
-        f"O XML e o PDF separados de uma nota que saiu continuam em {PASTA_EMITIDAS} ou {PASTA_RECEBIDAS}. Não importe esses arquivos.\n"
-        "Os de uma nota que entrou chegam quando você pedir o mês de novo.\n"
+        "O conteúdo deste mês mudou depois da entrega. Cada registro abaixo diz quais arquivos o robô refaz e quais notas mudaram.\n"
+        "Se você já importou este mês, confira essas notas no seu sistema contábil.\n"
+        "Este aviso pode chegar antes dos arquivos. Antes de importar, confira se eles já estão de acordo com o último registro.\n\n"
+        "O XML e o PDF separados de uma nota que saiu podem continuar na pasta. Não importe esses arquivos.\n"
+        "Se faltarem o XML e o PDF separados de uma nota que entrou, peça o mês de novo.\n"
         "Se alguém alterou o lote ou a planilha no Drive, o robô não troca o arquivo. Nesse caso, fale com a LotiVisse.")
-    texto = f"{anterior or cabecalho}\n\nEm {datetime.now():%d/%m/%Y, às %H:%M}\n{corpo}\n"
+    texto = f"{anterior or cabecalho}\n\nEm {datetime.now():%d/%m/%Y, às %H:%M}\n" + "\n".join(linhas) + "\n"
     publicar(arquivo, lambda temporario: temporario.write_text(texto, encoding="utf-8"))
 
 
-def _refazer_entregues(acervo: Acervo, empresa: Path, nome: str, publicar, confirmar_reserva):
+def _refazer_entregues(acervo: Acervo, empresa: Path, nome: str, pedida: str, historico: Historico, publicar, confirmar_reserva) -> list[str]:
     """Compara o que já foi entregue com o acervo inteiro, e não com o que chegou agora: se o robô cair depois de avançar o NSU, o
-    próximo pedido ainda percebe. Só refaz o que existe na pasta ou o que já foi pedido e saiu sem notas."""
-    indice = acervo.cache.indice
-    pedidos = indice.get("pedidos", {})
+    próximo pedido ainda percebe. Só refaz o que existe na pasta ou o que foi pedido e saiu sem notas. Devolve os meses que mudaram
+    e não puderam ser refeitos."""
+    indice, nao_refeitos = acervo.cache.indice, []
     meses = {f"{m[2]}-{m[1]}" if m[1] else m[3] for p in empresa.iterdir()
              if (m := re.fullmatch(r"(0[1-9]|1[0-2])([0-9]{4})|([0-9]{4}-(?:0[1-9]|1[0-2]))", p.name)) and p.is_dir()}
+    meses |= historico.sem_notas.keys() & {n.competencia for n, _ in acervo.notas.values()}
     for competencia in sorted(meses):
+        vazios = historico.sem_notas.get(competencia, {})
         try:
             pasta = pasta_da_competencia(empresa, competencia)
             mudancas = [d for d in _derivados(acervo, pasta, competencia, nome)
-                        if d.mudou and (d.arquivo.exists() or d.nome in pedidos.get(competencia, ()))]
+                        if d.mudou and (d.arquivo.exists() or SERVICO_DO_ARQUIVO[d.nome] in vazios)]
         except IdentidadeArmazenamentoInvalida as erro:
             log.warning("NFS-e de %s não conferida: %s", _mes(competencia), erro)
+            nao_refeitos.append(competencia)
             continue
         if not mudancas:
             continue
-        antes = set().union(*(d.antes for d in mudancas))
-        if perdidas := antes - acervo.notas.keys():
-            log.warning("NFS-e de %s não refeita: %d nota(s) do que já foi entregue não está no acervo.", _mes(competencia), len(perdidas))
-            continue
-        if confirmar_reserva is not None:
-            confirmar_reserva(forcar=True)
         sairam = set().union(*(d.antes - d.chaves for d in mudancas))
         entraram = set().union(*(d.chaves - d.antes for d in mudancas))
+        if perdidas := sairam - acervo.notas.keys():
+            log.warning("NFS-e de %s não refeita: %d nota(s) do que já foi entregue não está no acervo.", _mes(competencia), len(perdidas))
+            nao_refeitos.append(competencia)
+            continue
+        if competencia == pedida and not sairam and all(
+                (datetime.fromtimestamp(d.arquivo.stat().st_mtime) if d.arquivo.exists() else vazios[SERVICO_DO_ARQUIVO[d.nome]])
+                .strftime("%Y-%m") <= competencia for d in mudancas):
+            continue  # pedido de novo depois de uma entrega feita com o mês ainda aberto: nota nova é o esperado
+        if confirmar_reserva is not None:
+            confirmar_reserva(forcar=True)
         pendente = indice.setdefault("refeitos", {}).get(competencia, {"sairam": [], "entraram": []})
         indice["refeitos"][competencia] = {"sairam": sorted({*pendente["sairam"], *sairam} - entraram),
                                            "entraram": sorted({*pendente["entraram"], *entraram} - sairam)}
@@ -740,23 +768,21 @@ def _refazer_entregues(acervo: Acervo, empresa: Path, nome: str, publicar, confi
         for derivado in mudancas:
             publicar(derivado.arquivo, derivado.escrever)
         log.info("   NFS-e de %s refeita: %d nota(s) saíram e %d entraram.", _mes(competencia), len(sairam), len(entraram))
+    return nao_refeitos
 
 
-def confirmar_aceito(destino: str | Path, contexto: ContextoArmazenamento, refeitos: dict, receitas: list[dict]):
-    """O portal gravou o resultado: os meses refeitos já foram avisados e o faturamento já está no banco."""
+def confirmar_aceito(destino: str | Path, contexto: ContextoArmazenamento, refeitos: dict):
+    """O portal gravou o resultado: os meses refeitos já foram avisados."""
     with abrir_empresa(destino, contexto):
         cache = Cache(area_do_contexto(destino, "_cache", contexto.tipo_contexto, contexto.contexto_id, contexto.documento))
-        pendentes = cache.indice.get("refeitos", {})
-        cache.indice["refeitos"] = {m: v for m, v in pendentes.items() if refeitos.get(m) != v}
-        cache.indice["receitas"] = {**cache.indice.get("receitas", {}),
-                                    **{r["competencia"]: [r["valor"], r["quantidade"]] for r in receitas}}
+        cache.indice["refeitos"] = {m: v for m, v in cache.indice.get("refeitos", {}).items() if refeitos.get(m) != v}
         cache.salvar()
 
 
 def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, competencia: str,
                        destino: str | Path, *, pdf: bool = True, com_emitidas: bool = True,
                        com_recebidas: bool = True, relatorio: bool = True, atualizar: bool = True,
-                       confirmar_reserva=None) -> ResultadoNfse:
+                       historico: Historico | None = None, confirmar_reserva=None) -> ResultadoNfse:
     """Coleta, documentos e faturamento compartilham a trava da identidade consultada."""
     if (contexto.origem, contexto.tipo_documento) != ("nfse_nacional", "cnpj"):
         raise ErroADN("A NFS-e exige o contexto do CNPJ consultado.")
@@ -783,8 +809,9 @@ def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, com
                 pass
             res.novos_documentos = atualizar_cache(cliente, cache, confirmar_reserva=confirmar_reserva)
         acervo = Acervo(cache, cnpj)
+        historico = historico or Historico()
         if atualizar:
-            _refazer_entregues(acervo, empresa, contexto.nome, publicar, confirmar_reserva)
+            res.nao_refeitos = _refazer_entregues(acervo, empresa, contexto.nome, competencia, historico, publicar, confirmar_reserva)
         emitidas_mes, recebidas_mes, res.canceladas = acervo.do_mes(competencia)
         emitidas = emitidas_mes if com_emitidas else []
         recebidas = recebidas_mes if com_recebidas else []
@@ -825,6 +852,9 @@ def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, com
             existe = derivado.arquivo.exists()
             if not pedidos[derivado.nome] or not (derivado.notas or existe):
                 continue
+            if perdidas := derivado.antes - acervo.notas.keys():
+                raise ErroADN(f"O Portal Nacional não devolveu {len(perdidas)} nota(s) que o escritório já tinha recebido de "
+                              f"{_mes(competencia)}. Os arquivos entregues foram mantidos. Fale com a LotiVisse.")
             if derivado.mudou or not existe:
                 publicar(derivado.arquivo, derivado.escrever)
             if derivado.nome == PLANILHA:
@@ -833,15 +863,9 @@ def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, com
                 res.lotes.append(derivado.arquivo)
         res.resumo_mei = acervo.receita(competencia)
         res.detectado_mei = acervo.emitiu_como_mei()
-        aceitas = cache.indice.get("receitas", {})
-        todas = (acervo.receita(m) for m in sorted({n.competencia for n, _ in acervo.notas.values()}))
-        res.receitas = [r for r in todas if aceitas.get(r["competencia"]) != [r["valor"], r["quantidade"]]]
+        atuais = (acervo.receita(m) for m in sorted(historico.receitas.keys() - set(res.nao_refeitos)))
+        res.receitas = [r for r in atuais if historico.receitas[r["competencia"][:7]] != (r["valor"], r["quantidade"])]
         res.refeitos = {m: dict(v) for m, v in sorted(cache.indice.get("refeitos", {}).items())}
-        ja_pedidos = cache.indice.setdefault("pedidos", {})
-        nomes = sorted({*ja_pedidos.get(competencia, ()), *(nome for nome, pedido in pedidos.items() if pedido)})
-        if ja_pedidos.get(competencia) != nomes:
-            ja_pedidos[competencia] = nomes
-            cache.salvar()
         return res
 
 

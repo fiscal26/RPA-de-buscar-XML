@@ -135,7 +135,7 @@ def atualizar(raiz: Path, remoto: str, exclusoes: Path, config: Path) -> int:
     iniciais = _registros(diag, fora)
     todos = {relativo for arquivos in iniciais.values() for relativo in arquivos}
     confirmados = {c: v for c, v in _ler_confirmados(registro_drive, remoto).items() if c in todos}
-    recusados = {c: v for c, v in _ler_recusados(registro_drive, remoto).items() if c in todos}
+    recusados = {c: v for c, v in _ler_recusados(registro_drive, remoto).items() if c in todos and (raiz / c).exists()}
     falhou = parados = 0
     orgs = sorted(iniciais)
     inicio = _ciclo() % len(orgs) if orgs else 0  # rodízio: escritório com problema fixo não fica sempre na frente

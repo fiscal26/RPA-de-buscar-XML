@@ -7772,7 +7772,7 @@ notify pgrst, 'reload schema';
 commit;
 
 -- PO-78-39 e PO-78-40: a NFS-e cancelada ou atrasada de um mês já consultado corrige também o faturamento registrado dele.
--- Aplicar antes de atualizar o robô: ele dá o mês por corrigido quando o banco aceita o resultado.
+-- Robô novo com banco sem esta migração: a correção é ignorada e volta a ser enviada em cada pedido até entrar aqui.
 begin;
 
 create or replace function public.xml_mei_nfse_da_tarefa() returns trigger

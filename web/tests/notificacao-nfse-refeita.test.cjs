@@ -63,13 +63,25 @@ test('some depois de 30 dias, e dado inesperado não derruba o sino', async () =
   }
 });
 
+test('mês que o robô não pôde refazer: só a LotiVisse vê, e some quando um pedido mais novo confere tudo', async () => {
+  const t = (id, meses) => tarefa([], { id, detalhes: { mei_nfse: { meses: [] }, ...(meses && { nfse_nao_refeitos: { meses } }) } });
+  const ver = async (tarefas, admin = true) => (await carregarNotificacoes(cliente({ xml_tarefas: tarefas }), admin)).filter((n) => n.id.startsWith('nfse-nao-refeita:'));
+  const [n, ...resto] = await ver([t('2', ['2026-08', '2026-09']), t('1', ['2026-08'])]);
+  assert.equal(resto.length, 0);
+  assert.match(n.texto, /^08\/2026, 09\/2026: .* Só o administrador vê este aviso\.$/);
+  assert.equal((await ver([t('2', ['2026-09'])], false)).length, 0);
+  assert.equal((await ver([t('2'), t('1', ['2026-09'])])).length, 0);
+  const semConferir = tarefa([], { id: '3', status: 'fora_do_ar', detalhes: {} });
+  assert.equal((await ver([semConferir, t('1', ['2026-09'])])).length, 1, 'pedido que não chegou a conferir não apaga o aviso');
+});
+
 test('arquivo que o robô não pôde trocar no Drive: só a LotiVisse vê, com quantidade, data e lugar', async () => {
   const robo = { id: 'vps', ultimo_sinal: new Date().toISOString(),
     info: { drive_recusados: { quantidade: 2, desde: '2026-12-27T12:00:00+00:00', exemplos: ['org_1--Escritório/cnpj_1--Loja/092026/NFS-e Emitidas 092026.xml'] } } };
   const ver = async (info, admin) => (await carregarNotificacoes(cliente({ xml_robos: [{ ...robo, info }] }), admin)).filter((n) => n.id.startsWith('drive-recusados:'));
   const [n] = await ver(robo.info, true);
   assert.equal(n.titulo, '2 arquivos não foram atualizados no Drive');
-  assert.match(n.texto, /alterou.*NFS-e Emitidas 092026\.xml.*Só o administrador vê este aviso\.$/);
+  assert.match(n.texto, /versão que o robô não reconhece.*NFS-e Emitidas 092026\.xml.*Só o administrador vê este aviso\.$/);
   assert.equal((await ver(robo.info, false)).length, 0);
   assert.equal((await ver({}, true)).length, 0);
   assert.equal((await ver({ drive_recusados: { quantidade: 'x' } }, true)).length, 0);

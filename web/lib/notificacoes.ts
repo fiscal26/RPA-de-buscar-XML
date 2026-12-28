@@ -141,6 +141,25 @@ function avisosNfseRefeita(tarefas: (TarefaComConferencia & { id: string })[]): 
   });
 }
 
+/** O mês mudou e o robô não pôde refazer (o Portal Nacional não devolveu tudo, ou há duas pastas do mês): só a LotiVisse resolve. */
+function avisosNfseNaoRefeita(tarefas: (TarefaComConferencia & { id: string })[]): Notificacao[] {
+  const vistos = new Set<string>();
+  return tarefas.flatMap((t) => {
+    const lidos = (t.detalhes as { nfse_nao_refeitos?: { meses?: unknown } } | null)?.nfse_nao_refeitos?.meses;
+    const meses = (Array.isArray(lidos) ? lidos : []).filter((m): m is string => typeof m === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(m));
+    const empresa = `${t.org_id}:${t.ie}`;
+    const conferiu = Boolean((t.detalhes as { mei_nfse?: unknown } | null)?.mei_nfse);
+    if (!conferiu || vistos.has(empresa)) return [];
+    vistos.add(empresa);  // o pedido mais recente já conferiu todos os meses
+    if (!meses.length) return [];
+    return [{ id: `nfse-nao-refeita:${empresa}:${meses.join()}`, tipo: "robo" as const, gravidade: "alerta" as const,
+      titulo: `NFS-e de ${t.nome || "Empresa"} não pôde ser atualizada`,
+      texto: `${meses.map(competenciaBR).join(", ")}: o robô não conseguiu conferir ou refazer o que já foi entregue. Os arquivos foram mantidos. `
+        + "Confira a pasta da empresa no servidor. Só o administrador vê este aviso.",
+      link: `/painel/agendamentos/${encodeURIComponent(t.agendamento_id)}`, quando: t.concluido_em ?? t.criado_em }];
+  });
+}
+
 /** Entrega na pasta de cada empresa: pedidos parados por falta de pasta e notas à espera da versão que vale. */
 function avisosPastas(bloqueadas: PastaEmpresa[], conferencias: ConferenciaResumo[], admin: boolean): Notificacao[] {
   const agrupar = <T,>(linhas: T[], chave: (x: T) => string) => {
@@ -206,6 +225,7 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
   const lista: Notificacao[] = [...lembretesMei, ...avisosPastas(bloqueadas ?? [], conferenciasPasta ?? [], admin),
     ...avisosConferenciaXml(recorteConferencias as TarefaComConferencia[], notasTratadas(conferenciasPasta ?? []), mostrados),
     ...avisosNfseRefeita((tarefas ?? []).filter((t) => t.status !== "cancelado")),
+    ...(admin ? avisosNfseNaoRefeita(tarefas ?? []) : []),
     ...avisosPdf((tarefas ?? []).filter((t) => t.status !== "cancelado") as unknown as TarefaComPdf[], mostrados)];
   if (erroConferencias || (conferencias?.length ?? 0) > LIMITE_CONFERENCIAS) {
     lista.push({ id: "xml-conferencia:consulta-parcial", tipo: "acao", gravidade: "alerta",
@@ -319,7 +339,7 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
         const lugares = Array.isArray(recusados.exemplos) ? recusados.exemplos.join("; ") : "";
         lista.push({ id: `drive-recusados:${agente.id}:${recusados.desde}:${n}`, tipo: "robo", gravidade: "alerta",
           titulo: n === 1 ? "1 arquivo não foi atualizado no Drive" : `${n} arquivos não foram atualizados no Drive`,
-          texto: `Desde ${dataHoraBR(recusados.desde)}. Alguém alterou a cópia que está no Drive, e o robô não a substitui. Combine com o escritório retirar ou renomear essa cópia: `
+          texto: `Desde ${dataHoraBR(recusados.desde)}. O Drive tem uma versão que o robô não reconhece, provavelmente alterada pelo escritório, e ele não a substitui. Combine retirar ou renomear essa cópia: `
             + `a atual vai no envio seguinte, se tiver até 35 dias. Onde: ${lugares}. Só o administrador vê este aviso.`,
           link: "/painel/agendamentos", quando: recusados.desde });
       }

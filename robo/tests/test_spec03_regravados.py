@@ -128,6 +128,12 @@ def test_lotivisse_fica_sabendo_do_arquivo_que_o_robo_nao_pode_trocar(amb):
     assert visto["quantidade"] == 1 and visto["exemplos"][0].endswith(f"092026/{lote.name}") and visto["exemplos"][0].startswith("org_")
     _codigos(amb)
     assert drive_regravados.recusados_no_drive(amb.raiz) == visto, "a data é a do primeiro ciclo"
+    atual = (amb.raiz / lote).read_bytes()
+    (amb.raiz / lote).unlink()  # saiu do servidor: não há mais o que atualizar
+    _codigos(amb)
+    assert drive_regravados.recusados_no_drive(amb.raiz) is None
+    (amb.raiz / lote).write_bytes(atual)
+    _envelhecer(amb.raiz / lote)
     (amb.destino / lote).unlink()  # o escritório retira a cópia alterada e a cópia periódica leva a atual
     _codigos(amb)
     _codigos(amb)

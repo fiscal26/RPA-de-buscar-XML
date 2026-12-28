@@ -17,7 +17,7 @@ def _robo_nfse(monkeypatch, aceita_andamento, aceita_final):
     confirmadas = []
     monkeypatch.setattr(robo_xml, "executar_nfse", lambda *a, **k: robo_xml.Resultado("concluido", "ok"))
     portal = SimpleNamespace(atualizar_tarefa_reservada=lambda t, d: aceita_andamento,
-                             meses_nfse_consultados=lambda *a, **k: [],
+                             meses_nfse_consultados=lambda *a, **k: [], historico_nfse=lambda *a, **k: None,
                              confirmar_parada=lambda t: confirmadas.append(t["id"]))
     robo = SimpleNamespace(portal=portal, cfg={}, privada=None, parar=False, _finalizar=lambda t, r: aceita_final)
     robo_xml.Robo._uma_nfse(robo, dict(NFSE))

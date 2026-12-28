@@ -82,7 +82,7 @@ class Resultado:
     entrega: dict[str, dict[str, str]] = field(default_factory=dict)
     gravados: dict[str, dict[str, str]] = field(default_factory=dict)  # tudo o que o pedido guardou, até de serviço com erro
     caixa_ocupada: bool = False      # nada foi consultado: no portal, a tarefa volta à fila
-    nfse_a_confirmar: dict = field(default_factory=dict)  # o que o acervo da NFS-e esquece quando o portal aceitar o resultado
+    nfse_refeitos: dict = field(default_factory=dict)  # meses de NFS-e já avisados, quando o portal aceitar o resultado
 
 
 CAIXA_OCUPADA = "A caixa ATF está ocupada para este login. A consulta não foi enviada."
@@ -1204,6 +1204,26 @@ class Portal:
             "and": f"(competencia.gte.{ano}-01-01,competencia.lte.{competencia[:7]}-01)"}).json()
         return [m["competencia"][:7] for m in meses]
 
+    def historico_nfse(self, cnpj: str, *, org_id: str):
+        """O que já foi entregue e registrado: faturamento de cada mês e serviço pedido que saiu sem notas (PO-78-39 e 40)."""
+        import nfse
+        meses = self._r("GET", "/rest/v1/xml_mei_nfse_meses", params={
+            "select": "competencia,valor,quantidade", "org_id": f"eq.{org_id}", "cnpj": f"eq.{cnpj}"}).json()
+        pedidos = self._r("GET", "/rest/v1/xml_agendamentos", params={
+            "select": "competencia,xml_tarefas!inner(concluido_em,tipos," + ",".join(
+                f"{s}:detalhes->{s}->sem_notas" for s in nfse.SERVICO_DO_ARQUIVO.values()) + ")",
+            "org_id": f"eq.{org_id}", "origem": "eq.nfse", "xml_tarefas.ie": f"eq.{cnpj}",
+            "xml_tarefas.status": "in.(concluido,sem_notas)"}).json()
+        historico = nfse.Historico({m["competencia"][:7]: (float(m["valor"]), m["quantidade"]) for m in meses})
+        tarefas = [(t, p["competencia"][:7]) for p in pedidos for t in p["xml_tarefas"] if t["concluido_em"]]
+        for t, mes in sorted(tarefas, key=lambda x: x[0]["concluido_em"]):
+            for servico in nfse.SERVICO_DO_ARQUIVO.values():
+                if t[servico]:
+                    historico.sem_notas.setdefault(mes, {})[servico] = datetime.fromisoformat(t["concluido_em"]).astimezone()
+                elif servico in t["tipos"]:  # pedido de novo e com notas: vale o arquivo da pasta
+                    historico.sem_notas.get(mes, {}).pop(servico, None)
+        return historico
+
     def atualizar_tarefa_reservada(self, tarefa: dict, campos: dict) -> bool:
         if not tarefa.get("tentativa_id"):
             raise ReservaTarefaPerdida("A fila não informou o identificador da tentativa.")
@@ -1774,7 +1794,8 @@ class Robo:
                 raise ReservaTarefaPerdida
             contexto = contexto_nfse(t)
             t = {**t, "meses_consultados": self.portal.meses_nfse_consultados(
-                t["id"], contexto.documento, str(t["data_inicio"]), org_id=contexto.contexto_id)}
+                t["id"], contexto.documento, str(t["data_inicio"]), org_id=contexto.contexto_id),
+                "historico": self.portal.historico_nfse(contexto.documento, org_id=contexto.contexto_id)}
             r = executar_nfse(self.cfg, t, self.privada, confirmar_reserva=confirmar_reserva)
         except ArmazenamentoOcupado:
             if self.portal.devolver_tarefa_reservada(t):
@@ -2159,10 +2180,10 @@ def _texto_dos_refeitos(meses: list[dict]) -> str:
 def confirmar_nfse(cfg: dict, t: dict, r: Resultado):
     """Depois que o portal aceitou o resultado. Se falhar, o próximo pedido só repete a mensagem."""
     import nfse
-    if not r.nfse_a_confirmar:
+    if not r.nfse_refeitos:
         return
     try:
-        nfse.confirmar_aceito(cfg["pastas"]["destino"], contexto_nfse(t), **r.nfse_a_confirmar)
+        nfse.confirmar_aceito(cfg["pastas"]["destino"], contexto_nfse(t), r.nfse_refeitos)
     except (ArmazenamentoOcupado, IdentidadeArmazenamentoInvalida, OSError, nfse.ErroADN) as erro:
         log.warning("   NFS-e %s: aviso de mês refeito fica pendente e será repetido: %s", t.get("nome"), erro)
 
@@ -2214,7 +2235,7 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
             if confirmar_reserva is not None:
                 opcoes["confirmar_reserva"] = confirmar_reserva
             anteriores = nfse.meses_sem_busca(competencia, t.get("meses_consultados") or [])
-            r = nfse.baixar_competencia(cliente, contexto, competencia, destino, **opcoes)
+            r = nfse.baixar_competencia(cliente, contexto, competencia, destino, historico=t.get("historico"), **opcoes)
             # O cache contém emitidas mesmo se o usuário escolheu só salvar as recebidas.
             meses_mei.append(r.resumo_mei)
             # MEI (cadastrado como MEI na SEFAZ ou que emite NFS-e como MEI) que ainda não tinha o ano: os meses de
@@ -2253,7 +2274,7 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
     detalhes, partes = {}, []
     detalhes["mei_nfse"] = {"meses": meses_mei, "detectado_no_xml": r.detectado_mei}
     consultados = {m["competencia"] for m in meses_mei}
-    if outros := [m for m in r.receitas if m["competencia"] not in consultados]:  # o banco corrige só o mês que já tem registro
+    if outros := [m for m in r.receitas if m["competencia"] not in consultados]:
         detalhes["mei_nfse"]["refeitos"] = outros
     for tipo, notas, rotulo in (("nfse_emitidas", r.emitidas, "emitida"), ("nfse_recebidas", r.recebidas, "recebida")):
         if tipo in tipos:
@@ -2278,6 +2299,8 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
         detalhes["nfse_refeitos"] = {"meses": meses}
         servico = detalhes[next(tipo for tipo in tipos if tipo in detalhes)]
         servico["mensagem"] = f"{servico['mensagem']}. {_texto_dos_refeitos(meses)}"
+    if r.nao_refeitos:
+        detalhes["nfse_nao_refeitos"] = {"meses": r.nao_refeitos}  # aparece no sino da LotiVisse
     if r.canceladas:
         partes.append(f"{r.canceladas} cancelada(s) fora")
     if meses_extra:
@@ -2285,7 +2308,7 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
     pasta = r.pasta.parent.relative_to(Path(destino).resolve()).as_posix() if r.pasta else ""
     return Resultado("concluido" if total else "sem_notas", "NFS-e: " + ", ".join(partes) if partes else "NFS-e: nada a baixar",
                      qtd_xml=total, detalhes=detalhes, pasta=pasta,
-                     nfse_a_confirmar={"refeitos": r.refeitos, "receitas": [*r.receitas, *meses_mei]})
+                     nfse_refeitos=r.refeitos)
 
 
 ESPERA_CNPJ_RECEBIDAS_SEGUNDOS = 10 * 60  # espera da vez de um CNPJ consultado noutro escritório

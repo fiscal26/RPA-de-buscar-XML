@@ -1,6 +1,8 @@
 """PO-78-39 e PO-78-40: a NFS-e de um mês já entregue mudou (cancelamento ou nota atrasada). O lote e a planilha são refeitos e
 o escritório é avisado, mesmo que o pedido seja de outro mês e mesmo que o robô caia no caminho."""
+import os
 import re
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -33,12 +35,22 @@ def evento(nsu, chave, codigo="e101101", substituta=""):
 class Escritorio:
     def __init__(self, cfg, chaves):
         self.cfg, self.chaves, self.raiz = cfg, chaves, Path(cfg["pastas"]["destino"])
+        self.faturamento, self.sem_notas = {}, {}  # o que o banco guarda
 
-    def pedir(self, mes, docs, tipos=TODOS, aceito=True, **campos):
-        t = {**tarefa(self.chaves, list(tipos)), "data_inicio": f"{mes}-01", "data_fim": f"{mes}-28", **campos}
+    def historico(self):
+        return nfse.Historico(dict(self.faturamento), {m: dict(v) for m, v in self.sem_notas.items()})
+
+    def pedir(self, mes, docs, tipos=TODOS, aceito=True, status=("concluido", "sem_notas"), em=datetime(2026, 12, 1), **campos):
+        t = {**tarefa(self.chaves, list(tipos)), "data_inicio": f"{mes}-01", "data_fim": f"{mes}-28", "historico": self.historico(), **campos}
         r = robo_xml.executar_nfse(self.cfg, t, self.chaves[0], sessao_falsa=PortalFalso(docs))
-        assert r.status in ("concluido", "sem_notas"), r.mensagem
-        if aceito:
+        assert r.status in status, r.mensagem
+        if aceito and r.status != "erro":
+            mei = r.detalhes["mei_nfse"]
+            for m in [*mei["meses"], *(x for x in mei.get("refeitos", []) if x["competencia"][:7] in self.faturamento)]:
+                self.faturamento[m["competencia"][:7]] = (m["valor"], m["quantidade"])
+            for servico in tipos:
+                if r.detalhes.get(servico, {}).get("sem_notas"):
+                    self.sem_notas.setdefault(mes, {})[servico] = em
             robo_xml.confirmar_nfse(self.cfg, t, r)
         return r
 
@@ -214,6 +226,15 @@ def test_confirmar_com_a_pasta_ocupada_so_repete_a_mensagem(esc, monkeypatch):
     assert "nfse_refeitos" in esc.pedir("2026-10", []).detalhes
 
 
+def test_faturamento_registrado_e_comparado_com_o_banco(esc):
+    """Volta de versão, banco sem a migração ou resultado recusado: enquanto o banco estiver diferente, a correção vai de novo."""
+    esc.pedir("2026-09", SETEMBRO)
+    esc.pedir("2026-10", [])
+    esc.faturamento["2026-09"] = (300.0, 1)  # gravado por outra versão do robô
+    assert esc.pedir("2026-10", []).detalhes["mei_nfse"]["refeitos"] == [{"competencia": "2026-09-01", "valor": 1300.0, "quantidade": 2}]
+    assert "refeitos" not in esc.pedir("2026-10", []).detalhes["mei_nfse"]
+
+
 def test_faturamento_de_mes_ja_consultado_vai_so_quando_muda(esc):
     r = esc.pedir("2026-09", SETEMBRO, tipos=["nfse_recebidas"])
     assert r.detalhes["mei_nfse"]["meses"][0]["valor"] == 1300.0 and "refeitos" not in r.detalhes["mei_nfse"]
@@ -223,13 +244,87 @@ def test_faturamento_de_mes_ja_consultado_vai_so_quando_muda(esc):
     assert "refeitos" not in esc.pedir("2026-10", []).detalhes["mei_nfse"]
 
 
-def test_acervo_que_perdeu_notas_nao_encolhe_mes_entregue(esc, caplog):
+@pytest.mark.parametrize("mes", ["2026-09", "2026-10"])
+def test_acervo_que_perdeu_notas_nao_encolhe_mes_entregue(esc, caplog, mes):
     esc.pedir("2026-09", SETEMBRO)
+    esc.pedir("2026-08", [])
+    antes = {k: v for k, v in esc.retrato().items() if "NFS-e Emitidas/" not in k}
     cache = area_do_contexto(esc.raiz, "_cache", "portal", ORG, DONO)
     for arq in cache.iterdir():
         arq.unlink()
-    esc.pedir("2026-10", [SETEMBRO[0]])
-    assert esc.lote("2026-09") == [C1, C2] and not esc.aviso("2026-09") and "não está no acervo" in caplog.text
+    r = esc.pedir(mes, [SETEMBRO[0]], status=["erro"] if mes == "2026-09" else ["sem_notas"])
+    assert {k: v for k, v in esc.retrato().items() if "NFS-e Emitidas/" not in k} == antes and "não está no acervo" in caplog.text
+    if mes == "2026-09":  # o mês pedido para com o motivo, em vez de sair menor
+        assert "não devolveu 1 nota(s)" in r.detalhes["nfse_emitidas"]["mensagem"] and "09/2026" in r.mensagem
+    else:  # o outro pedido segue; a LotiVisse fica sabendo e o faturamento não encolhe
+        assert r.detalhes["nfse_nao_refeitos"] == {"meses": ["2026-09"]} and "refeitos" not in r.detalhes["mei_nfse"]
+
+
+def test_mes_aberto_pedido_de_novo_nao_avisa_nota_nova_mas_avisa_a_que_saiu(esc):
+    esc.pedir("2026-09", SETEMBRO[:1])
+    esc.pedir("2026-08", [], em=datetime(2026, 8, 20))
+    durante = datetime(2026, 9, 15).timestamp()
+    for arq in esc.arquivo("2026-09", "NFS-e Emitidas 092026.xml").parent.iterdir():
+        os.utime(arq, (durante, durante))
+    r = esc.pedir("2026-09", SETEMBRO[1:])
+    assert esc.lote("2026-09") == [C1, C2] == esc.planilha("2026-09") and "nfse_refeitos" not in r.detalhes and not esc.aviso("2026-09")
+    r = esc.pedir("2026-08", [nota(3, C3, "3", mes="2026-08")])
+    assert esc.lote("2026-08") == [C3] and "nfse_refeitos" not in r.detalhes
+    # agora os dois foram entregues com o mês encerrado: qualquer mudança avisa
+    esc.pedir("2026-09", [evento(4, C1)])
+    assert "saiu a nota 1" in esc.aviso("2026-09")
+
+
+def test_mes_aberto_que_muda_no_pedido_de_outro_mes_avisa(esc):
+    esc.pedir("2026-09", SETEMBRO[:1])
+    durante = datetime(2026, 9, 15).timestamp()
+    for arq in esc.arquivo("2026-09", "NFS-e Emitidas 092026.xml").parent.iterdir():
+        os.utime(arq, (durante, durante))
+    esc.pedir("2026-10", SETEMBRO[1:])
+    assert "entrou a nota 2" in esc.aviso("2026-09")
+
+
+def test_so_a_planilha_mudou_e_o_aviso_nao_fala_de_lote(esc):
+    esc.pedir("2026-09", SETEMBRO, tipos=["nfse_emitidas", "nfse_retencoes"])
+    esc.pedir("2026-10", [nota(3, C3, "3", recebida=True)])
+    aviso = esc.aviso("2026-09")
+    assert "Arquivos refeitos: Retenções NFS-e 2026-09.xlsx.\n" in aviso and "Recebidas 092026.xml" not in aviso
+
+
+def test_lote_que_sumiu_do_servidor_nao_vira_nota_nova(esc):
+    esc.pedir("2026-09", SETEMBRO)
+    esc.arquivo("2026-09", "NFS-e Emitidas 092026.xml").unlink()
+    r = esc.pedir("2026-10", [])
+    assert "nfse_refeitos" not in r.detalhes and not esc.aviso("2026-09")
+
+
+def test_dado_corrigido_da_mesma_nota_chega_ao_lote_e_a_planilha(esc):
+    esc.pedir("2026-09", SETEMBRO)
+    esc.pedir("2026-10", [nota(3, C1, "1", 5000.0)])
+    wb = load_workbook(esc.arquivo("2026-09", "Retenções NFS-e 2026-09.xlsx"))
+    assert [linha[6] for linha in wb["Emitidas"].iter_rows(min_row=2, max_row=3, values_only=True)] == [5000.0, 300.0]
+    assert b"5000.00" in esc.arquivo("2026-09", "NFS-e Emitidas 092026.xml").read_bytes()
+    assert "Nenhuma nota entrou ou saiu" in esc.aviso("2026-09")
+
+
+def test_historico_vem_do_banco_pelo_escritorio_e_vale_o_pedido_mais_recente(monkeypatch):
+    chamadas = []
+
+    def requisicao(metodo, caminho, *, params):
+        chamadas.append((metodo, params))
+        linha = {"nfse_emitidas": None, "nfse_recebidas": None, "nfse_retencoes": None, "tipos": TODOS}
+        dados = [{"competencia": "2025-12-01", "valor": 10, "quantidade": 1}] if "mei" in caminho else [
+            {"competencia": "2026-09-01", "xml_tarefas": [{**linha, "concluido_em": "2026-10-05T12:00:00+00:00", "nfse_recebidas": True}]},
+            {"competencia": "2026-09-01", "xml_tarefas": [{**linha, "concluido_em": "2026-10-01T12:00:00+00:00", "nfse_emitidas": True, "nfse_recebidas": True}]},
+            {"competencia": "2026-08-01", "xml_tarefas": [{**linha, "concluido_em": None, "nfse_emitidas": True}]}]
+        return type("R", (), {"json": lambda self: dados})()
+
+    portal = robo_xml.Portal("https://example.test", "sb_secret_teste")
+    monkeypatch.setattr(portal, "_r", requisicao)
+    h = portal.historico_nfse(DONO, org_id=ORG)
+    assert h.receitas == {"2025-12": (10.0, 1)}
+    assert {m: list(v) for m, v in h.sem_notas.items()} == {"2026-09": ["nfse_recebidas"]}
+    assert all(p["org_id"] == f"eq.{ORG}" for _, p in chamadas) and chamadas[0][1]["cnpj"] == chamadas[1][1]["xml_tarefas.ie"] == f"eq.{DONO}"
 
 
 def test_suspensao_entre_dois_meses_para_e_o_proximo_pedido_termina(esc):
@@ -262,5 +357,5 @@ def test_muitos_meses_cabem_na_mensagem(esc):
 def test_mes_com_duas_pastas_nao_derruba_o_pedido_de_outro(esc, caplog):
     esc.pedir("2026-09", SETEMBRO)
     (esc.arquivo("2026-09", "NFS-e Emitidas 092026.xml").parent.parent / "2026-09").mkdir()
-    esc.pedir("2026-10", [evento(3, C1)])
-    assert "Dois diretórios" in caplog.text
+    r = esc.pedir("2026-10", [evento(3, C1)])
+    assert "Dois diretórios" in caplog.text and r.detalhes["nfse_nao_refeitos"] == {"meses": ["2026-09"]}
