@@ -46,14 +46,14 @@ Com dados fictícios, um escritório ativo, uma empresa e uma competência da SE
 
 A pasta fica fora dos cinco caminhos que escrevem no Drive em volta da entrega por tarefa. A prova está em `robo/tests/test_spec03_rota_drive.py`, com PostgreSQL e rclone locais e as linhas de `servidor/drive.sh`. Não há tela: a rota muda por SQL, feito pela LotiVisse.
 
-**A rota nova ainda não pode ser ligada, e o banco a recusa.** A entrega por tarefa só leva os XMLs dos pedidos concluídos. `Aviso do Sistema.txt`, `Conferir XML/`, anexo ilegível, certidões, faturas, extrato, omissão, cartão e Dossiê MEI chegam hoje pela cópia periódica e deixariam de chegar. Falta dar entrega própria a eles, com regra para os que são regravados no mesmo nome (passo 4 da ordem no desenho 03). A migração que fizer isso libera `"nova"`.
+**A rota nova existe no banco desde a `20261224180000`, e nenhum escritório está nela.** O publicador da pasta entrega XMLs, avisos, documentos, faturas e Dossiê MEI. Ligar em escritório real depende da homologação e de autorização da PO. As condições antes de `preparando` → `nova` estão no [desenho 03](V1.0.0-SPEC03-DESENHO.md), passo 4.
 
 O que já pode ser feito é o ensaio da parada:
 
 1. `update organizacoes set drive_rotas = '{"sefaz_pb": "preparando"}' where id = '<escritório>';` A partir daqui ninguém escreve nessa pasta: a entrega por tarefa espera, com aviso na tela, e a cópia periódica a deixa de lado no ciclo seguinte do timer. As outras origens continuam.
 2. Esperar um ciclo do timer que **começou** depois do passo 1 e conferir a pasta em `_diagnostico/drive-exclusoes.txt`.
 3. Rodar o diagnóstico abaixo com `--drive`. Sobra em `sem_registro` o que ainda não chegou ao Drive e não tem quem o entregue.
-4. Gravar `null` para voltar ao normal. A cópia periódica só alcança os últimos 35 dias: não ensaiar com escritório suspenso, nem reativar durante o ensaio. Também não usar `mover_zips_antigos.py --mover` sem `--drive`: ele não pergunta a rota.
+4. Gravar `null` para voltar ao normal, só a partir de `preparando`: depois de `nova` não há volta. A cópia periódica só alcança os últimos 35 dias: não ensaiar com escritório suspenso, nem reativar durante o ensaio. Também não usar `mover_zips_antigos.py --mover` sem `--drive`: ele não pergunta a rota.
 
 Com o banco fora do ar, nada é copiado. Robô anterior a esta versão não conhece a rota: atualizar robô e `drive.sh` antes do passo 1 e não voltar de versão com a rota gravada. Não reaplicar sozinha uma migração anterior que recrie `xml_entrega_autorizar`: ela desfaz a pausa.
 

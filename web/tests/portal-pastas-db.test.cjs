@@ -147,6 +147,50 @@ test("inscrição estadual nova: só a LotiVisse passa a pasta da antiga, e só 
   assert.equal(tela[`A${MERCADO}`].entregue, true);
 });
 
+test("o pedido só na fila não está parado; caixa diferente é o mesmo código; reserva vencida não segura o nome", async () => {
+  await db.query(`insert into xml_tarefas(agendamento_id,org_id,ie,nome,status,tipos) values($1,$2,$3,'Loja','pendente','{nfce}')`, [AG, A, LOJA]);
+  assert.equal((await pastas(ANA))[`A${LOJA}`].esperando, 0);
+  assert.equal(await nomear(ANA, PADARIA, "A1", "Padaria"), "ok");
+  assert.equal(await nomear(ANA, MERCADO, "a1", "Mercado"), "codigo_repetido");
+  await um("select xml_publicador_reservar($1)", [A]);
+  assert.equal(await nomear(ANA, PADARIA, "7", "Padaria", "A1-Padaria"), "ocupado");
+  assert.equal(await nomear(ANA, PADARIA, "A1", "Padaria", "A1-Padaria"), "ok", "salvar o mesmo nome não muda nada nem espera o robô");
+  await db.exec("update xml_publicadores set ate = now() - interval '1 second'");
+  assert.equal(await nomear(ANA, PADARIA, "7", "Padaria", "A1-Padaria"), "ok", "o robô que caiu não segura para sempre");
+});
+
+test("a empresa que saiu do cadastro e tem notas na pasta continua na tela", async () => {
+  await nomear(ANA, PADARIA, "7", "Padaria");
+  await comecar(PADARIA);
+  await db.exec(`delete from xml_empresas where org_id='${A}' and ie='${PADARIA}'`);
+  const p = (await pastas(ANA))[`A${PADARIA}`];
+  assert.deepEqual([p.no_cadastro, p.empresa, p.nome_pasta, p.entregue], [false, "Padaria", "7-Padaria", true]);
+});
+
+test("a escolha de uma empresa não vale para a outra que tem a mesma nota", async () => {
+  await nomear(ANA, PADARIA, "7", "Padaria");
+  await nomear(ANA, MERCADO, "8", "Mercado");
+  for (const ie of [PADARIA, MERCADO]) await comecar(ie);
+  await db.query(`insert into xml_pasta_conferencias(pasta_id,competencia,item,versoes) select id,$1,'nota:1','[{"versao":"a"},{"versao":"b"}]' from xml_pastas_entrega`, [MES]);
+  const pasta = await um("select id from xml_pastas_entrega where ie=$1", [PADARIA]);
+  assert.equal((await como(ADM, "select xml_pasta_escolher_versao($1,$2,'nota:1','b','{a,b}','') r", [pasta, MES]))[0].r, true);
+  const decididas = (ie) => um("select xml_conferencias_decididas($1,$2,$3)", [A, ie, MES]);
+  assert.deepEqual([(await decididas(PADARIA))["nota:1"].vale, await decididas(MERCADO)], ["b", {}]);
+});
+
+test("a escolha só troca outra que a pessoa viu na tela", async () => {
+  await nomear(ANA, PADARIA, "7", "Padaria");
+  await comecar(PADARIA);
+  const pasta = await um("select id from xml_pastas_entrega");
+  await db.query(`insert into xml_pasta_conferencias(pasta_id,competencia,item,versoes) values($1,$2,'nota:1','[{"versao":"a"},{"versao":"b"}]')`, [pasta, MES]);
+  const escolher = async (versao, visto) => (await como(ADM, "select xml_pasta_escolher_versao($1,$2,'nota:1',$3,'{a,b}',$4) r", [pasta, MES, versao, visto]))[0].r;
+  assert.equal(await escolher("a", "b"), false, "a escolha que a tela mostrava não existe mais");
+  assert.equal(await escolher("a", ""), true);
+  assert.equal(await escolher("b", ""), false, "outra pessoa escolheu antes");
+  assert.equal(await um("select vale from xml_pasta_conferencias"), "a");
+  assert.equal(await escolher("b", "a"), true, "quem viu a escolha pode mudar");
+});
+
 test("só a LotiVisse escolhe, entre as versões que viu e que ainda existem", async () => {
   await nomear(ANA, PADARIA, "7", "Padaria");
   await comecar(PADARIA);
@@ -196,6 +240,15 @@ test("só a LotiVisse escolhe, entre as versões que viu e que ainda existem", a
   assert.equal(await escolher(ADM, "a", ["a", "b"]), true);
   assert.equal((await decididas())["nota:1"].vale, "a");
   assert.deepEqual(await um("select xml_conferencias_decididas($1,$2,$3)", [B, PADARIA, MES]), {}, "a mesma inscrição em outro escritório");
+});
+
+test("a pasta que já existia antes da migração não ganha data de confirmação inventada", async () => {
+  await nomear(ANA, PADARIA, "7", "Padaria");
+  await db.exec("alter table xml_pastas_entrega drop column confirmada_em");
+  await db.exec(fs.readFileSync(require.resolve("../supabase/migrations/20261228100000_portal_pastas.sql"), "utf8"));
+  assert.equal(await nomear(ANA, MERCADO, "8", "Mercado"), "ok");
+  const tela = await pastas(ANA);
+  assert.deepEqual([tela[`A${PADARIA}`].confirmada_em, tela[`A${MERCADO}`].confirmada_em instanceof Date], [null, true]);
 });
 
 test("quem é da LotiVisse e não tem nome no perfil não mostra o e-mail ao escritório", async () => {

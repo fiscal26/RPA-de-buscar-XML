@@ -17,7 +17,7 @@ export default function Escolher({ c, versao, nome, nota }: { c: Conferencia; ve
   if (escolhida) return <span ref={selo} tabIndex={-1} className="status st-ok">Vale esta</span>;
   return <form action={acao}>
     <input type="hidden" name="pasta" value={c.pasta_id} /><input type="hidden" name="competencia" value={c.competencia} />
-    <input type="hidden" name="item" value={c.item} /><input type="hidden" name="versao" value={versao} />
+    <input type="hidden" name="item" value={c.item} /><input type="hidden" name="versao" value={versao} /><input type="hidden" name="visto" value={c.vale ?? ""} />
     {c.versoes.map((v) => <input key={v.versao} type="hidden" name="vista" value={v.versao} />)}
     <BotaoConfirmar className="secundario" rotulo={`Vale esta versão: ${nome} da ${nota}`} titulo={`Vale a ${nome.toLowerCase()} da ${nota}?`}
       texto="O robô deixa esta versão na pasta do Drive e a usa nos próximos pedidos. As outras continuam guardadas, e você pode mudar a escolha depois."

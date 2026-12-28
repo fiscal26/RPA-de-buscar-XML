@@ -20,8 +20,10 @@ export async function carregarPastas(supabase: SupabaseClient): Promise<PastaEmp
 /** Há escritório com a entrega nova entre os que a pessoa vê. Não depende das funções da tela: serve para saber o que dizer
  *  quando elas falham. Sem resposta, é como se não houvesse. */
 export async function temRota(supabase: SupabaseClient): Promise<boolean> {
-  const { data } = await supabase.from("organizacoes").select("id").not("drive_rotas->>sefaz_pb", "is", null).limit(1);
-  return Boolean(data?.length);
+  try {
+    const { data } = await supabase.from("organizacoes").select("id").not("drive_rotas->>sefaz_pb", "is", null).limit(1);
+    return Boolean(data?.length);
+  } catch { return false; } // o sino e a tela Empresas não caem por causa disto
 }
 
 export async function temPastas(supabase: SupabaseClient): Promise<boolean> {

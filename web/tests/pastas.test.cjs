@@ -91,6 +91,21 @@ test('nota resolvida que volta a divergir: o pedido avisa até a pasta receber a
   assert.equal(titulos(await avisos({ tarefas: [{ ...pedido([UMA]), status: 'entregando' }], conferencias: [nota(UMA)] }), 'XMLs divergentes').length, 0);
 });
 
+test('arquivo perdido antes da entrega: o sino manda pedir de novo mesmo com a nota já em conferência', async () => {
+  const perdido = 'Um arquivo coletado se perdeu antes de chegar ao Drive. Peça esta competência de novo.';
+  for (const vale of [null, 'v']) {
+    const acao = async (mensagem) => titulos(await avisos({ tarefas: [pedido([UMA], {}, mensagem)], conferencias: [nota(UMA, { vale })] }), 'Loja precisa da sua ação');
+    assert.match((await acao(`XMLs divergentes. ${perdido}`))[0].texto, /Agende de novo/);
+    assert.equal((await acao('XMLs divergentes.')).length, 0, 'só a divergência já tem aviso');
+  }
+});
+
+test('a falha inesperada na consulta do escritório não derruba o sino', async () => {
+  const c = cliente({ falha: { code: '57014', message: 'x' }, tarefas: [pedido([UMA])] }), from = c.from;
+  c.from = (t) => { if (t === 'organizacoes') throw new Error('rede'); return from(t); };
+  assert.equal(titulos(await carregarNotificacoes(c, false), 'XMLs divergentes').length, 1);
+});
+
 test('consulta das pastas com falha é avisada, só para quem tem a entrega nova', async () => {
   const falha = { code: '57014', message: 'canceling statement due to statement timeout' };
   const [n] = titulos(await avisos({ falha }), 'Pastas no Drive com consulta parcial');
@@ -112,12 +127,23 @@ test('empresas sem pasta: um aviso por escritório, que volta quando a lista mud
   const e = (ie, resto = {}) => ({ org_id: 'o', escritorio: 'Escritório', ie, empresa: `Loja ${ie}`, codigo: null, esperando: 1, ...resto });
   const [uma] = titulos(await avisos({ bloqueadas: [e('1', { esperando: 2 }), e('9', { esperando: 0 }), e('8', { codigo: '8' })] }), 'Loja 1');
   assert.equal(uma.titulo, 'Loja 1 está sem pasta no Drive');
-  assert.equal(uma.texto, '2 pedidos estão parados. Confirme o código e o apelido na Domínio para o robô entregar as notas.');
+  assert.equal(uma.texto, '2 pedidos estão parados. Confirme o código e o apelido da pasta, como estão na Domínio.');
   const l = titulos(await avisos({ bloqueadas: [e('1'), e('2'), e('3', { org_id: 'z', escritorio: 'Outro' })] }, true), '');
   const pastas = l.filter((n) => n.id.startsWith('pasta:'));
   assert.deepEqual(pastas.map((n) => n.titulo), ['2 empresas estão sem pasta no Drive', 'Loja 3 está sem pasta no Drive']);
   assert.match(pastas[1].texto, /^Outro\. 1 pedido está parado/);
   assert.notEqual(pastas[0].id, uma.id);
+  // código repetido: o sino diz de quem é a pasta, e não manda só confirmar
+  const repetido = { codigo_cadastro: '7', codigo_de: '7-Padaria' };
+  const [r] = titulos(await avisos({ bloqueadas: [e('1', repetido)] }), 'Loja 1');
+  assert.equal(r.texto, '1 pedido está parado. O código 7 já é da pasta 7-Padaria. Confira na Domínio o código de cada empresa.');
+  const [v] = titulos(await avisos({ bloqueadas: [e('1', repetido), e('2')] }), '2 empresas');
+  assert.equal(v.texto, '2 pedidos estão parados. Confirme o código e o apelido de cada pasta, como estão na Domínio. 1 empresa está com código repetido.');
+});
+
+test('a conferência que reabre tem aviso novo: o sino não a dá por lida', async () => {
+  const id = async (criado_em) => titulos(await avisos({ conferencias: [nota(UMA, { criado_em })] }), 'Nota em mais')[0].id;
+  assert.notEqual(await id('2026-12-27T12:00:00Z'), await id('2026-12-28T09:00:00Z'));
 });
 
 test('as consultas em páginas têm ordem fixa: sem ela, uma linha pode sair duas vezes e outra nenhuma', async () => {

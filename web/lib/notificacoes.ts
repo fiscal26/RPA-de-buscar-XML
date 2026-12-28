@@ -42,6 +42,10 @@ function lerConferenciaXml(detalhes: unknown): ConferenciaXml | null {
   return valor;
 }
 
+/** O arquivo sumiu antes da entrega (xml_entrega_encerrar): a competência precisa ser pedida de novo, com ou sem conferência. */
+const arquivoPerdido = (detalhes: unknown, tipo: string) =>
+  Boolean((detalhes as Record<string, { mensagem?: string } | undefined> | null)?.[tipo]?.mensagem?.includes("se perdeu antes de chegar ao Drive"));
+
 /** `tratada`: a nota já está na conferência da pasta, que tem o próprio aviso. `mostrados`: os serviços citados aqui. */
 function avisosConferenciaXml(tarefas: TarefaComConferencia[], tratada: ReturnType<typeof notasTratadas>, mostrados: Set<string>): Notificacao[] {
   const avisos: Notificacao[] = [];
@@ -125,10 +129,15 @@ function avisosPastas(bloqueadas: PastaEmpresa[], conferencias: ConferenciaResum
   const link = "/painel/empresas/pastas";
   const semPasta = agrupar(bloqueadas.filter((p) => !p.codigo && p.esperando > 0), (p) => p.org_id).map((g): Notificacao => {
     const pedidos = g.reduce((n, p) => n + p.esperando, 0);
+    const repetidas = g.filter((p) => p.codigo_de);
+    const oQueFazer = g.length > 1
+      ? `Confirme o código e o apelido de cada pasta, como estão na Domínio.${repetidas.length ? ` ${repetidas.length === 1 ? "1 empresa está" : `${repetidas.length} empresas estão`} com código repetido.` : ""}`
+      : repetidas.length ? `O código ${g[0].codigo_cadastro} já é da pasta ${g[0].codigo_de}. Confira na Domínio o código de cada empresa.`
+        : "Confirme o código e o apelido da pasta, como estão na Domínio.";
     const quais = createHash("sha256").update(g.map((p) => p.ie).sort().join()).digest("hex").slice(0, 16);
     return { id: `pasta:${g[0].org_id}:${quais}`, tipo: "acao", gravidade: "erro", link, quando: null,
       titulo: g.length === 1 ? `${g[0].empresa || "Empresa"} está sem pasta no Drive` : `${g.length} empresas estão sem pasta no Drive`,
-      texto: `${admin ? `${g[0].escritorio}. ` : ""}${pedidos === 1 ? "1 pedido está parado" : `${pedidos} pedidos estão parados`}. Confirme o código e o apelido na Domínio para o robô entregar as notas.` };
+      texto: `${admin ? `${g[0].escritorio}. ` : ""}${pedidos === 1 ? "1 pedido está parado" : `${pedidos} pedidos estão parados`}. ${oQueFazer}` };
   });
   const versoes = agrupar(conferencias.filter((c) => !c.vale), (c) => `${c.pasta_id}|${c.competencia}`).map((g): Notificacao => {
     const quando = g.map((c) => c.criado_em).sort().at(-1) ?? null;
@@ -190,7 +199,7 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
 
   const outrasAcoes = ((tarefas ?? []) as unknown as TarefaPainel[]).map((t) => {
     const conferencia = lerConferenciaXml(t.detalhes);
-    return conferencia ? { ...t, tipos: expandirTipos(t.tipos).filter((tipo) => !conferencia.servicos[tipo]) } : t;
+    return conferencia ? { ...t, tipos: expandirTipos(t.tipos).filter((tipo) => !conferencia.servicos[tipo] || arquivoPerdido(t.detalhes, tipo)) } : t;
   });
   const r = resumoPainel(outrasAcoes, (agendamentos ?? []) as AgendamentoPainel[]);
   for (const a of r.acoes) {

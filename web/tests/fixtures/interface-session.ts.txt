@@ -325,7 +325,7 @@ function cenarioPastas(): { pastas: any[]; conferencias: any[] } {
   return g.__pastas = {
     pastas: [
       pasta(0, { esperando: 2 }), pasta(1, { codigo_cadastro: "3", codigo_de: "Padaria Central", esperando: 1 }),
-      pasta(2, feita("3", "Padaria", { entregue: true })), pasta(3, feita("0004", "Papelaria", { codigo_cadastro: "4" })),
+      pasta(2, feita("3", "Padaria", { entregue: true })), pasta(3, feita("0004", "Papelaria", { codigo_cadastro: "4", confirmada_nome: "", confirmada_em: null })),
       pasta(4, feita("5", "Sabor da Terra", { entregue: true, renomear_de: "5-Restaurante" })), pasta(5, { codigo_cadastro: "99", codigo_de: "Comercial Antiga", codigo_de_removida: true }),
       ...Array.from({ length: 30 }, (_, i) => pasta(i + 6, feita(String(i + 7), `Exemplo ${i + 7}`))),
     ],
@@ -357,7 +357,7 @@ function pastasRpc(casos: { pastas: any[]; conferencias: any[] }, admin: boolean
   if (nome === "xml_pasta_renomeada") { const havia = admin && x?.renomear_de === p.p_visto; if (havia) x.renomear_de = ""; return resposta(havia); }
   if (nome === "xml_pasta_escolher_versao") {
     const c = casos.conferencias.find((e) => e.item === p.p_item);
-    if (!admin || !c.versoes.every((v: any) => p.p_vistas.includes(v.versao))) return resposta(false);
+    if (!admin || !c.versoes.every((v: any) => p.p_vistas.includes(v.versao)) || p.p_visto !== (c.vale ?? "")) return resposta(false);
     Object.assign(c, { vale: p.p_versao, aplicada: false, escolhida_nome: "Marina Oliveira", escolhida_em: "2026-12-28T13:00:00Z" });
     return resposta(true);
   }

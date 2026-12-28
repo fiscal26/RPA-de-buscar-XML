@@ -92,7 +92,7 @@ function Pasta({ p, admin, aoSalvar }: { p: PastaEmpresa; admin: boolean; aoSalv
           : <>A LotiVisse vai renomear a pasta <b>{p.renomear_de}</b> no Drive. As entregas continuam nela.</>}</p>
         {admin && <Renomeada p={p} aoSalvar={aoSalvar} />}
       </div>}
-      <p className="suave">Confirmada{p.confirmada_nome && ` por ${p.confirmada_nome}`} em {dataHoraBR(p.confirmada_em)}.
+      <p className="suave">Confirmada{p.confirmada_nome && ` por ${p.confirmada_nome}`}{p.confirmada_em && ` em ${dataHoraBR(p.confirmada_em)}`}.
         {!p.pode_mudar && " O robô já entregou notas nela. Para mudar o nome, fale com a LotiVisse."}</p>
       {p.pode_mudar && <details className="pasta-corrigir"><summary>Corrigir nome<span className="sr"> da pasta de {p.empresa}</span></summary>
         {p.entregue && <p className="suave">O robô não renomeia pastas. Depois de salvar aqui, troque o nome também no Drive.</p>}

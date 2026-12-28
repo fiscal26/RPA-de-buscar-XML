@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -16,6 +17,7 @@ import robo_xml
 import selecao
 from armazenamento import ContextoArmazenamento, abrir_empresa
 from publicador_pasta import Pendente
+from test_spec02_entrega_pg_real import Sessao
 from test_spec03_publicador_pg import (A, CNPJ, IE, MES, TRES, UM_DOIS, amb, lab, nota, pg, pytestmark, vistas,  # noqa: F401
                                        zipar)
 from util import evento
@@ -70,6 +72,8 @@ def test_pasta_com_nome_corrigido_continua_a_mesma_antes_e_depois_de_renomear_no
     lab.entregar(("c.zip", zipar(nota(4))))
     caminho = lab.acervo("Fatura.pdf", b"%PDF-x").relative_to(lab.raiz).as_posix()
     lab.robo.entregar(lab.tarefa, "2026-10", [("faturas", caminho, hashlib.md5(b"%PDF-x").hexdigest())])  # outro mês
+    assert Counter(arquivos.ler_xml(x).chave[25:34].lstrip("0") for k, [d] in lab.real.arvore().items() if k.endswith(".zip")
+                   for _, x in arquivos.extrair(d, k)) == Counter("1234"), "cada nota uma vez, na pasta renomeada"
     assert {k.split("/Empresas/")[1].split("/")[0] for k in lab.real.arvore() if "/Empresas/" in k} == {"8-Pão"}
 
 
@@ -279,6 +283,72 @@ def test_vigente_exige_a_escolhida_no_acervo():
     assert selecao.vigente(lidas, c)[1] == b
     assert selecao.vigente({a: lidas[a]}, c) is None
     assert selecao.vigente(lidas, selecao.Conferencia((ia, ib))) is None
+
+
+def test_vigente_a_escolhida_que_volta_cancelada_vale_cancelada():
+    a, b, a_cancelada = nota(1), nota(1, valor=999.0), nota(1, status="101")
+    ia, ib = (selecao._item(x, arquivos.ler_xml(x)) for x in (a, b))
+    lidas = {x: arquivos.ler_xml(x) for x in (a, b, a_cancelada)}
+    assert selecao.vigente(lidas, selecao.Conferencia((ia, ib), ia))[1] == a_cancelada
+
+
+def com_itens(x, valores):
+    itens = "".join(f'<det nItem="{i}"><prod><vProd>{v}</vProd></prod></det>' for i, v in enumerate(valores, 1))
+    return x.replace(b"<total>", itens.encode() + b"<total>")
+
+
+def test_diferencas_dizem_de_qual_item_e_param_em_trinta():
+    assert selecao.diferencas([com_itens(nota(1), ("10.00", "20.00")), com_itens(nota(1), ("10.00", "25.00"))]) == [
+        {"det[2]/prod/vProd": "20.00"}, {"det[2]/prod/vProd": "25.00"}]
+    muitas = selecao.diferencas([com_itens(nota(1), [f"{i + k}.00" for i in range(40)]) for k in (0, 1)])
+    assert [len(c) for c in muitas] == [30, 30]
+
+
+def ao_mesmo_tempo(lab, primeira, segunda):  # noqa: F811
+    """`segunda` começa em outra conexão com `primeira` feita e ainda não gravada. Devolve as duas respostas."""
+    s1, s2 = Sessao(lab.sock, lab.banco), Sessao(lab.sock, lab.banco)
+    try:
+        s1.enviar("begin")
+        s1.ler()
+        s1.enviar(primeira)
+        r1 = s1.ler()
+        s2.enviar(segunda)
+        fim = time.time() + 20
+        while lab.sql("select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'") != "1":
+            assert time.time() < fim, "a segunda não esperou a primeira"
+            time.sleep(0.05)
+        s1.enviar("commit")
+        s1.ler()
+        return r1, s2.ler()
+    finally:
+        s1.fechar()
+        s2.fechar()
+
+
+def test_duas_pessoas_confirmam_a_mesma_pasta_e_a_segunda_sabe_que_mudou(lab):  # noqa: F811
+    lab.sql(f"""delete from xml_pastas_entrega; delete from xml_empresas;
+        insert into xml_empresas(org_id,ie,codigo,nome) values('{A}','{IE}','7','Padaria'),('{A}','160100011','8','Mercado')""")
+    nomear = lambda ie, codigo, apelido: f"select xml_pasta_nomear('{A}','{ie}','{codigo}','{apelido}','')"  # noqa: E731
+    assert ao_mesmo_tempo(lab, nomear(IE, "7", "Padaria"), nomear(IE, "7", "Padaria Nova")) == ("ok", "mudou")
+    lab.sql("delete from xml_pastas_entrega")
+    assert ao_mesmo_tempo(lab, nomear(IE, "A1", "Padaria"), nomear("160100011", "a1", "Mercado")) == ("ok", "codigo_repetido")
+
+
+def test_escolha_ao_mesmo_tempo_que_outra_escolha_ou_versao_nova_e_recusada(lab):  # noqa: F811
+    lab.entregar(UM_DOIS)
+    lab.entregar(("e.zip", OUTRA))
+    [(item, c)] = conferencias(lab).items()
+    a, b = (v["versao"] for v in c["versoes"])
+    pasta = lab.sql("select id from xml_pastas_entrega")
+    escolha = lambda v: f"select xml_pasta_escolher_versao('{pasta}','{MES}-01','{item}','{v}','{{{a},{b}}}','')"  # noqa: E731
+    assert ao_mesmo_tempo(lab, escolha(a), escolha(b)) == ("t", "f")
+    assert conferencias(lab)[item]["vale"] == a, "a escolha da primeira pessoa não é trocada sem ninguém ver"
+    lab.sql("update xml_pasta_conferencias set vale = null")
+    reserva = lab.sql(f"select xml_publicador_reservar('{A}')")
+    chegou = f"""select xml_publicador_travar('{A}','{reserva}');
+        update xml_pasta_conferencias set versoes = versoes || '[{{"versao":"nova"}}]'"""
+    assert ao_mesmo_tempo(lab, chegou, escolha(a)) == ("t", "f")
+    assert conferencias(lab)[item]["vale"] is None
 
 
 def test_sem_pasta_a_espera_nao_cresce_alem_de_cinco_minutos(tmp_path, monkeypatch):

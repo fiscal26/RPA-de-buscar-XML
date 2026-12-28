@@ -7552,10 +7552,11 @@ begin;
 alter table public.xml_pastas_entrega
   add column if not exists confirmada_por uuid references auth.users(id) on delete set null,
   add column if not exists confirmada_nome text not null default '',  -- continua se o usuário for removido
-  add column if not exists confirmada_em timestamptz not null default now(),
+  add column if not exists confirmada_em timestamptz,  -- nula: confirmada antes desta tela
   -- O nome que a pasta ainda tem no Drive, depois de a LotiVisse corrigir aqui. O robô não move nem renomeia nada (D09): quem
   -- renomeia é uma pessoa. A pasta continua a mesma, reconhecida pelo identificador.
-  add column if not exists renomear_de text not null default '';
+  add column if not exists renomear_de text not null default '',
+  alter column confirmada_em set default now();
 alter table public.xml_pasta_conferencias
   add column if not exists escolhida_por uuid references auth.users(id) on delete set null,
   add column if not exists escolhida_nome text not null default '',
@@ -7693,19 +7694,22 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
    order by c.aplicada, c.criado_em desc, c.item;
 $$;
 
--- A escolha leva as versões que a pessoa viu. Se chegou outra nesse meio tempo, ou a escolhida se perdeu, é recusada.
+-- A escolha leva as versões que a pessoa viu. Se chegou outra nesse meio tempo, ou a escolhida se perdeu, é recusada. p_visto: a escolha
+-- que a tela mostrava ("" se não havia); se outra pessoa mudou antes, também é recusada. Nulo não confere.
 drop function if exists public.xml_pasta_escolher_versao(uuid, date, text, text);
-create or replace function public.xml_pasta_escolher_versao(p_pasta uuid, p_competencia date, p_item text, p_versao text, p_vistas text[]) returns boolean
+create or replace function public.xml_pasta_escolher_versao(p_pasta uuid, p_competencia date, p_item text, p_versao text, p_vistas text[],
+  p_visto text default null) returns boolean
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare v_org uuid; v_versoes jsonb; v_quem public.perfis;
+declare v_org uuid; v_versoes jsonb; v_vale text; v_quem public.perfis;
 begin
   if not public.sou_admin() then raise exception 'Só a LotiVisse escolhe a versão que vale.' using errcode = '42501'; end if;
   select p.org_id into v_org from public.xml_pastas_entrega p where p.id = p_pasta;
   if v_org is null then return false; end if;
   perform pg_advisory_xact_lock(hashtextextended('entrega:' || v_org::text, 0));
-  select c.versoes into v_versoes from public.xml_pasta_conferencias c where c.pasta_id = p_pasta and c.competencia = p_competencia and c.item = p_item;
+  select c.versoes, coalesce(c.vale, '') into v_versoes, v_vale from public.xml_pasta_conferencias c where c.pasta_id = p_pasta and c.competencia = p_competencia and c.item = p_item;
   if not exists (select 1 from jsonb_array_elements(v_versoes) v where v->>'versao' = p_versao and not coalesce((v->>'indisponivel')::boolean, false))
-     or exists (select v->>'versao' from jsonb_array_elements(v_versoes) v except select unnest(p_vistas)) then return false; end if;
+     or exists (select v->>'versao' from jsonb_array_elements(v_versoes) v except select unnest(p_vistas))
+     or p_visto <> v_vale then return false; end if;
   -- A versão da pasta muda antes: a decisão que estiver sendo calculada agora ainda não conhece a escolha. Nesta ordem,
   -- igual à da exclusão do escritório, não há espera cruzada com ela.
   update public.xml_pasta_meses m set versao = m.versao + 1 where m.pasta_id = p_pasta and m.competencia = p_competencia;

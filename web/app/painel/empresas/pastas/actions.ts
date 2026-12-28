@@ -29,12 +29,13 @@ export async function confirmarRenomeada(_: EstadoPasta, form: FormData): Promis
   return data ? { ok: "Troca do nome no Drive registrada." } : { erro: RECUSAS_PASTA.mudou };
 }
 
-/** A LotiVisse escolhe a versão que vale (PO-78-33). Leva as versões vistas: se chegou outra, o banco recusa. */
+/** A LotiVisse escolhe a versão que vale (PO-78-33). Leva as versões e a escolha vistas: se mudaram, o banco recusa. */
 export async function escolherVersao(_: EstadoPasta, form: FormData): Promise<EstadoPasta> {
   const { supabase } = await contexto();
   const { data, error } = await supabase.rpc("xml_pasta_escolher_versao", { p_pasta: campo(form, "pasta"), p_competencia: campo(form, "competencia"),
-    p_item: campo(form, "item"), p_versao: campo(form, "versao"), p_vistas: form.getAll("vista").map(String) });
+    p_item: campo(form, "item"), p_versao: campo(form, "versao"), p_vistas: form.getAll("vista").map(String),
+    p_visto: campo(form, "visto") });
   if (error) return { erro: FALHA_AO_SALVAR };
   atualizar();
-  return data ? undefined : { erro: "As versões desta nota mudaram enquanto a tela estava aberta. Confira de novo antes de escolher." };
+  return data ? undefined : { erro: "Esta nota mudou enquanto a tela estava aberta. Confira as versões e a escolha atual antes de escolher." };
 }

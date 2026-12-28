@@ -10,7 +10,7 @@ function andamento(c: Conferencia) {
 
 function explicacao(c: Conferencia) {
   if (c.vale) {
-    const quem = `Escolha feita${c.escolhida_nome ? ` por ${c.escolhida_nome}` : ""} em ${dataHoraBR(c.escolhida_em)}.`;
+    const quem = `Escolha feita${c.escolhida_nome ? ` por ${c.escolhida_nome}` : ""}${c.escolhida_em ? ` em ${dataHoraBR(c.escolhida_em)}` : ""}.`;
     return c.aplicada ? quem : `${quem} O robô atualiza a pasta na próxima passada.`;
   }
   const naPasta = c.versoes.findIndex((v) => v.versao === c.na_pasta);

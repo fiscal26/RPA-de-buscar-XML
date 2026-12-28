@@ -1043,6 +1043,7 @@ async function acessivel(page, seletor = 'main') {
     await linha('Padaria Central').getByText(/O robô já entregou notas nela/).waitFor();
     assert.equal(await linha('Padaria Central').getByText('Corrigir nome').count(), 0);
     await linha('Papelaria Boa Vista').getByText('No cadastro, o código é 4. A pasta continua com o código 0004.').waitFor();
+    await linha('Papelaria Boa Vista').getByText('Confirmada.', { exact: true }).waitFor(); // de antes desta tela: sem data nem nome inventados
     await p.getByRole('searchbox', { name: 'Buscar pastas' }).fill('');
     await p.getByRole('button', { name: 'Próxima' }).click();
     await p.getByText('26–36 de 36').waitFor();
@@ -1097,6 +1098,21 @@ async function acessivel(page, seletor = 'main') {
     const { avisos } = await (await p.request.get(`${url}/api/notificacoes`)).json();
     assert.ok(avisos.some((a) => a.titulo === 'Ateliê Ponto Fino está sem pasta no Drive' && /2 pedidos estão parados/.test(a.texto) && a.link === '/painel/empresas/pastas'));
     assert.equal(avisos.filter((a) => a.titulo === 'Nota em mais de uma versão em Padaria Central').length, 1);
+    // outra pessoa da LotiVisse, com a tela aberta desde antes: não troca a escolha sem ver
+    const q = await abrir(1440);
+    for (const [tela, versao] of [[q, 'Versão 2'], [p, 'Versão 3']]) {
+      await tela.getByRole('button', { name: `Vale esta versão: ${versao} da NF-e nº 1.235, série 1` }).click();
+      await tela.getByRole('dialog').getByRole('button', { name: /^Usar a versão/ }).click();
+      if (tela === q) await q.getByRole('article', { name: 'NF-e nº 1.235, série 1' }).getByText('Vale esta', { exact: true }).waitFor();
+    }
+    await outra.getByText('Esta nota mudou enquanto a tela estava aberta.', { exact: false }).waitFor();
+    await outra.getByText(/Escolha feita por/).waitFor();
+    // agora ela vê a escolha feita, e pode mudar
+    await outra.getByRole('button', { name: /^Vale esta versão: Versão 3/ }).click();
+    await p.getByRole('dialog').getByRole('button', { name: 'Usar a versão 3' }).click();
+    await outra.getByRole('button', { name: /^Vale esta versão: Versão 3/ }).waitFor({ state: 'detached' });
+    await outra.getByRole('button', { name: /^Vale esta versão: Versão 2/ }).waitFor();
+    await q.context().close();
     await p.goto(`${url}/painel/empresas`);
     await p.getByRole('link', { name: 'Pastas no Drive', exact: true }).click();
     await p.waitForURL(`${url}/painel/empresas/pastas`);
