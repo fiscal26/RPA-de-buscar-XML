@@ -10,9 +10,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import arquivos
+import aviso_pasta
 import limpeza
 from armazenamento import PASTA_CONTEXTOS
-from test_spec03_publicador_pg import A, IE, MES, amb, lab, nota, pg, pytestmark, zipar  # noqa: F401
+from test_spec03_publicador_pg import A, IE, MES, OUTRO, amb, lab, nfe, nota, pg, pytestmark, zipar  # noqa: F401
 
 ZIP = ("a.zip", zipar(nota(1), nota(2)))
 
@@ -95,15 +96,35 @@ def test_arquivo_sem_registro_e_md5_diferente_prendem(velho):
     assert _motivos(velho) == {"sem_registro": 2}
 
 
-def test_pedido_em_andamento_no_banco_ou_no_disco_prende(lab):  # noqa: F811
+@pytest.mark.parametrize("fila", ["entregas-atf/suspensas", "entregas-sem-destino", "entregas-v2"])
+def test_pedido_em_andamento_no_banco_ou_no_disco_prende(lab, fila):  # noqa: F811
     _registrar(lab, ZIP, encerrar=False)
     assert _motivos(lab)["pedido_aberto"] == 1
     lab.sql("set session_replication_role=replica; update xml_tarefas set status='concluido'")
     assert "pedido_aberto" not in _motivos(lab)
-    fila = lab.raiz / "_diagnostico" / "entregas-atf" / "suspensas"
+    fila = lab.raiz / "_diagnostico" / fila
     fila.mkdir(parents=True, exist_ok=True)
     (fila / "x.json").write_text(json.dumps({"escopo": {"org_id": A, "ie": IE, "data_inicio": f"{MES}-01"}}))
     assert _motivos(lab)["pedido_aberto"] == 1
+
+
+def test_atalho_no_lugar_do_arquivo_prende(velho, tmp_path):
+    """O conteúdo está certo, mas fora do acervo: a lista não segue atalho."""
+    [z] = velho.raiz.rglob("a.zip")
+    fora = tmp_path / "fora.zip"
+    fora.write_bytes(z.read_bytes())
+    z.unlink()
+    z.symlink_to(fora)
+    assert _motivos(velho) == {"ilegivel": 1}
+
+
+def test_aviso_da_pasta_mudado_no_drive_nao_prende(lab):  # noqa: F811
+    _registrar(lab, ("a.zip", zipar(nota(1), nfe(OUTRO, OUTRO, 50))))
+    lab.sql("set session_replication_role=replica; update xml_publicacoes set solto=false; update xml_entregas set estado='confirmada', confirmada_em=now()")
+    assert _motivos(lab, drive=lab.real) == {}, "o mês poderia sair: o Drive é consultado"
+    [aviso] = [i for i, f in lab.real.f.items() if f["nome"] == aviso_pasta.NOME]
+    lab.real.f[aviso]["dados"] = b"anotado pelo escritorio"
+    assert _motivos(lab, drive=lab.real) == {}
 
 
 def test_no_drive_so_o_que_foi_alterado_prende(velho):

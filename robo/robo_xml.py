@@ -66,7 +66,8 @@ VERSAO = "0.5-atf-contexto"
 FALHA_NO_RETORNO = "O ATF não devolveu os XML. Tente agendar novamente mais tarde."
 PRAZO_SUSPENSOS = (5, 10)  # conexão e leitura: a lista de suspensos vale 3 min e é refeita a cada 30 s
 AVISO_PARADA_SEGUNDOS = 10 * 60  # entre as chamadas do e-mail de entrega parada
-SEM_CONFIRMACAO = "Arquivos salvos. Este pedido não confirma a chegada deles ao Drive."
+SEM_CONFIRMACAO = ("Arquivos salvos. A cópia automática os leva ao Drive, em geral em cerca de 10 minutos, mas este pedido não acompanha a chegada. "
+                   "Não precisa pedir de novo.")
 SALDOS_SEGUNDOS = 30 * 60  # leitura do saldo das APIs pagas (2Captcha) para o painel do administrador
 
 ERROS_ARMAZENAMENTO = (IdentidadeArmazenamentoInvalida, ArmazenamentoOcupado, OSError)

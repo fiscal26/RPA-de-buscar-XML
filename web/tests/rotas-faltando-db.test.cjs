@@ -46,15 +46,17 @@ test("cada escritório ativo aparece com as rotas de que precisa, até elas esta
   assert.deepEqual(await faltam(), []);
 });
 
-test("só NFS-e, ou só um monitor ativo, também precisa da rota do ATF", async () => {
+test("só NFS-e, ou só um monitor ativo, também precisa da rota do ATF, e monitor segura a liberação mesmo com ela ligada", async () => {
   await db.exec(NFSE);
   assert.deepEqual(await faltam(), ["sefaz_pb:antiga", "nfse_nacional:antiga"]);
   for (const t of ["xml_nfe_monitor", "xml_nfe_emit_monitor", "xml_nfce_monitor"]) {
     await db.exec(`delete from xml_nfse_empresas; delete from ${t}; ${monitor(t, false)}`);
     assert.deepEqual(await faltam(), [], t);
     await db.exec(`delete from ${t}; ${monitor(t)}`);
-    assert.deepEqual(await faltam(), ["sefaz_pb:antiga"], t);
-    await db.exec(`delete from ${t}`);
+    assert.deepEqual(await faltam(), ["sefaz_pb:antiga", "monitores:antiga"], t);
+    await rotas({ sefaz_pb: "preparando" }, { sefaz_pb: "nova" });
+    assert.deepEqual(await faltam(), ["monitores:antiga"], t);
+    await db.exec(`delete from ${t}; alter table organizacoes disable trigger user; update organizacoes set drive_rotas=null; alter table organizacoes enable trigger user`);
   }
 });
 

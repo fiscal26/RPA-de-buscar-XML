@@ -21,7 +21,7 @@ const DO_ESCRITORIO: Record<string, string> = {
 /** Param a entrega de todos: só a LotiVisse resolve. */
 const DA_INSTALACAO: Record<string, { titulo: string; oQueFazer: string }> = {
   sem_destino: { titulo: "Falta configurar a pasta do Google Drive", oQueFazer: "Configure a pasta no servidor." },
-  sem_espaco: { titulo: "Google Drive sem espaço", oQueFazer: "Libere espaço na conta que recebe os arquivos. Se houver espaço, a conta chegou ao limite de itens." },
+  sem_espaco: { titulo: "Google Drive sem espaço", oQueFazer: "Libere espaço na conta que recebe os arquivos. Se ainda sobra espaço, ela chegou ao limite de itens e é preciso apagar arquivos." },
   sem_autorizacao: { titulo: "Google Drive recusou o acesso", oQueFazer: "Refaça no servidor a conexão com o Google Drive e confira a permissão da pasta." },
   drive_fora: { titulo: "Google Drive não responde", oQueFazer: "O robô continua tentando. Se demorar, confira o registro do robô no servidor." },
   destino_mudou: { titulo: "A pasta do Google Drive foi trocada", oQueFazer: "Estes pedidos usavam a pasta anterior. Volte a ela até eles terminarem." },
@@ -54,9 +54,11 @@ const OUTRO_CAMINHO: Record<string, { href: string; rotulo: string } | null> = {
   sem_pasta: { href: "/painel/empresas/pastas", rotulo: "Abrir Pastas no Drive" },
   codigo_nfse: { href: "/painel/empresas/pastas", rotulo: "Abrir Pastas no Drive" },
 };
+/** Quem é, enquanto couber na linha. */
+const quais = (nomes: string[]) => (nomes.length <= 3 && nomes.every(Boolean) ? nomes.join(", ") : contar(nomes.length, "empresa", "empresas"));
 const INTERVALO_MS = 60_000; // o mesmo do banco (xml_entrega_tentar_agora)
 
-type TarefaDoPedido = { status: string; entrega_vista_em?: string | null; entrega_falha?: string | null; entrega_falha_desde?: string | null; entrega_tentar_em?: string | null };
+type TarefaDoPedido = { nome: string; status: string; entrega_vista_em?: string | null; entrega_falha?: string | null; entrega_falha_desde?: string | null; entrega_tentar_em?: string | null };
 
 /** O que está parado neste pedido, por motivo, e se dá para tentar agora. Nulo: nada parado. */
 export function entregaParadaDoPedido(tarefas: TarefaDoPedido[], admin: boolean, agora: number) {
@@ -70,9 +72,12 @@ export function entregaParadaDoPedido(tarefas: TarefaDoPedido[], admin: boolean,
   const tentaveis = paradas.filter((t) => !((t.entrega_falha as string) in OUTRO_CAMINHO));
   const pedidaHaPouco = (t: TarefaDoPedido) => Boolean(t.entrega_tentar_em) && agora - Date.parse(t.entrega_tentar_em as string) < INTERVALO_MS;
   return {
-    empresas: paradas.length, faltaArquivo: paradas.some((t) => ["arquivo_perdido", "original_ausente"].includes(t.entrega_falha as string)),
+    empresas: paradas.length, quem: paradas.length === 1 ? quais([paradas[0].nome]) : contar(paradas.length, "empresa", "empresas"), faltaArquivo: paradas.some((t) => ["arquivo_perdido", "original_ausente"].includes(t.entrega_falha as string)),
     desde: paradas.map((t) => t.entrega_falha_desde ?? "").filter(Boolean).sort()[0] ?? null,
-    motivos: codigos.map((c) => ({ codigo: c, empresas: paradas.filter((t) => grupo(t.entrega_falha as string) === c).length, texto: texto(c), caminho: OUTRO_CAMINHO[c] ?? null })),
+    motivos: codigos.map((c) => {
+      const nomes = paradas.filter((t) => grupo(t.entrega_falha as string) === c).map((t) => t.nome);
+      return { codigo: c, empresas: nomes.length, quem: quais(nomes), texto: texto(c), caminho: OUTRO_CAMINHO[c] ?? null };
+    }),
     tentar: !tentaveis.length ? "nao" as const : tentaveis.every(pedidaHaPouco) ? "pedido" as const : "sim" as const,
   };
 }

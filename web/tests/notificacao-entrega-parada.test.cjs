@@ -149,6 +149,15 @@ test('na tela do pedido: o escritório lê o que ele resolve, e o resto é um at
   assert.doesNotMatch(p.motivos[1].texto, /espaço|acesso|servidor|robô/i);
 });
 
+test('na tela do pedido: diz qual empresa parou, enquanto couber', () => {
+  const de = (n, motivo = 'conflito') => Array.from({ length: n }, (_, i) => parada(motivo, { nome: `E${i + 1}` }));
+  assert.deepEqual([noPedido(...de(1)).quem, noPedido(...de(1)).motivos[0].quem], ['E1', 'E1']);
+  assert.deepEqual([noPedido(...de(3)).quem, noPedido(...de(3)).motivos[0].quem], ['3 empresas', 'E1, E2, E3']);
+  assert.equal(noPedido(...de(4)).motivos[0].quem, '4 empresas');
+  assert.equal(noPedido(parada('conflito', { nome: '' })).quem, '1 empresa', 'sem nome não fica um vazio na frase');
+  assert.deepEqual(noPedido(...de(1), ...de(2, 'sem_espaco')).motivos.map((m) => m.quem), ['E1', 'E1, E2']);
+});
+
 test('entrega há mais de um dia sem motivo e sem notícia do robô: a LotiVisse sabe, e o escritório vê o atraso', async () => {
   const calada = (h, resto = {}) => parada(null, { entrega_falha_desde: null, entrega_vista_em: ha(h * 60), ...resto });
   const [a, ...resto] = await avisos([calada(25), calada(30)], true);

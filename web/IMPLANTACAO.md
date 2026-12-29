@@ -199,7 +199,8 @@ ATF/NFS-e usam UUID. Os scripts de instalação/Drive ainda exigem adaptação a
 
 No Supabase, em **SQL Editor**, rode `select * from xml_rotas_faltando();`. A V1 só pode ser liberada com o resultado vazio.
 Cada linha é um escritório ativo que ainda recebe alguma coisa pela cópia automática, que não confirma a chegada por pedido.
-Enquanto isso, o pedido dele diz "Este pedido não confirma a chegada deles ao Drive".
+Enquanto isso, o pedido dele diz "este pedido não acompanha a chegada". A linha `monitores` aparece para todo escritório com monitor ativo,
+mesmo com as outras rotas ligadas, até a entrega dos monitores na pasta nova ficar pronta.
 
 ### Limpeza de 60 dias: por enquanto, só a lista
 

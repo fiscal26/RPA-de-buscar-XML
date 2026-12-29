@@ -262,6 +262,19 @@ def test_o_aviso_so_muda_o_servico_que_espera_o_drive(cena, saida):
     assert cena.tarefa(cena.t)["detalhes"] == antes
 
 
+def test_antecipacao_que_termina_depois_do_fim_da_coleta_nao_muda_a_tela(cena, saida):
+    """Quem diz "Concluído" depois do registro é a entrega confirmada, e não a antecipação atrasada."""
+    cena.pendente(saida)
+    detalhes = {"nfe_saida": {"situacao": "concluido", "mensagem": "x"}}
+    assert cena.robo._finalizar(cena.t, robo_xml.Resultado("concluido", "fim", 1, detalhes, "", gravados=saida, entrega=saida))
+    cena.amb.publicador._pasta = lambda banco: (_ for _ in ()).throw(OSError("rede"))
+    cena.passada()
+    antes = cena.tarefa(cena.t)
+    assert (antes["status"], antes["detalhes"]["nfe_saida"]["situacao"]) == ("entregando", "aguardando_drive")
+    assert cena.amb.portal.entrega_antecipada(cena.t, ["nfe_saida"]) is False
+    assert cena.tarefa(cena.t)["detalhes"] == antes["detalhes"]
+
+
 def test_fim_da_coleta_no_meio_da_antecipacao_nao_derruba_a_passada(cena, saida, monkeypatch):
     cena.pendente(saida)
     certo, retomou = cena.amb.portal.rpc, []

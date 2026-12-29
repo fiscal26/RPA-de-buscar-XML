@@ -31,17 +31,17 @@ def texto(empresa: str, competencia: str, conferencias: Mapping[str, bool], avis
     for entregue, situacao in ((False, "Nenhuma das versões foi colocada nesta pasta."),
                                (True, "Nesta pasta continua a versão que já tinha sido entregue.")):
         bloco("NOTAS EM DUAS VERSÕES", "A mesma nota chegou com conteúdos diferentes. A LotiVisse vai conferir qual delas vale. "
-              f"{situacao} Antes de importar, confirme na fonte fiscal.",
+              f"{situacao} Antes de importar, consulte a nota pela chave no site da SEFAZ.",
               (_descrever(i) for i, na_pasta in conferencias.items() if na_pasta == entregue))
     for tipo, (titulo, explicacao) in _ARQUIVOS.items():
         bloco(titulo, explicacao, {nome for do_servico in avisos.values() for nome in do_servico.get(tipo, ())})
     bloco("NOTAS COM VERSÃO MAIS NOVA QUE AINDA NÃO ENTROU",
-          "Chegou uma versão mais nova destas notas, como um cancelamento, mas o ZIP em que elas estão foi alterado no Drive e não pôde ser "
-          "separado. Nesta pasta continua a versão anterior. Peça a coleta desta competência de novo. Se este aviso continuar, confirme na "
-          "fonte fiscal.", {_descrever(i) for do_servico in avisos.values() for i in do_servico.get("presas", ())})
+          "Chegou uma versão mais nova destas notas, como um cancelamento. Elas estão dentro de um ZIP que foi alterado no Drive, e o sistema "
+          "não consegue trocar só essas notas. Nesta pasta continua a versão anterior. Peça a coleta desta competência de novo. Se este aviso "
+          "continuar, consulte a nota pela chave no site da SEFAZ antes de importar.", {_descrever(i) for do_servico in avisos.values() for i in do_servico.get("presas", ())})
     bloco("CT-e SEM PDF", "O XML destes CT-e está nesta pasta, mas o PDF ainda não foi gerado.", (f"chave {c}" for c in sem_pdf))
     bloco("NOTAS QUE NÃO VIERAM NA ÚLTIMA COLETA",
-          "Já tinham sido entregues e não vieram desta vez. Elas continuam nesta pasta. Confirme na fonte fiscal se ainda valem.",
+          "Já tinham sido entregues e não vieram desta vez. Elas continuam nesta pasta. Consulte no site da SEFAZ se ainda valem.",
           (f"{arquivos.TIPOS.get(servico, servico)}: {n}" for servico, n in ausentes.items()))
     if not blocos:
         return ""

@@ -614,6 +614,7 @@ async function acessivel(page, seletor = 'main') {
     const faixa = p.locator('.entrega-parada');
     await faixa.getByText(/A entrega de 3 empresas ao Drive está parada desde 15\/11\/2026/).waitFor();
     assert.equal(await faixa.getByRole('listitem').count(), 3);
+    await faixa.getByText(/^Ateliê Ponto Fino: O Drive já tem/).waitFor();
     assert.equal(await faixa.getByText('estão guardados').count(), 0, 'um deles se perdeu');
     assert.equal(await faixa.getByRole('link', { name: 'Fazer um novo pedido' }).getAttribute('href'), '/painel/agendar');
     const botao = faixa.getByRole('button', { name: 'Tentar agora', exact: true });
