@@ -138,3 +138,22 @@ def test_nota_perdida_no_acervo_nao_muda_a_lista(esc):
 def test_retirada_sem_motivo_conhecido_e_recusada(tmp_path):
     with pytest.raises(ValueError, match="sem motivo"):
         entrega_nfse.gravar_lista(tmp_path, {"a.xml": ("sai", "faltou")})
+
+
+@pytest.mark.parametrize("com_drive, rota, pela_pasta", [(False, "nova", False), (True, "nova", True), (True, "", False)])
+def test_so_vai_pela_pasta_se_este_robo_entrega_no_drive(monkeypatch, com_drive, rota, pela_pasta):
+    """Sem Drive configurado, o mês ficaria devendo uma entrega que ninguém faria."""
+    from types import SimpleNamespace
+
+    import robo_xml
+
+    vistos, perguntas = [], []
+    monkeypatch.setattr(robo_xml, "executar_nfse", lambda cfg, t, *a, **k: vistos.append(t["pela_pasta"]) or robo_xml.Resultado("concluido", "ok"))
+    portal = SimpleNamespace(atualizar_tarefa_reservada=lambda *a: True, meses_nfse_consultados=lambda *a, **k: [],
+                             historico_nfse=lambda *a, **k: None, entrega_rota=lambda t: perguntas.append(1) or rota)
+    robo = SimpleNamespace(portal=portal, cfg={}, privada=None, parar=False, _finalizar=lambda t, r: True,
+                           entrega_drive=object() if com_drive else None)
+    monkeypatch.setattr(robo_xml, "confirmar_nfse", lambda *a: None)
+    robo_xml.Robo._uma_nfse(robo, {"id": "t", "tentativa_id": "r", "org_id": "7b245ed0-a8a0-4242-bcf0-24c8eb2895c6", "nome": "Fictícia",
+                                   "cnpj": "11222333000181", "data_inicio": "2026-09-01", "tipos": ["nfse_emitidas"]})
+    assert vistos == [pela_pasta] and len(perguntas) == com_drive

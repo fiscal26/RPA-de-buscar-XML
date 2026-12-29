@@ -1799,7 +1799,8 @@ class Robo:
             t = {**t, "meses_consultados": self.portal.meses_nfse_consultados(
                 t["id"], contexto.documento, str(t["data_inicio"]), org_id=contexto.contexto_id),
                 "historico": self.portal.historico_nfse(contexto.documento, org_id=contexto.contexto_id),
-                "pela_pasta": bool(self.portal.entrega_rota(t))}
+                # sem Drive neste robô, ninguém levaria o mês à pasta
+                "pela_pasta": bool(getattr(self, "entrega_drive", None) and self.portal.entrega_rota(t))}
             r = executar_nfse(self.cfg, t, self.privada, confirmar_reserva=confirmar_reserva)
         except ArmazenamentoOcupado:
             if self.portal.devolver_tarefa_reservada(t):
@@ -1807,7 +1808,8 @@ class Robo:
             return
         except ReservaTarefaPerdida:
             log.warning("   NFS-e %s: tentativa encerrada após perder a reserva.", t.get("nome"))
-            self._guardar_meses_prontos(t)
+            if t.get("pela_pasta"):
+                self._guardar_meses_prontos(t)
             self.portal.confirmar_parada(t)
             return
         except ContratoPortalIndisponivel as erro:
@@ -1835,7 +1837,7 @@ class Robo:
         """PO-78-38: suspenso no meio da coleta, o que já estava pronto para a pasta nova é entregue na liberação."""
         import nfse
         try:
-            if not t.get("pela_pasta") or self.portal.motivo_recusa(t) not in ("suspensa", "escritorio_inativo"):
+            if self.portal.motivo_recusa(t) not in ("suspensa", "escritorio_inativo"):
                 return
             entregas, refeitos = nfse.meses_prontos(self.cfg["pastas"]["destino"], contexto_nfse(t), str(t["data_inicio"])[:7])
             if entregas:
