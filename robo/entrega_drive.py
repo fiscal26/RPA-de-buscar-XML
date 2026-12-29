@@ -44,6 +44,16 @@ LOCAL_MUDOU_NFSE = 'Entrega pendente: um arquivo da NFS-e de {0} foi alterado ou
 DESTINO_MUDOU = 'O destino do Drive mudou durante a entrega.'
 SEM_DESTINO = ('Entrega pendente: a pasta do Google Drive ainda não foi configurada pela LotiVisse. Os arquivos já foram coletados e '
                'seguem assim que ela for configurada.')
+SEM_ESPACO = ('Entrega pendente: o Google Drive está sem espaço. A LotiVisse precisa liberar espaço. Os arquivos já foram coletados e seguem '
+              'assim que houver.')
+SEM_AUTORIZACAO = ('Entrega pendente: a LotiVisse precisa renovar o acesso ao Google Drive. Os arquivos já foram coletados e seguem assim que '
+                   'ele voltar.')
+INESPERADA = ('Entrega pendente por uma falha do robô. Ele tenta de novo com os arquivos já coletados e, se continuar, a LotiVisse é '
+              'avisada.')
+# O motivo guardado na tarefa (migração 20261230100000). Vazio: não é falha. Aviso fora daqui não muda o que está guardado.
+CODIGOS = {SEM_DESTINO: 'sem_destino', SEM_ESPACO: 'sem_espaco', SEM_AUTORIZACAO: 'sem_autorizacao', FALHA: 'drive_fora',
+           DESTINO_MUDOU: 'destino_mudou', CONFLITO: 'conflito', LOCAL_MUDOU: 'arquivo_perdido', SEM_PASTA: 'sem_pasta',
+           SEM_CODIGO_NFSE: 'codigo_nfse', INESPERADA: 'inesperada', PAUSADA: ''}
 SUPERADO = 'O conjunto de DANFEs desta execução foi substituído. Consulte a entrega mais recente da competência.'
 TIPOS_NFE = {'nfe_saida': 'NF-e Saida', 'nfe_entrada': 'NF-e Entrada'}
 
@@ -107,6 +117,23 @@ class ReconciliacaoPendente(Exception):
 
 class DanfeSuperado(Exception):
     """Outra geração do conjunto já está confirmada no destino."""
+
+
+def codigo_da_falha(aviso: str) -> str | None:
+    return 'arquivo_perdido' if aviso.startswith(LOCAL_MUDOU_NFSE.partition('{0}')[0]) else CODIGOS.get(aviso)
+
+
+def aviso_da_falha(erro: Exception) -> str:
+    """O que dizer de um envio que falhou. O texto do erro fica no registro do servidor."""
+    if isinstance(erro, ArquivoLocalMudou):
+        return LOCAL_MUDOU
+    if isinstance(erro, subprocess.CalledProcessError):
+        codigo = drive_api.motivo_da_recusa(str(erro.stderr or ''))
+    elif isinstance(erro, (drive_api.DriveIndisponivel, subprocess.TimeoutExpired)):
+        codigo = getattr(erro, 'codigo', 'drive_fora')
+    else:  # com número, o erro é do próprio servidor (disco cheio, sem o rclone)
+        codigo = 'drive_fora' if isinstance(erro, OSError) and erro.errno is None else 'inesperada'
+    return next(aviso for aviso, c in CODIGOS.items() if c == codigo)
 
 
 def destino_configurado() -> str:
@@ -326,7 +353,9 @@ class EntregaDrive:
             aviso = self._aviso_de(erro)
         except OSError as erro:
             log.warning('Entrega %s pela pasta: %s', tarefa['id'], erro)
+            aviso = aviso_da_falha(erro)
         except Exception:
+            aviso = INESPERADA
             log.exception('Falha ao entregar %s pela pasta.', tarefa['id'])
         self._adiar(caminho, tarefa, aviso, banco)
 
@@ -365,7 +394,9 @@ class EntregaDrive:
             aviso = self._aviso_de(erro)
         except OSError as erro:
             log.warning('Entrega %s da NFS-e: %s', tarefa['id'], erro)
+            aviso = aviso_da_falha(erro)
         except Exception:
+            aviso = INESPERADA
             log.exception('Falha ao entregar a NFS-e de %s.', tarefa['id'])
         self._adiar(caminho, tarefa, aviso, banco)
         return False
@@ -467,7 +498,7 @@ class EntregaDrive:
                     aviso = AGUARDANDO_DANFE
                 except (OSError, ValueError, subprocess.SubprocessError) as erro:
                     log.warning('Entrega ATF pendente em %s: %s', tarefa['id'], erro)
-                    aviso = FALHA
+                    aviso = aviso_da_falha(erro)
                     break  # o Drive não respondeu: os outros arquivos falhariam do mesmo jeito
                 else:
                     if banco.entrega_confirmar(tarefa, relativo, esperado):
@@ -562,7 +593,7 @@ class EntregaDrive:
                     superados.append(tipo)
         except (ConflitoDrive, ReconciliacaoPendente, OSError, ValueError, subprocess.SubprocessError) as erro:
             log.warning('Entrega ATF pendente em %s: %s', tarefa['id'], erro)
-            mensagem = CONFLITO if isinstance(erro, ConflitoDrive) else FALHA
+            mensagem = CONFLITO if isinstance(erro, ConflitoDrive) else aviso_da_falha(erro)
             if isinstance(erro, ReconciliacaoPendente):
                 mensagem = AGUARDANDO_DANFE
             pendente['mensagem'] = mensagem

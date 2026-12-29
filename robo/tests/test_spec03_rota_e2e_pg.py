@@ -147,7 +147,7 @@ def test_pedido_registrado_antes_da_troca_vai_inteiro_para_a_pasta_nova(cena):
 
 
 @pytest.mark.parametrize("quebra, mensagem", [("sem_pasta", entrega_drive.SEM_PASTA),
-                                              ("drive", entrega_drive.FALHA), ("defeito", entrega_drive.FALHA)])
+                                              ("drive", entrega_drive.FALHA), ("defeito", entrega_drive.INESPERADA)])
 def test_o_que_impede_a_entrega_aparece_na_tarefa_e_depois_ela_termina(cena, monkeypatch, quebra, mensagem):
     cena.rota("preparando", "nova")
     t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])

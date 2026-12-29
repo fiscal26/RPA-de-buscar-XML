@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import random
+import re
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
@@ -20,10 +21,22 @@ CAMPOS = "id,name,md5Checksum,trashed,parents"
 LIMITE_DO_ENVIO = 600  # segundos, com as repetições. Menor que os 15 minutos da reserva do publicador no banco
 ESPERAS = (1, 2, 4, 8, 16)  # segundos entre as repetições, quando o Drive pede calma ou não responde
 _CALMA = {"rateLimitExceeded", "userRateLimitExceeded"}
+_SEM_ESPACO = re.compile(r"storageQuotaExceeded|storage quota has been exceeded")
+_SEM_AUTORIZACAO = re.compile(r"invalid_grant|empty token found|expired or revoked|Invalid Credentials|authError|insufficient\w*Permissions"
+                              r"|didn't find section in config file")
+
+
+def motivo_da_recusa(texto: str) -> str:
+    """O que a resposta do Drive, ou o que o rclone escreveu, pede de quem cuida: espaço, renovar o acesso ou só esperar. O texto não sai daqui."""
+    return "sem_espaco" if _SEM_ESPACO.search(texto) else "sem_autorizacao" if _SEM_AUTORIZACAO.search(texto) else "drive_fora"
 
 
 class DriveIndisponivel(OSError):
     """O Drive não respondeu ou recusou o pedido. Nada é presumido: a passada seguinte pergunta de novo."""
+
+    def __init__(self, mensagem: str, codigo: str = "drive_fora"):
+        super().__init__(mensagem)
+        self.codigo = codigo
 
 
 class DriveOcupado(DriveIndisponivel):
@@ -47,7 +60,7 @@ def _rclone(*args: str) -> str:
     try:
         return subprocess.run(["/usr/bin/rclone", *args], check=True, capture_output=True, encoding="utf-8", timeout=30).stdout
     except subprocess.SubprocessError as erro:  # a saída do rclone pode ter a autorização: não vai para o aviso
-        raise DriveIndisponivel(f"rclone {args[0]}: {type(erro).__name__}") from None
+        raise DriveIndisponivel(f"rclone {args[0]}: {type(erro).__name__}", motivo_da_recusa(str(erro.stderr or ""))) from None
 
 
 class Drive:
@@ -66,7 +79,7 @@ class Drive:
                 guardada = json.loads(json.loads(_rclone("config", "dump"))[self._remoto]["token"])
                 self._token, self._vence = guardada["access_token"], datetime.fromisoformat(guardada["expiry"])
             except (KeyError, TypeError, ValueError):
-                raise DriveIndisponivel("A autorização do Drive não foi encontrada no rclone.") from None
+                raise DriveIndisponivel("A autorização do Drive não foi encontrada no rclone.", "sem_autorizacao") from None
         return f"Bearer {self._token}"
 
     def _pedir(self, metodo: str, url: str, aceita: tuple[int, ...] = (), **kw) -> requests.Response:
@@ -76,8 +89,9 @@ class Drive:
         except requests.RequestException as erro:  # sem encadear: o endereço de envio já autoriza a gravação
             raise DriveOcupado(f"{metodo}: {type(erro).__name__}") from None
         if r.status_code >= 300 and r.status_code not in aceita:
-            ocupado = r.status_code == 429 or r.status_code >= 500 or (r.status_code == 403 and self._motivos(r) & _CALMA)
-            raise (DriveOcupado if ocupado else DriveIndisponivel)(f"{metodo}: o Drive respondeu {r.status_code}.")
+            motivos = self._motivos(r) if r.status_code == 403 else set()
+            ocupado = r.status_code == 429 or r.status_code >= 500 or motivos & _CALMA
+            raise (DriveOcupado if ocupado else DriveIndisponivel)(f"{metodo}: o Drive respondeu {r.status_code}.", motivo_da_recusa(" ".join(motivos)))
         return r
 
     @staticmethod
@@ -109,7 +123,7 @@ class Drive:
             if r.status_code != 401:
                 return r
             self._token = ""  # o rclone pode ter renovado antes da hora: lê de novo, uma vez
-        raise DriveIndisponivel(f"{metodo}: o Drive recusou a autorização.")
+        raise DriveIndisponivel(f"{metodo}: o Drive recusou a autorização.", "sem_autorizacao")
 
     def novos_ids(self, quantos: int) -> list[str]:
         ids: list[str] = []

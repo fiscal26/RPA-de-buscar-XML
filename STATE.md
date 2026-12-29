@@ -1,20 +1,20 @@
 # LotiVisse V1.1 · Ponto de retomada
 
-**24/12/2026 · Em migração · Ainda sem aceite para cliente real**
+**29/12/2026 · Em migração · Ainda sem aceite para cliente real**
 
 | Referência | Estado observado |
 |---|---|
 | Integração | [PR #78](https://github.com/fiscal26/RPA-de-buscar-XML/pull/78) · `release/v1.0.0-stabilization` → `homologacao` |
-| Base desta revisão | [7b332f4](https://github.com/fiscal26/RPA-de-buscar-XML/commit/7b332f4ef0234f913a40fae96771cf345c76fea4) · último código examinado em `9f18dee`. Confira a ponta antes de continuar. |
+| Base desta revisão | Publicado no PR até [f8108a1](https://github.com/fiscal26/RPA-de-buscar-XML/commit/f8108a1). NFS-e na pasta nova concluída em `90e9c86`; Spec 04 iniciada sobre ela. Confira a ponta antes de continuar. |
 | Trabalho anterior | `38af47a` do [#80](https://github.com/fiscal26/RPA-de-buscar-XML/pull/80) já entrou no #78 em `2ce8643`. Decisões posteriores mudaram parte dele. |
 | Objetivo | Resolver os impeditivos para os primeiros clientes reais. [Critérios](docs/engineering/RELEASE-CRITERIA.md) |
-| Em curso | **M02 e M03** da origem `sefaz_pb` · Claude. Banco, seleção, publicador, documentos, avisos e encerramento programados e provados com PostgreSQL real e Drive simulado. Faltam a revisão independente, o ensaio com Drive real e a suíte do candidato. Ver [pareceres](docs/engineering/V1.0.0-ESTABILIZACAO-PARECERES.md), "Spec 03, passo 4". |
+| Em curso | **Spec 04** (entrega, avisos e retenção) · Claude. Diagnóstico e [desenho](docs/engineering/V1.0.0-SPEC04-DESENHO.md) com as condições do revisor C; item 1 (sem destino, o pedido espera) em `268fa9e`. **NFS-e na pasta nova**: aprovada por B e C, suíte completa em `90e9c86` sem falhas (dados fictícios, PostgreSQL real, Drive simulado). **Monitores na pasta** (PO-78-42): desenho pronto, parte espera a PO. Ver [pareceres](docs/engineering/V1.0.0-ESTABILIZACAO-PARECERES.md). |
 
 ## Comece aqui
 
 1. Leia [arquitetura](docs/architecture/ARCHITECTURE-V1.1.md), [M02](docs/architecture/MIGRATION-PLAN.md#m02-fluxo-mínimo), [decisões da PO](docs/engineering/PO-DECISIONS.md) e [regras da equipe](docs/engineering/ENGINEERING-GUIDELINES.md).
 2. A rota nova já é aceita pelo banco (`preparando → nova ↔ pausada`), sem desligar gatilho, e nenhum escritório está nela. Com rota, só o publicador da pasta escreve: a entrega por arquivo e a cópia periódica ficam fora daquela origem.
-3. Telas do portal (nome da pasta, bloqueios, conferência de versões): programadas em 28/12, ver pareceres, "Spec 03, passo 5". Ensaio completo do escritório de teste (só ATF, dados fictícios): concluído, ver "Spec 03, passo 6". Próximo recorte: NFS-e (PO-78-34). Antes do piloto: inventário da pasta atual, ensaio com Drive real em conta de teste e a ordem de implantação (banco, robô, `drive.sh`, portal).
+3. Telas do portal (nome da pasta, bloqueios, conferência de versões): programadas em 28/12, ver pareceres, "Spec 03, passo 5". Ensaio completo do escritório de teste (só ATF, dados fictícios): concluído, ver "Spec 03, passo 6". NFS-e (PO-78-34): concluída em 29/12. Próximos: monitores (PO-78-42), CT-e e MEI na conferência da pasta. Antes do piloto: inventário da pasta atual, ensaio com Drive real em conta de teste e a ordem de implantação (banco, robô, `drive.sh`, portal).
 4. **Q-V11-01** foi respondida em 24/12: ao liberar, exigir novo pedido ([PO-78-38](docs/engineering/PO-DECISIONS.md)). Desenho no complemento de 24/12 da [Spec 02](docs/engineering/V1.0.0-SPEC02-DESENHO.md); a implementação está em curso.
 
 ## Evidência que muda o trabalho

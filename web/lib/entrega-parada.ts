@@ -1,0 +1,63 @@
+import type { Notificacao } from "@/lib/notificacoes";
+import { dataHoraBR } from "@/lib/documentos";
+
+/** Spec 04: a entrega que está parada, com o motivo e o início que o robô gravou na tarefa. */
+export type EntregaParada = {
+  org_id: string; agendamento_id: string; ie: string; nome: string; entrega_falha: string; entrega_falha_desde: string;
+  organizacoes: { nome: string; ativo: boolean } | null;
+};
+export const COLUNAS_ENTREGA_PARADA = "org_id, agendamento_id, ie, nome, entrega_falha, entrega_falha_desde, organizacoes(nome, ativo)";
+
+/** Só quem usa a pasta resolve. */
+const DO_ESCRITORIO: Record<string, string> = {
+  conflito: "O Drive já tem um arquivo com o mesmo nome e outro conteúdo. Mova ou renomeie o que está lá, e o novo segue sozinho.",
+  arquivo_perdido: "Um arquivo coletado se perdeu antes do envio. Peça esta competência de novo.",
+};
+/** Param a entrega de todos: só a LotiVisse resolve. */
+const DA_INSTALACAO: Record<string, { titulo: string; oQueFazer: string }> = {
+  sem_destino: { titulo: "Falta configurar a pasta do Google Drive", oQueFazer: "Configure a pasta no servidor." },
+  sem_espaco: { titulo: "Google Drive sem espaço", oQueFazer: "Libere espaço na conta que recebe os arquivos." },
+  sem_autorizacao: { titulo: "Acesso ao Google Drive vencido", oQueFazer: "Refaça no servidor a conexão com o Google Drive." },
+  drive_fora: { titulo: "Google Drive não responde", oQueFazer: "O robô continua tentando. Se demorar, confira o registro do robô no servidor." },
+  destino_mudou: { titulo: "A pasta do Google Drive foi trocada", oQueFazer: "Estes pedidos usavam a pasta anterior. Volte a ela até eles terminarem." },
+  inesperada: { titulo: "Falha do robô na entrega ao Drive", oQueFazer: "Confira o registro do robô no servidor." },
+};
+/** Pode passar sozinha: só vira aviso depois deste tempo. */
+const ESPERA_MINUTOS = 30;
+const PODE_PASSAR = ["drive_fora", "inesperada"];
+
+const maisAntiga = (g: EntregaParada[]) => g.map((t) => t.entrega_falha_desde).sort()[0];
+const distintos = (g: EntregaParada[], chave: (t: EntregaParada) => string) => new Set(g.map(chave)).size;
+const empresas = (g: EntregaParada[]) => distintos(g, (t) => `${t.org_id}:${t.ie}`);
+const contar = (n: number, um: string, varios: string) => (n === 1 ? `1 ${um}` : `${n} ${varios}`);
+const link = (g: EntregaParada[]) =>
+  (distintos(g, (t) => t.agendamento_id) === 1 ? `/painel/agendamentos/${encodeURIComponent(g[0].agendamento_id)}` : "/painel/agendamentos");
+
+export function avisosEntregaParada(tarefas: EntregaParada[], admin: boolean, agora: number): Notificacao[] {
+  const grupos = new Map<string, EntregaParada[]>();
+  for (const t of tarefas) {
+    if (t.organizacoes?.ativo === false) continue; // suspenso: a entrega espera a liberação
+    if (PODE_PASSAR.includes(t.entrega_falha) && agora - Date.parse(t.entrega_falha_desde) < ESPERA_MINUTOS * 60_000) continue;
+    const chave = t.entrega_falha in DO_ESCRITORIO ? `${t.entrega_falha}:${t.org_id}`
+      : !(t.entrega_falha in DA_INSTALACAO) ? null // sem pasta ou sem código da NFS-e: avisosPastas já mostra
+      : admin ? t.entrega_falha : `atraso:${t.org_id}`;
+    if (chave) grupos.set(chave, [...(grupos.get(chave) ?? []), t]);
+  }
+  return [...grupos].map(([chave, g]): Notificacao => {
+    const desde = maisAntiga(g), quantas = contar(empresas(g), "empresa", "empresas");
+    const comum = { id: `entrega:${chave}:${desde}`, link: link(g), quando: desde };
+    const acao = DO_ESCRITORIO[g[0].entrega_falha];
+    if (acao) {
+      return { ...comum, tipo: "acao", gravidade: "erro", titulo: `Entrega parada em ${empresas(g) === 1 ? g[0].nome || "1 empresa" : quantas}`,
+        texto: `${admin && g[0].organizacoes ? `${g[0].organizacoes.nome}. ` : ""}Desde ${dataHoraBR(desde)}. ${acao}` };
+    }
+    if (!admin) {
+      return { ...comum, tipo: "acao", gravidade: "alerta", titulo: "Entrega ao Drive atrasada",
+        texto: `Os arquivos de ${quantas} já foram coletados e esperam desde ${dataHoraBR(desde)}. A LotiVisse recebeu o aviso. Não precisa pedir de novo.` };
+    }
+    const { titulo, oQueFazer } = DA_INSTALACAO[g[0].entrega_falha];
+    return { ...comum, tipo: "robo", gravidade: "erro", titulo,
+      texto: `Desde ${dataHoraBR(desde)}, ${quantas} de ${contar(distintos(g, (t) => t.org_id), "escritório", "escritórios")} com arquivos à espera. ${oQueFazer} `
+        + "Só o administrador vê este aviso." };
+  });
+}

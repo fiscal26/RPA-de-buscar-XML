@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { carregarLembretesCadastroMei } from "@/lib/mei-sugestoes";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { competenciaBR, formatarDocumento, formatarIe, dataHoraBR } from "@/lib/documentos";
+import { avisosEntregaParada, COLUNAS_ENTREGA_PARADA, type EntregaParada } from "@/lib/entrega-parada";
 import { NIVEIS, pct } from "@/lib/mei";
 import { carregarMeis } from "@/lib/mei-dados";
 import { situacaoValidade } from "@/lib/nfse";
@@ -204,7 +205,8 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
   const ano = new Date().getFullYear();
   const ontem = new Date(Date.now() - 86_400_000).toISOString();
   const [{ data: agendamentos }, { data: tarefas }, { data: certificados }, meis, robos, { data: monitores }, { data: novasNfe }, lembretesMei,
-    { data: conferencias, error: erroConferencias }, saltos, bloqueadas, conferenciasPasta] = await Promise.all([
+    { data: conferencias, error: erroConferencias }, saltos, bloqueadas, conferenciasPasta,
+    { data: paradas, error: erroParadas }] = await Promise.all([
     supabase.from("xml_agendamentos").select("id, competencia, criado_em, origem").order("criado_em", { ascending: false }).limit(50),
     supabase.from("xml_tarefas")
       .select("id, org_id, agendamento_id, ie, nome, status, mensagem, tipos, detalhes, criado_em, concluido_em, xml_empresas(xml_acessos(login))")
@@ -225,6 +227,8 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
     carregarBloqueadas(supabase).catch(() => null),
     // sem esta resposta, o aviso tirado do pedido aparece inteiro
     resumirConferencias(supabase).catch(() => null),
+    supabase.from("xml_tarefas").select(COLUNAS_ENTREGA_PARADA).eq("status", "entregando").not("entrega_falha", "is", null)
+      .order("entrega_falha_desde").limit(1000),
   ]);
   const recorteConferencias = erroConferencias
     ? (tarefas ?? []).filter((t) => t.status !== "cancelado")
@@ -235,6 +239,11 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
     ...avisosNfseRefeita((tarefas ?? []).filter((t) => t.status !== "cancelado")),
     ...(admin ? avisosNfseNaoRefeita(tarefas ?? []) : []),
     ...avisosPdf((tarefas ?? []).filter((t) => t.status !== "cancelado") as unknown as TarefaComPdf[], mostrados)];
+  lista.push(...avisosEntregaParada((paradas ?? []) as unknown as EntregaParada[], admin, Date.now()));
+  if (erroParadas) {
+    lista.push({ id: "entrega:consulta-parcial", tipo: "acao", gravidade: "alerta", titulo: "Entregas ao Drive não conferidas",
+      texto: "Não foi possível conferir se há entrega parada. Reabra o sino para tentar novamente.", link: "/painel/agendamentos", quando: null });
+  }
   if (erroConferencias || (conferencias?.length ?? 0) > LIMITE_CONFERENCIAS) {
     lista.push({ id: "xml-conferencia:consulta-parcial", tipo: "acao", gravidade: "alerta",
       titulo: "Conferência de XMLs com consulta parcial",

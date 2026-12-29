@@ -1,0 +1,124 @@
+// Spec 04, item 4 (E5): entrega parada aparece no sino. O escritório vê o que ele resolve; o que é da instalação inteira vai à LotiVisse em um
+// aviso só, e o escritório fica sabendo que a entrega atrasou. Dados fictícios.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const ts = require('typescript');
+
+const raiz = path.join(__dirname, '..');
+for (const ext of ['.ts', '.tsx']) {
+  require.extensions[ext] = (m, file) => m._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+  }).outputText, file);
+}
+const falsos = {
+  'server-only': {},
+  '@/lib/mei-sugestoes': { carregarLembretesCadastroMei: async () => [] },
+  '@/lib/mei-dados': { carregarMeis: async () => ({ erros: [], meis: [] }) },
+};
+const carregar = Module._load;
+Module._load = function (pedido, pai, ...resto) {
+  const deProjeto = pai?.filename?.startsWith(path.join(raiz, 'lib'));
+  if (deProjeto && pedido in falsos) return falsos[pedido];
+  return carregar.call(this, deProjeto && pedido.startsWith('@/') ? path.join(raiz, pedido.slice(2)) : pedido, pai, ...resto);
+};
+const { carregarNotificacoes } = require('../lib/notificacoes.ts');
+
+
+const ha = (min) => new Date(Date.now() - min * 60_000).toISOString();
+/** Um banco de papel que obedece aos filtros usados pelo sino. */
+const cliente = (tarefas, erro = null) => ({ rpc: () => consulta([]), from: (t) => (t === 'xml_tarefas' ? consulta(tarefas, erro) : consulta([])) });
+function consulta(linhas, erro = null) {
+  let vale = linhas, daEntrega = false;
+  const q = new Proxy({}, { get: (_, nome) => {
+    if (nome === 'then') return (ok, falha) => Promise.resolve(daEntrega && erro ? { data: null, error: erro } : { data: vale, error: null }).then(ok, falha);
+    return (campo, a, b) => {
+      if (nome === 'eq') vale = vale.filter((l) => l[campo] === a);
+      if (nome === 'not' && campo === 'entrega_falha') { daEntrega = true; vale = vale.filter((l) => l[campo] !== b); }
+      return q;
+    };
+  } });
+  return q;
+}
+let n = 0;
+const parada = (codigo, resto = {}) => ({ id: `t${++n}`, org_id: 'o1', agendamento_id: 'ag1', ie: `16000000${n % 10}`, nome: 'Padaria', status: 'entregando', mensagem: 'm',
+  tipos: ['nfe_saida'], detalhes: { nfe_saida: { situacao: 'aguardando_drive', mensagem: 'm' } }, criado_em: ha(90), concluido_em: null,
+  entrega_falha: codigo, entrega_falha_desde: ha(60), organizacoes: { nome: 'Escritório Um', ativo: true }, ...resto });
+const avisos = async (tarefas, admin = false, erro = null) => (await carregarNotificacoes(cliente(tarefas, erro), admin)).filter((a) => a.id.startsWith('entrega:'));
+
+const DO_ESCRITORIO = ['conflito', 'arquivo_perdido'];
+const DA_INSTALACAO = ['sem_destino', 'sem_espaco', 'sem_autorizacao', 'drive_fora', 'destino_mudou', 'inesperada'];
+
+test('conflito e arquivo perdido: os dois lados veem, com o que fazer e o caminho', async () => {
+  for (const codigo of DO_ESCRITORIO) for (const admin of [false, true]) {
+    const [a, ...resto] = await avisos([parada(codigo)], admin);
+    assert.equal(resto.length, 0);
+    assert.deepEqual([a.tipo, a.gravidade, a.link], ['acao', 'erro', '/painel/agendamentos/ag1']);
+    assert.match(a.titulo, /^Entrega parada em Padaria/);
+    assert.match(a.texto, codigo === 'conflito' ? /mova ou renomeie/i : /peça esta competência de novo/i);
+    assert.equal(a.texto.startsWith('Escritório Um. '), admin);
+    assert.match(a.texto, /[Dd]esde \d{2}\/\d{2}\/\d{4}/);
+  }
+});
+
+test('várias empresas do mesmo escritório viram um aviso, com o início mais antigo; outro escritório é outro aviso', async () => {
+  const tarefas = [parada('conflito', { ie: '1' }), parada('conflito', { ie: '1', agendamento_id: 'ag2' }), parada('conflito', { ie: '2', agendamento_id: 'ag2', entrega_falha_desde: ha(300) })];
+  const [a, ...resto] = await avisos(tarefas);
+  assert.equal(resto.length, 0);
+  assert.equal(a.titulo, 'Entrega parada em 2 empresas');
+  assert.equal(a.link, '/painel/agendamentos');
+  assert.equal(a.quando, tarefas[2].entrega_falha_desde);
+  assert.equal((await avisos([...tarefas, parada('conflito', { org_id: 'o2' })], true)).length, 2);
+});
+
+test('falha da instalação: a LotiVisse vê um aviso por motivo, com o que fazer; o escritório vê só o atraso', async () => {
+  for (const codigo of DA_INSTALACAO) {
+    const tarefas = [parada(codigo, { ie: '1' }), parada(codigo, { ie: '2', org_id: 'o2', organizacoes: { nome: 'Escritório Dois', ativo: true } })];
+    const [a, ...resto] = await avisos(tarefas, true);
+    assert.equal(resto.length, 0, codigo);
+    assert.deepEqual([a.tipo, a.gravidade], ['robo', 'erro']);
+    assert.match(a.texto, /2 empresas de 2 escritórios/);
+    assert.match(a.texto, /Só o administrador vê este aviso\.$/);
+    const [e, ...mais] = await avisos([tarefas[0]]);
+    assert.equal(mais.length, 0);
+    assert.deepEqual([e.titulo, e.gravidade], ['Entrega ao Drive atrasada', 'alerta']);
+    assert.match(e.texto, /1 empresa.*não precisa pedir de novo/i);
+    assert.doesNotMatch(e.texto + e.titulo, /espaço|autoriza|servidor|robô/i, 'o escritório não resolve isso');
+  }
+  const titulos = await Promise.all(DA_INSTALACAO.map(async (c) => (await avisos([parada(c)], true))[0].titulo));
+  assert.equal(new Set(titulos).size, DA_INSTALACAO.length);
+  assert.equal((await avisos([parada('sem_espaco'), parada('sem_autorizacao', { entrega_falha_desde: ha(400) })])).length, 1, 'para o escritório, um atraso só');
+});
+
+test('queda curta não enche o sino; o que precisa de alguém aparece na hora', async () => {
+  for (const admin of [false, true]) {
+    for (const c of ['drive_fora', 'inesperada']) {
+      assert.equal((await avisos([parada(c, { entrega_falha_desde: ha(29) })], admin)).length, 0, c);
+      assert.equal((await avisos([parada(c, { entrega_falha_desde: ha(31) })], admin)).length, 1, c);
+    }
+    for (const c of [...DO_ESCRITORIO, 'sem_destino', 'sem_espaco', 'sem_autorizacao', 'destino_mudou']) {
+      assert.equal((await avisos([parada(c, { entrega_falha_desde: ha(0) })], admin)).length, 1, c);
+    }
+  }
+});
+
+test('resolvida, sem falha, de escritório suspenso ou com aviso próprio: nada aparece', async () => {
+  for (const t of [parada('conflito', { status: 'concluido' }), parada(null), parada('sem_espaco', { organizacoes: { nome: 'X', ativo: false } }),
+    parada('conflito', { organizacoes: { nome: 'X', ativo: false } }), parada('sem_pasta'), parada('codigo_nfse')]) {
+    for (const admin of [false, true]) assert.deepEqual(await avisos([t], admin), [], JSON.stringify(t));
+  }
+});
+
+test('o aviso é o mesmo enquanto a falha é a mesma, e outro quando ela volta', async () => {
+  const t = parada('conflito'), id = async (x) => (await avisos([x]))[0].id;
+  assert.equal(await id(t), await id({ ...t }));
+  assert.notEqual(await id(t), await id({ ...t, entrega_falha_desde: ha(1) }));
+});
+
+test('se a consulta falha, o sino diz que não conferiu, sem mostrar o erro', async () => {
+  const [a] = await avisos([], false, { code: 'XX000', message: 'detalhe interno' });
+  assert.equal(a.id, 'entrega:consulta-parcial');
+  assert.doesNotMatch(a.titulo + a.texto, /detalhe interno|XX000/);
+});

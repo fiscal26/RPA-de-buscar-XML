@@ -38,6 +38,7 @@ FIM = date(2026, 9, 30)
 def cfg(tmp_path_factory):
     cfg = copy.deepcopy(config.PADRAO)
     cfg["pastas"]["destino"] = str(tmp_path_factory.mktemp("v2"))
+    cfg["pastas"]["so_neste_computador"] = True  # estes testes param na coleta: sem isto, sem Drive, o pedido espera (Spec 04)
     cfg["atf"]["conferir_em_html"] = False
     cfg["portal"].update(supabase_url="https://exemplo.invalid", chave_service_role="falsa", site="")
     return cfg

@@ -1177,6 +1177,7 @@ class Portal:
             "/rest/v1/rpc/xml_mei_registrar_contexto", "/rest/v1/rpc/xml_nfe_confirmar", "/rest/v1/rpc/xml_nfe_devolver",
             "/rest/v1/rpc/xml_entrega_registrar", "/rest/v1/rpc/xml_entrega_autorizar",
             "/rest/v1/rpc/xml_entrega_confirmar", "/rest/v1/rpc/xml_entrega_anotar",
+            "/rest/v1/rpc/xml_entrega_anotar_falha",
             "/rest/v1/rpc/xml_entrega_rota", "/rest/v1/rpc/xml_entrega_encerrar", "/rest/v1/rpc/xml_pastas_pendentes",
             "/rest/v1/rpc/xml_tarefa_adiar", "/rest/v1/rpc/xml_tarefa_confirmar_parada",
         ):
@@ -1298,7 +1299,10 @@ class Portal:
         return self._entrega("confirmar", tarefa, p_caminho=caminho, p_md5=md5)
 
     def entrega_anotar(self, tarefa: dict, mensagem: str, caminho: str | None = None) -> bool:
-        return self._entrega("anotar", tarefa, p_mensagem=mensagem, p_caminho=caminho)
+        try:
+            return self._entrega("anotar_falha", tarefa, p_mensagem=mensagem, p_caminho=caminho, p_codigo=entrega_drive.codigo_da_falha(mensagem))
+        except ContratoPortalIndisponivel:  # banco sem a migração 20261230100000: só o aviso
+            return self._entrega("anotar", tarefa, p_mensagem=mensagem, p_caminho=caminho)
 
     def avisar_mei(self, ie: str, *, org_id: str | None = None) -> dict:
         """Pede ao portal que confira os limites desse MEI e mande o alerta à equipe (sem esperar o dia seguinte)."""
