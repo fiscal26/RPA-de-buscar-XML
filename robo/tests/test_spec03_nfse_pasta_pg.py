@@ -113,7 +113,9 @@ def test_percurso_espera_a_pasta_entrega_e_a_cancelada_sai_do_lote(e):
     e.pedir("2026-11", [])
     e.passada()
     assert e.drive.f == antes, "nada mudou: nada é tocado"
-    assert "refez" not in e.sql("select string_agg(detalhes::text, ' ') from xml_tarefas t join xml_agendamentos a on a.id=t.agendamento_id where a.competencia='2026-11-01'")
+    ultimo = "(select t.id from xml_tarefas t join xml_agendamentos a on a.id=t.agendamento_id where a.competencia='2026-11-01')"
+    assert e.sql(f"select count(*) from xml_tarefas where id={ultimo} and detalhes ? 'nfse_refeitos'") == "0", "o aviso já dado não se repete"
+    assert e.sql(f"select count(*) from xml_entrega_tarefas where tarefa_id={ultimo}") == "0", "mês que já chegou não é registrado de novo"
 
 
 def test_pedido_que_esperou_nao_desfaz_o_mais_novo_e_os_dois_terminam(e):
@@ -128,6 +130,27 @@ def test_pedido_que_esperou_nao_desfaz_o_mais_novo_e_os_dois_terminam(e):
     d = e.pedir("2026-09", [])
     e.passada()
     assert e.tarefa(d["id"])[0] == "concluido" and e.sql("select count(*) from xml_entregas where estado in ('pendente','conflito')") == "0"
+
+
+def test_lista_que_mudou_no_servidor_sem_pedido_que_a_registre_nao_prende_quem_espera(e, monkeypatch):
+    """O pedido de outubro refaz setembro e é cancelado antes de terminar: a lista de setembro não é mais a que o banco espera."""
+    e.confirmar()
+    a = e.pedir("2026-09", [nota(1, C1, "1"), nota(2, C2, "2")])
+    with monkeypatch.context() as m:
+        publicar = nfse.publicar_arquivo
+
+        def cancelar(caminho, escrever):
+            if "102026" in caminho.parts:
+                e.sql("select xml_cancelar_agendamento(a.id) from xml_agendamentos a where a.competencia='2026-10-01'")
+            return publicar(caminho, escrever)
+        m.setattr(nfse, "publicar_arquivo", cancelar)
+        passos = [robo_xml.time.monotonic()]
+        m.setattr(robo_xml.time, "monotonic", lambda: passos.append(passos[-1] + 60) or passos[-1])
+        assert e.pedir("2026-10", [evento(3, C1), nota(4, C3, "3", mes="2026-10")])["status"] == "cancelado"
+    [lista] = e.raiz.rglob("092026/_diagnostico/entrega.json")
+    assert publicador_pasta._md5(lista.read_bytes()) not in e.sql("select string_agg(md5, ' ') from xml_entregas")
+    e.passada()
+    assert e.tarefa(a["id"])[0] == "concluido" and e.pasta() == mes("2", (2,), (1,), aviso=True)
 
 
 @pytest.mark.parametrize("arquivo, fim", [("NFS-e Emitidas 092026.xml", "concluido"), (f"{C1}.xml", "entregando")], ids=["no lote", "na consulta"])
@@ -342,6 +365,22 @@ def test_muitos_arquivos_continuam_na_passada_seguinte_e_o_lote_vai_antes(e, mon
     assert e.pasta() == mes("1 2 3", (1, 2, 3)) and e.tarefa(t["id"])[0] == "concluido"
 
 
+def test_o_que_a_dominio_importa_de_todos_os_pedidos_vai_antes_da_consulta(e):
+    e.confirmar()
+    e.pedir("2026-09", [nota(1, C1, "1")])
+    e.pedir("2026-10", [nota(2, C2, "2", mes="2026-10")])
+    ordem, original = [], e.drive.criar
+
+    def criar(*a, **k):
+        visto = original(*a, **k)
+        ordem.append(e.drive.caminho(a[0]).removeprefix(f"{BASE}/").split("/")[0])
+        return visto
+    e.drive.criar = criar
+    e.passada()
+    vieram = [o for o in ordem if o in ("Empresas", "Consulta NFS-e")]
+    assert vieram == sorted(vieram, reverse=True) and len(set(vieram)) == 2
+
+
 # ------------------------------------------------------------------------------------------------ de quem é a pasta
 def _portal(e):
     return e.sql("select coalesce(string_agg(ie||' '||codigo_cadastro||' '||coalesce(nome_pasta,'-')||' '||esperando||' '||coalesce(nullif((select n.problema from xml_pastas_nfse_portal() n where n.ie=p.ie),''),'ok'), ';' order by ie),'') from xml_pastas_portal() p")
@@ -404,14 +443,14 @@ def test_o_banco_recusa_tirar_arquivo_sem_motivo(e):
     ids = e.sql("select trim(both '[]' from jsonb_agg(jsonb_build_object('id', id))::text) from xml_publicacoes where competencia='2026-09-02' and estado='publicada' and nome not like '%.xlsx'")
     reserva = e.sql(f"select xml_publicador_reservar('{A}')")
 
-    def decidir(competencia, arquivos=""):
-        return e.sql(f"""select xml_pasta_decidir('{A}','{reserva}',id,tentativa_id,'{pasta}','{competencia}',1,'[{arquivos}]')
+    def decidir(competencia, arquivos="", versao=1):
+        return e.sql(f"""select xml_pasta_decidir('{A}','{reserva}',id,tentativa_id,'{pasta}','{competencia}',{versao},'[{arquivos}]')
           from xml_tarefas where id='{t['id']}'""")
     planilha = e.sql("select id from xml_publicacoes where nome like '%.xlsx'")
     for sai in ("", f',{{"sai":"{planilha}","motivo":"faltou"}}'):
         with pytest.raises((RuntimeError, AssertionError), match="sem motivo"):
             decidir("2026-09-02", ids + sai)
-    assert decidir("2026-09-01") == "f", "pedido de NFS-e não mexe na pasta do ATF"
+    assert decidir("2026-09-01", versao=0) == "f", "pedido de NFS-e não mexe na pasta do ATF"
 
 
 def test_a_rota_da_nfse_so_liga_com_a_do_atf(e):
