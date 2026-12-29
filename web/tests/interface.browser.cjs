@@ -605,6 +605,37 @@ async function acessivel(page, seletor = 'main') {
     assert.deepEqual(falhas, []);
     await contexto.close();
   });
+  await teste('Entrega parada: motivo, caminho certo e tentar agora', async () => {
+    const contexto = await navegador.newContext({ viewport: { width: 1440, height: 900 }, extraHTTPHeaders: { 'x-interface-fila': '1' }, reducedMotion: 'reduce' });
+    const p = await contexto.newPage();
+    const falhas = []; p.on('pageerror', (e) => falhas.push(e.message));
+    const capturar = async (nome) => { if (process.env.CAPTURAS) await p.screenshot({ path: path.join(process.env.CAPTURAS, `${nome}.png`), fullPage: true }); };
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f8`);
+    const faixa = p.locator('.entrega-parada');
+    await faixa.getByText(/A entrega de 3 empresas ao Drive está parada desde 15\/11\/2026/).waitFor();
+    assert.equal(await faixa.getByRole('listitem').count(), 3);
+    assert.equal(await faixa.getByText('estão guardados').count(), 0, 'um deles se perdeu');
+    assert.equal(await faixa.getByRole('link', { name: 'Fazer um novo pedido' }).getAttribute('href'), '/painel/agendar');
+    const botao = faixa.getByRole('button', { name: 'Tentar agora', exact: true });
+    for (const tema of ['claro', 'escuro']) for (const width of [390, 1440]) {
+      await p.evaluate((x) => { document.documentElement.dataset.tema = x; }, tema); await p.setViewportSize({ width, height: 900 });
+      assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.ok((await botao.boundingBox()).height >= 44, 'alvo de toque');
+      await acessivel(p); await capturar(`entrega-parada-${tema}-${width}`);
+    }
+    await botao.click();
+    await faixa.getByText('O robô tenta de novo em instantes.').waitFor();
+    assert.equal(await botao.count(), 0);
+    await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f9`);
+    await botao.click();
+    const erro = faixa.getByRole('alert');
+    await erro.waitFor();
+    await faixa.getByText('Os arquivos já coletados estão guardados.').waitFor();
+    assert.equal(await erro.innerText(), 'Não foi possível avisar o robô. Ele continua tentando sozinho.');
+    await acessivel(p); await capturar('entrega-parada-erro');
+    assert.deepEqual(falhas, []);
+    await contexto.close();
+  });
   await teste('Agendar com outro pedido em andamento pergunta o que fazer; repetir pedido concluído pede confirmação', async () => {
     const contexto = await navegador.newContext({ viewport: { width: 390, height: 844 }, extraHTTPHeaders: { 'x-interface-fila': '1' }, reducedMotion: 'reduce' });
     const p = await contexto.newPage();

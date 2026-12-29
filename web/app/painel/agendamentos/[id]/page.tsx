@@ -7,14 +7,17 @@ import AutoRefresh from "@/components/AutoRefresh";
 import { contexto } from "@/lib/sessao";
 import { competenciaBR, dataHoraBR } from "@/lib/documentos";
 import { ORDEM_TAREFAS, SITUACAO, SITUACOES_ABERTAS, expandirTipos, situacaoTarefa } from "@/lib/xml";
+import { entregaParadaDoPedido } from "@/lib/entrega-parada";
 import { CANCELADA_PELA_SUSPENSAO } from "@/lib/suspensao";
 import Cancelar from "./Cancelar";
+import EntregaParada from "./EntregaParada";
 import Pausa from "./Pausa";
 
 type Tarefa = {
   id: string; empresa_id: string | null; ie: string; nome: string; codigo: string; tipos: string[]; status: string; mensagem: string;
   detalhes: Record<string, { situacao?: string; mensagem?: string; importacao_xml?: SelecaoXml }>; concluido_em: string | null;
   parada_ate: string | null; tentar_novamente_em: string | null;
+  entrega_falha: string | null; entrega_falha_desde: string | null; entrega_tentar_em: string | null;
 };
 
 // ordem dos contadores no topo
@@ -31,9 +34,11 @@ export default async function DetalheAgendamento({ params, searchParams }: {
     .from("xml_agendamentos").select("id, org_id, nome_arquivo, competencia, executar_em, criado_em, origem, pausado_em").eq("id", id).maybeSingle();
   if (!ag) notFound();
   const { data } = await supabase
-    .from("xml_tarefas").select("id, empresa_id, ie, nome, codigo, tipos, status, mensagem, detalhes, concluido_em, parada_ate, tentar_novamente_em")
+    .from("xml_tarefas").select("id, empresa_id, ie, nome, codigo, tipos, status, mensagem, detalhes, concluido_em, parada_ate, tentar_novamente_em, "
+      + "entrega_falha, entrega_falha_desde, entrega_tentar_em")
     .eq("agendamento_id", id).order("nome");
-  const empresas = (data ?? []) as Tarefa[];
+  const empresas = (data ?? []) as unknown as Tarefa[];
+  const entregaParada = entregaParadaDoPedido(empresas, Date.now());
   const { data: repeticao, error: erroRepeticao } = ag.origem === "sefaz" ? await supabase.from("xml_agendamentos")
     .select("id, executar_em, reprocessamento_automatico, xml_tarefas(status, empresa_id, tipos)").eq("reprocessamento_de", id).maybeSingle()
     : { data: null, error: null };
@@ -132,6 +137,8 @@ export default async function DetalheAgendamento({ params, searchParams }: {
           As entregas no Drive continuam.
         </p>
       )}
+
+      {entregaParada && <EntregaParada id={id} parada={entregaParada} />}
 
       {suspensas > 0 && (
         <p className="faixa alerta" role="status">

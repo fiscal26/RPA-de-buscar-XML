@@ -117,6 +117,27 @@ test('o aviso é o mesmo enquanto a falha é a mesma, e outro quando ela volta',
   assert.notEqual(await id(t), await id({ ...t, entrega_falha_desde: ha(1) }));
 });
 
+const { entregaParadaDoPedido } = require('../lib/entrega-parada.ts');
+const noPedido = (...ts) => entregaParadaDoPedido(ts, Date.now());
+
+test('na tela do pedido: cada motivo tem texto, e só os que tentar resolve têm o botão', () => {
+  for (const c of [...DO_ESCRITORIO, ...DA_INSTALACAO, 'sem_pasta', 'codigo_nfse']) {
+    const p = noPedido(parada(c)), outro = ['arquivo_perdido', 'sem_pasta', 'codigo_nfse'].includes(c);
+    assert.ok(p.motivos[0].texto.length > 20, c);
+    assert.deepEqual([p.tentar, Boolean(p.motivos[0].caminho)], [outro ? 'nao' : 'sim', outro], c);
+  }
+  assert.equal(noPedido(parada(null), parada('conflito', { status: 'concluido' })), null);
+});
+
+test('na tela do pedido: motivos diferentes separados, início mais antigo e o botão volta depois de um minuto', () => {
+  const p = noPedido(parada('conflito'), parada('conflito', { entrega_falha_desde: ha(500) }), parada('arquivo_perdido'));
+  assert.deepEqual([p.empresas, p.motivos.map((m) => [m.codigo, m.empresas]), p.tentar], [3, [['conflito', 2], ['arquivo_perdido', 1]], 'sim']);
+  assert.ok(Date.now() - Date.parse(p.desde) > 499 * 60_000);
+  assert.equal(noPedido(parada('conflito', { entrega_tentar_em: ha(0.5) }), parada('arquivo_perdido')).tentar, 'pedido');
+  assert.equal(noPedido(parada('conflito', { entrega_tentar_em: ha(1.1) })).tentar, 'sim');
+  assert.equal(noPedido(parada('conflito', { entrega_tentar_em: ha(0.5) }), parada('sem_espaco')).tentar, 'sim', 'falta pedir para uma');
+});
+
 test('se a consulta falha, o sino diz que não conferiu, sem mostrar o erro', async () => {
   const [a] = await avisos([], false, { code: 'XX000', message: 'detalhe interno' });
   assert.equal(a.id, 'entrega:consulta-parcial');

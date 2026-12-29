@@ -18,7 +18,7 @@ const horas = async () => Math.round((Date.now() - (await falha()).d) / 3_600_00
 before(async () => {
   db = new PGlite({ extensions: { pgcrypto } });
   await db.exec(`create schema auth; create table auth.users(id uuid primary key); create role anon; create role authenticated;
-    create role service_role bypassrls; create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;`);
+    create role service_role bypassrls; create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('t.uid', true),'')::uuid$$;`);
   await db.exec(fs.readFileSync(require.resolve("../supabase/schema.sql"), "utf8"));
 });
 after(() => db.close());
@@ -88,6 +88,46 @@ test("motivo desconhecido é recusado, e escritório suspenso ou outra tentativa
   await db.exec("update organizacoes set ativo=false");
   assert.equal(await anotar("conflito"), false);
   assert.equal((await falha()).c, null);
+});
+
+const PESSOAS = { escritorio: ["a", "'" + A + "'", "usuario", true], vizinho: ["b", "'00000000-0000-4000-8000-0000000000a2'", "gestor", true],
+  lotivisse: ["c", "null", "admin", true], desligado: ["d", "'" + A + "'", "gestor", false] };
+const uid = (q) => `00000000-0000-4000-8000-0000000000e${PESSOAS[q][0]}`;
+/** Como a pessoa, com o papel do navegador. */
+const tentar = async (quem) => {
+  await db.exec(`set t.uid='${quem ? uid(quem) : ""}'; set role authenticated`);
+  try { return await um("select xml_entrega_tentar_agora($1)", [T]); } finally { await db.exec("reset role; reset t.uid"); }
+};
+const pessoas = async () => {
+  await db.exec("insert into organizacoes(id,nome) values('00000000-0000-4000-8000-0000000000a2','B')");
+  for (const [q, [, org, papel, ativo]] of Object.entries(PESSOAS)) {
+    await db.exec(`insert into auth.users(id) values('${uid(q)}') on conflict do nothing;
+      insert into perfis(id,org_id,nome,email,papel,ativo) values('${uid(q)}',${org},'x','${q}@ficticio.test','${papel}',${ativo})
+        on conflict (id) do update set org_id=excluded.org_id, papel=excluded.papel, ativo=excluded.ativo`);
+  }
+};
+
+test("tentar agora: o escritório e a LotiVisse pedem, uma vez por minuto; outro escritório, desligado ou sem login, não", async () => {
+  await pessoas(); await anotar("conflito");
+  for (const quem of ["vizinho", "desligado", null]) await assert.rejects(tentar(quem), /Sem permissão/, String(quem));
+  assert.equal(await um("select entrega_tentar_em from xml_tarefas"), null);
+  assert.equal(await tentar("escritorio"), 1);
+  assert.ok(await um("select entrega_tentar_em from xml_tarefas"));
+  assert.equal(await tentar("lotivisse"), 0, "acabou de ser pedido");
+  await db.exec("update xml_tarefas set entrega_tentar_em = now() - interval '61 seconds'");
+  assert.equal(await tentar("lotivisse"), 1);
+  assert.deepEqual([(await falha()).c, await um("select status from xml_tarefas")], ["conflito", "entregando"], "nada além da hora muda");
+});
+
+test("tentar agora só alcança o que tentar de novo pode resolver", async () => {
+  await pessoas();
+  assert.equal(await tentar("escritorio"), 0, "sem falha");
+  for (const [codigo, n] of [["arquivo_perdido", 0], ["sem_pasta", 0], ["codigo_nfse", 0], ["sem_espaco", 1]]) {
+    await anotar(codigo);
+    assert.equal(await tentar("escritorio"), n, codigo);
+  }
+  await db.exec("update xml_tarefas set entrega_tentar_em=null; update organizacoes set ativo=false");
+  await assert.rejects(tentar("lotivisse"), (e) => e.code === "PT423");
 });
 
 test("só o robô anota", async () => {

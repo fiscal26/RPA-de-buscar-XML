@@ -484,6 +484,10 @@ main.painel:focus { outline: none; }
 .faixa.alerta { background: var(--alerta-fundo); color: var(--alerta); border-color: color-mix(in srgb, var(--alerta) 25%, transparent); }
 .faixa.ok { background: var(--carimbo-fundo); color: var(--carimbo); border-color: color-mix(in srgb, var(--carimbo) 25%, transparent); }
 .faixa.neutra { background: var(--superficie); color: var(--texto); border-color: var(--linha); }
+.entrega-parada { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem 1.25rem; flex-wrap: wrap; }
+.entrega-parada > [role="status"] { flex: 1 1 20rem; }
+.entrega-parada p { margin: 0.35rem 0 0; }
+.entrega-parada button { min-height: 44px; }
 .suave { color: var(--suave); font-size: 0.9rem; }
 
 label { display: block; font-weight: 600; margin: 1rem 0 0.35rem; font-size: 0.93rem; color: var(--forte); }

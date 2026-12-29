@@ -1292,6 +1292,11 @@ class Portal:
         except ContratoPortalIndisponivel:
             return []
 
+    def entregas_a_tentar(self, desde: str) -> list[dict]:
+        return self._r("GET", "/rest/v1/xml_tarefas", params={
+            "select": "tentativa_id,entrega_tentar_em", "status": "eq.entregando", "order": "entrega_tentar_em",
+            "entrega_tentar_em": f"gt.{desde}" if desde else "not.is.null"}).json()
+
     def entrega_autorizar(self, tarefa: dict) -> bool:
         return self._entrega("autorizar", tarefa)
 
@@ -1461,6 +1466,7 @@ class Robo:
         # sem destino, os pedidos esperam a configuração: só o robô que declara guardar tudo no próprio computador conclui sem entregar
         self.entrega_drive = None if so_aqui else entrega_drive.EntregaDrive(cfg["pastas"]["destino"], destino_drive)
         self.executor.confirmar_entrega_drive = self.entrega_drive is not None
+        self._tentar_desde = ""  # hora do último "tentar agora" atendido, no relógio do banco
         self.executor.ao_progresso = self._andamento
         self.executor.ao_mei = self._mei
         self.em_curso: dict[int, tuple[dict, dict]] = {}  # trabalho -> (tarefa reservada, detalhes por serviço)
@@ -1621,9 +1627,21 @@ class Robo:
 
     def _enviar_drive(self):
         while not self.parar:
+            self._atender_tentar_agora()
             self.entrega_drive.processar(self.portal.atualizar_tarefa_reservada, motivo=self.portal.motivo_recusa,
                                          banco=self.portal)
             time.sleep(15)
+
+    def _atender_tentar_agora(self):
+        """O botão do portal só encurta a espera: sem esta leitura, a nova tentativa vem na hora de sempre."""
+        try:
+            pedidos = self.portal.entregas_a_tentar(self._tentar_desde)
+        except Exception as erro:
+            log.debug("Pedidos de nova tentativa de entrega não lidos: %s", erro)
+            return
+        for p in pedidos:
+            self.entrega_drive.sem_espera(p["tentativa_id"])
+            self._tentar_desde = p["entrega_tentar_em"]
 
     def _renovar_atf(self):
         tarefas = list(self.tarefas_atuais) + list(getattr(self, "aguardando", {}).values())

@@ -417,6 +417,9 @@ class EntregaDrive:
         teto = 300 if aviso in (SEM_PASTA, SEM_CODIGO_NFSE) else 3600  # quem acabou de confirmar a pasta está olhando a tela
         self._espera[caminho.name] = (falhas, time.monotonic() + min(teto, 30 * 2 ** min(falhas, 7)))
 
+    def sem_espera(self, tentativa: str) -> None:
+        self._espera.pop(f'{tentativa}.json', None)
+
     def _recuperar_suspensas(self) -> None:
         """Na partida e a cada 10 minutos: um robô antigo na mesma pasta pode ter guardado o pedido de uma tarefa que ainda vale.
         Tarefa em entrega, ou cancelada pela suspensão, não volta à coleta, e por isso só aqui ele seria encontrado de novo."""
