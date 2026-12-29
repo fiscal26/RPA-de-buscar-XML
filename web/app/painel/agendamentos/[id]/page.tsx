@@ -35,7 +35,7 @@ export default async function DetalheAgendamento({ params, searchParams }: {
   if (!ag) notFound();
   const { data } = await supabase
     .from("xml_tarefas").select("id, empresa_id, ie, nome, codigo, tipos, status, mensagem, detalhes, concluido_em, parada_ate, tentar_novamente_em, "
-      + "entrega_falha, entrega_falha_desde, entrega_tentar_em")
+      + "entrega_falha, entrega_falha_desde, entrega_tentar_em, entrega_vista_em")
     .eq("agendamento_id", id).order("nome");
   const empresas = (data ?? []) as unknown as Tarefa[];
   const suspenso = (ag.organizacoes as unknown as { ativo: boolean } | null)?.ativo === false; // a entrega espera a liberação

@@ -18,17 +18,21 @@ create unique index if not exists xml_entrega_emails_aberto_idx on public.xml_en
 alter table public.xml_entrega_emails enable row level security;
 revoke all on public.xml_entrega_emails from public, anon, authenticated;
 
--- As falhas que pedem aviso agora. Os prazos são os do sino (web/lib/entrega-parada.ts). Pasta sem nome e código da NFS-e têm aviso próprio.
+-- As falhas que pedem aviso agora: as das tarefas e a da cópia automática, que o robô informa no sinal de vida. Os prazos são os do sino (web/lib/entrega-parada.ts). Pasta sem nome e código da NFS-e têm aviso próprio.
 create or replace function public.xml_entrega_falhas_abertas() returns table (codigo text, org_id uuid, desde timestamptz, empresas integer)
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-  select f.codigo, f.dono, min(f.desde), count(distinct (f.org_id, f.ie))::integer
+  select f.codigo, f.dono, min(f.desde), count(distinct (f.org_id, f.ie)) filter (where f.org_id is not null)::integer
     from (select coalesce(t.entrega_falha, 'sem_noticia') as codigo, t.org_id, t.ie,
                  case when t.entrega_falha in ('conflito', 'arquivo_perdido') then t.org_id end as dono,
                  case when t.entrega_falha is null then t.entrega_vista_em else t.entrega_falha_desde end as desde
             from public.xml_tarefas t join public.organizacoes o on o.id = t.org_id and o.ativo
-           where t.status = 'entregando' and coalesce(t.entrega_falha, '') not in ('sem_pasta', 'codigo_nfse')) f
+           where t.status = 'entregando' and coalesce(t.entrega_falha, '') not in ('sem_pasta', 'codigo_nfse')
+          union all
+          select r.info->'copia_drive'->>'codigo', null, null, null, (r.info->'copia_drive'->>'desde')::timestamptz
+            from public.xml_robos r where r.info->'copia_drive'->>'codigo' <> '') f
    where f.desde <= clock_timestamp() - case f.codigo when 'sem_noticia' then interval '24 hours' when 'drive_fora' then interval '30 minutes'
-                                                      when 'inesperada' then interval '30 minutes' else interval '0' end
+                                                      when 'inesperada' then interval '30 minutes' when 'copia_parada' then interval '30 minutes'
+         when 'danfe_pendente' then interval '30 minutes' else interval '0' end
    group by f.codigo, f.dono
 $$;
 

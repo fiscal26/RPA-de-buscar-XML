@@ -155,6 +155,31 @@ test("o tempo em que o escritório ficou suspenso não conta como atraso", async
   assert.equal((await dias()).f, null, "sem falha, continua sem início");
 });
 
+test("a reativação só reconta o escritório reativado, e tentar agora só alcança o pedido clicado", async () => {
+  await pessoas(); await anotar("conflito");
+  const B = "00000000-0000-4000-8000-0000000000a2", outra = (n) => `00000000-0000-4000-8000-0000000000c${n}`;
+  for (const [n, org] of [[2, B], [3, A]]) {
+    await db.exec(`insert into xml_agendamentos(id,org_id,competencia) values('${outra(n)}','${org}','2026-0${n}-01');
+      insert into xml_tarefas(id,agendamento_id,org_id,ie,nome,status,tentativa_id,tipos) values('${outra(n)}','${outra(n)}','${org}','16100000${n}','x','processando','${outra(n)}','{nfe_saida}');
+      update xml_tarefas set status='entregando' where id='${outra(n)}'; update xml_tarefas set entrega_falha='conflito' where id='${outra(n)}'`);
+  }
+  await db.exec("update xml_tarefas set entrega_falha_desde = now() - interval '10 days', entrega_vista_em = now() - interval '10 days'");
+  await db.exec(`update organizacoes set ativo=false where id='${A}'; update organizacoes set ativo=true where id='${A}'`);
+  assert.deepEqual((await db.query("select extract(day from now() - entrega_falha_desde)::int f, extract(day from now() - entrega_vista_em)::int v from xml_tarefas order by id")).rows,
+    [{ f: 0, v: 0 }, { f: 10, v: 10 }, { f: 0, v: 0 }]);
+  assert.equal(await tentar("escritorio"), 1);
+  assert.deepEqual((await db.query("select id from xml_tarefas where entrega_tentar_em is not null")).rows, [{ id: T }]);
+});
+
+test("a migração dá o prazo de notícia a quem já estava em entrega, e só a quem não tem", async () => {
+  await db.exec("update xml_tarefas set entrega_vista_em = null");
+  await db.exec(migracao);
+  assert.equal(await um("select extract(epoch from now() - entrega_vista_em)::int / 60 from xml_tarefas"), 0);
+  await db.exec("update xml_tarefas set entrega_vista_em = now() - interval '30 hours'");
+  await db.exec(migracao);
+  assert.equal(await um("select extract(epoch from now() - entrega_vista_em)::int / 3600 from xml_tarefas"), 30);
+});
+
 test("só o robô anota", async () => {
   const f = "xml_entrega_anotar_falha(uuid,uuid,text,text,text)";
   const pode = async (r) => um("select has_function_privilege($1,$2,'execute')", [r, f]);

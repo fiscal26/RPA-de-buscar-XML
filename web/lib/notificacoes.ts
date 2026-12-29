@@ -4,7 +4,7 @@ import { carregarLembretesCadastroMei } from "@/lib/mei-sugestoes";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { competenciaBR, formatarDocumento, formatarIe, dataHoraBR } from "@/lib/documentos";
 import {
-  avisosEntregaParada, COLUNAS_ENTREGA_PARADA, COLUNAS_SEM_NOTICIA, SEM_NOTICIA_HORAS, semNoticia, type EntregaParada,
+  avisoDaCopia, avisosEntregaParada, COLUNAS_ENTREGA_PARADA, COLUNAS_SEM_NOTICIA, SEM_NOTICIA_HORAS, semNoticia, type EntregaParada,
 } from "@/lib/entrega-parada";
 import { NIVEIS, pct } from "@/lib/mei";
 import { carregarMeis } from "@/lib/mei-dados";
@@ -365,6 +365,8 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
             + `a atual vai no envio seguinte, se tiver até 35 dias. Onde: ${lugares}. Só o administrador vê este aviso.`,
           link: "/painel/agendamentos", quando: recusados.desde });
       }
+      const copia = desde || semConsulta ? null : avisoDaCopia(agente, (paradas ?? []) as unknown as EntregaParada[], Date.now());
+      if (copia) lista.push(copia);
       if (desde) {
         lista.push({ id: `drive-parado:${agente.id}:${desde}`, tipo: "robo", gravidade: "erro", titulo: "Envio ao Drive parado",
           texto: `Desde ${dataHoraBR(desde)} não foi possível conferir os escritórios suspensos no banco, e por segurança nada é enviado. `

@@ -29,7 +29,7 @@ const { carregarNotificacoes } = require('../lib/notificacoes.ts');
 
 const ha = (min) => new Date(Date.now() - min * 60_000).toISOString();
 /** Um banco de papel que obedece aos filtros usados pelo sino. */
-const cliente = (tarefas, erro = null) => ({ rpc: () => consulta([]), from: (t) => (t === 'xml_tarefas' ? consulta(tarefas, erro) : consulta([])) });
+const cliente = (tarefas, erro = null, robos = []) => ({ rpc: () => consulta([]), from: (t) => (t === 'xml_tarefas' ? consulta(tarefas, erro) : consulta(t === 'xml_robos' ? robos : [])) });
 function consulta(linhas, erro = null) {
   let vale = linhas, daEntrega = false;
   const q = new Proxy({}, { get: (_, nome) => {
@@ -51,7 +51,7 @@ const parada = (codigo, resto = {}) => ({ id: `t${++n}`, org_id: 'o1', agendamen
 const avisos = async (tarefas, admin = false, erro = null) => (await carregarNotificacoes(cliente(tarefas, erro), admin)).filter((a) => a.id.startsWith('entrega:'));
 
 const DO_ESCRITORIO = ['conflito', 'arquivo_perdido'];
-const DA_INSTALACAO = ['sem_destino', 'sem_espaco', 'sem_autorizacao', 'drive_fora', 'destino_mudou', 'original_ausente', 'inesperada'];
+const DA_INSTALACAO = ['sem_destino', 'sem_espaco', 'sem_autorizacao', 'drive_fora', 'destino_mudou', 'original_ausente', 'inesperada', 'destino_ausente', 'danfe_pendente'];
 
 test('conflito e arquivo perdido: os dois lados veem, com o que fazer e o caminho', async () => {
   for (const codigo of DO_ESCRITORIO) for (const admin of [false, true]) {
@@ -157,6 +157,45 @@ test('entrega há mais de um dia sem motivo e sem notícia do robô: a LotiVisse
   assert.ok(Date.now() - Date.parse(a.quando) > 29 * 3_600_000);
   assert.equal((await avisos([calada(25)]))[0].titulo, 'Entrega ao Drive atrasada');
   for (const t of [calada(23), calada(25, { status: 'concluido' }), calada(25, { organizacoes: { nome: 'X', ativo: false } })]) assert.deepEqual(await avisos([t], true), []);
+});
+
+test('na tela do pedido: a entrega sem notícia aparece como no sino, sem o botão', () => {
+  const calada = (h, resto = {}) => parada(null, { entrega_falha_desde: null, entrega_vista_em: ha(h * 60), ...resto });
+  const p = noPedido(calada(25), calada(30), calada(23), parada('conflito', { entrega_vista_em: ha(30 * 60) }));
+  assert.deepEqual([p.motivos.map((m) => [m.codigo, m.empresas]), p.tentar], [[['sem_noticia', 2], ['conflito', 1]], 'sim']);
+  assert.ok(Date.now() - Date.parse(p.desde) > 29 * 3_600_000);
+  assert.equal(noPedido(calada(25)).tentar, 'nao');
+  assert.equal(entregaParadaDoPedido([calada(25)], false, Date.now()).motivos[0].codigo, 'atraso');
+  for (const t of [calada(23), calada(25, { status: 'concluido' }), calada(25, { entrega_vista_em: null })]) assert.equal(noPedido(t), null);
+});
+
+test('se só a consulta das entregas sem notícia falha, o sino diz que não conferiu', async () => {
+  const banco = cliente([]), de = banco.from;
+  banco.from = (t) => {
+    const q = de(t); let calada = false;
+    return t !== 'xml_tarefas' ? q : new Proxy({}, { get: (_, nome, eu) => (nome === 'then'
+      ? (ok, falha) => (calada ? Promise.resolve({ data: null, error: { message: 'x' } }).then(ok, falha) : q.then(ok, falha))
+      : (...a) => { if (a[0] === 'entrega_vista_em' && nome === 'lt') calada = true; q[nome](...a); return eu; }) });
+  };
+  assert.deepEqual((await carregarNotificacoes(banco, false)).filter((a) => a.id.startsWith('entrega:')).map((a) => a.titulo), ['Entregas ao Drive não conferidas']);
+});
+
+test('cópia automática: a LotiVisse vê o motivo uma vez; o escritório não vê', async () => {
+  const sino = async (copia_drive, { admin = true, tarefas = [], info = {} } = {}) => (await carregarNotificacoes(
+    cliente(tarefas, null, [{ id: 'r1', ultimo_sinal: ha(0), info: { ...info, copia_drive } }]), admin)).filter((a) => a.id.startsWith('drive-copia:'));
+  const c = (codigo, min = 60) => ({ codigo, desde: ha(min), diferentes: 2 });
+  for (const codigo of ['sem_espaco', 'sem_autorizacao', 'drive_fora', 'inesperada', 'copia_conflito', 'copia_parada']) {
+    const [a, ...resto] = await sino(c(codigo));
+    assert.equal(resto.length, 0);
+    assert.match(a.texto, /^Desde \d{2}\/\d{2}\/\d{4}.*Só o administrador vê este aviso\.$/);
+    assert.doesNotMatch(a.titulo + a.texto, /undefined|_/);
+    assert.deepEqual(await sino(c(codigo), { admin: false }), []);
+  }
+  assert.match((await sino(c('copia_conflito')))[0].texto, /2 arquivos\./);
+  for (const codigo of ['drive_fora', 'inesperada', 'copia_parada']) assert.deepEqual(await sino(c(codigo, 29)), [], codigo);
+  assert.deepEqual(await sino(c('sem_espaco'), { tarefas: [parada('sem_espaco')] }), [], 'o aviso das tarefas já diz');
+  assert.deepEqual(await sino(c('copia_parada'), { info: { lista_drive_em: ha(60) } }), [], 'o aviso da lista de suspensos já diz');
+  for (const ruim of [undefined, null, {}, { codigo: 'x', desde: ha(60) }, { codigo: 'sem_espaco', desde: 'x' }]) assert.deepEqual(await sino(ruim), []);
 });
 
 test('se a consulta falha, o sino diz que não conferiu, sem mostrar o erro', async () => {

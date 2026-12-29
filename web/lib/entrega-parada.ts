@@ -25,13 +25,21 @@ const DA_INSTALACAO: Record<string, { titulo: string; oQueFazer: string }> = {
   sem_autorizacao: { titulo: "Google Drive recusou o acesso", oQueFazer: "Refaça no servidor a conexão com o Google Drive e confira a permissão da pasta." },
   drive_fora: { titulo: "Google Drive não responde", oQueFazer: "O robô continua tentando. Se demorar, confira o registro do robô no servidor." },
   destino_mudou: { titulo: "A pasta do Google Drive foi trocada", oQueFazer: "Estes pedidos usavam a pasta anterior. Volte a ela até eles terminarem." },
+  destino_ausente: { titulo: "A pasta configurada não aparece no Google Drive", oQueFazer: "Confira no servidor o nome da pasta e, no Drive, se a conta do robô ainda tem acesso a ela." },
+  danfe_pendente: { titulo: "PDFs à espera de troca no Google Drive", oQueFazer: "A cópia automática troca os PDFs antigos pelos novos. Confira no servidor o registro dela (drive.log)." },
   original_ausente: { titulo: "Arquivo já coletado não está no servidor", oQueFazer: "Veja no registro do robô qual é e devolva o arquivo à pasta do escritório no servidor." },
   sem_noticia: { titulo: "Entrega sem notícia do robô", oQueFazer: "Confira o robô e o registro dele no servidor." },
   inesperada: { titulo: "Falha do robô na entrega ao Drive", oQueFazer: "Confira o registro do robô no servidor." },
 };
+/** Só da cópia automática, que leva ao Drive o que ainda não tem confirmação por pedido. */
+const DA_COPIA: Record<string, { titulo: string; oQueFazer: string }> = {
+  copia_conflito: { titulo: "Arquivos diferentes no Drive", oQueFazer: "O Drive tem outro conteúdo em arquivos com o mesmo nome, e o robô não substitui. Os outros arquivos seguem. "
+    + "Os nomes estão no registro da cópia no servidor (drive.log)." },
+  copia_parada: { titulo: "A cópia automática ao Drive não começou", oQueFazer: "Confira no servidor a rotina de envio ao Drive." },
+};
 /** Pode passar sozinha: só vira aviso depois deste tempo. */
 const ESPERA_MINUTOS = 30;
-const PODE_PASSAR = ["drive_fora", "inesperada"];
+const PODE_PASSAR = ["drive_fora", "inesperada", "copia_parada", "danfe_pendente"];
 
 /** O mesmo motivo, na tela do pedido. O que só a LotiVisse resolve aparece para o escritório como atraso, igual ao sino. */
 const NO_PEDIDO: Record<string, string> = {
@@ -41,18 +49,19 @@ const NO_PEDIDO: Record<string, string> = {
 };
 /** Tentar de novo não resolve: o caminho é outro. */
 const OUTRO_CAMINHO: Record<string, { href: string; rotulo: string } | null> = {
-  sem_destino: null, destino_mudou: null, original_ausente: null,
+  sem_destino: null, destino_mudou: null, original_ausente: null, sem_noticia: null,
   arquivo_perdido: { href: "/painel/agendar", rotulo: "Fazer um novo pedido" },
   sem_pasta: { href: "/painel/empresas/pastas", rotulo: "Abrir Pastas no Drive" },
   codigo_nfse: { href: "/painel/empresas/pastas", rotulo: "Abrir Pastas no Drive" },
 };
 const INTERVALO_MS = 60_000; // o mesmo do banco (xml_entrega_tentar_agora)
 
-type TarefaDoPedido = { status: string; entrega_falha?: string | null; entrega_falha_desde?: string | null; entrega_tentar_em?: string | null };
+type TarefaDoPedido = { status: string; entrega_vista_em?: string | null; entrega_falha?: string | null; entrega_falha_desde?: string | null; entrega_tentar_em?: string | null };
 
 /** O que está parado neste pedido, por motivo, e se dá para tentar agora. Nulo: nada parado. */
 export function entregaParadaDoPedido(tarefas: TarefaDoPedido[], admin: boolean, agora: number) {
-  const paradas = tarefas.filter((t) => t.status === "entregando" && t.entrega_falha && (NO_PEDIDO[t.entrega_falha] || DA_INSTALACAO[t.entrega_falha]));
+  const calada = (t: TarefaDoPedido) => !t.entrega_falha && Boolean(t.entrega_vista_em) && agora - Date.parse(t.entrega_vista_em as string) > SEM_NOTICIA_HORAS * 3_600_000;
+  const paradas = tarefas.map((t) => (calada(t) ? { ...t, entrega_falha: "sem_noticia", entrega_falha_desde: t.entrega_vista_em } : t)).filter((t) => t.status === "entregando" && t.entrega_falha && (NO_PEDIDO[t.entrega_falha] || DA_INSTALACAO[t.entrega_falha]));
   if (!paradas.length) return null;
   const grupo = (codigo: string) => (admin || NO_PEDIDO[codigo] ? codigo : "atraso");
   const texto = (codigo: string) => NO_PEDIDO[codigo] ?? (codigo === "atraso" ? "A LotiVisse está cuidando do atraso. Não precisa pedir de novo."
@@ -75,12 +84,24 @@ const contar = (n: number, um: string, varios: string) => (n === 1 ? `1 ${um}` :
 const link = (g: EntregaParada[]) =>
   (distintos(g, (t) => t.agendamento_id) === 1 ? `/painel/agendamentos/${encodeURIComponent(g[0].agendamento_id)}` : "/painel/agendamentos");
 
+/** O sino da LotiVisse para a cópia automática. Nulo: sem falha, pode passar sozinha, ou as tarefas já contam o mesmo motivo. */
+export function avisoDaCopia(robo: { id: string; info: unknown }, tarefas: { entrega_falha: string }[], agora: number): Notificacao | null {
+  const c = (robo.info as { copia_drive?: { codigo?: unknown; desde?: unknown; diferentes?: unknown } } | null)?.copia_drive;
+  const codigo = String(c?.codigo ?? ""), o = DA_COPIA[codigo] ?? DA_INSTALACAO[codigo], inicio = Date.parse(String(c?.desde));
+  if (!o || Number.isNaN(inicio) || (PODE_PASSAR.includes(codigo) && agora - inicio < ESPERA_MINUTOS * 60_000)
+    || tarefas.some((t) => t.entrega_falha === codigo)) return null;
+  const desde = String(c?.desde), n = Number(c?.diferentes);
+  const quantos = codigo === "copia_conflito" && n > 0 ? ` ${contar(n, "arquivo.", "arquivos.")}` : "";
+  return { id: `drive-copia:${robo.id}:${codigo}:${desde}`, tipo: "robo", gravidade: codigo === "copia_conflito" ? "alerta" : "erro", titulo: codigo in DA_COPIA ? o.titulo : `Cópia ao Drive: ${o.titulo}`,
+    texto: `Desde ${dataHoraBR(desde)}.${quantos} ${o.oQueFazer} Só o administrador vê este aviso.`, link: "/painel/agendamentos", quando: desde };
+}
+
 /** O e-mail à LotiVisse. Não cita escritório nem empresa: quem é aparece no portal, depois de entrar. */
 export function emailEntregaParada(codigo: string, desde: string, quantas: number) {
-  const { titulo, oQueFazer } = DA_INSTALACAO[codigo]
+  const { titulo, oQueFazer } = DA_INSTALACAO[codigo] ?? DA_COPIA[codigo]
     ?? { titulo: "Entrega parada em um escritório", oQueFazer: `${DO_ESCRITORIO[codigo] ?? "Veja o motivo no portal."} O escritório já tem este aviso no portal.` };
   return { assunto: `LotiVisse: ${titulo}`, titulo, paragrafos: [
-    `Desde ${dataHoraBR(desde)}, ${contar(quantas, "empresa está com arquivos à espera", "empresas estão com arquivos à espera")}.`, oQueFazer,
+    quantas === 0 ? `Desde ${dataHoraBR(desde)}, na cópia automática ao Drive.` : `Desde ${dataHoraBR(desde)}, ${contar(quantas, "empresa está com arquivos à espera", "empresas estão com arquivos à espera")}.`, oQueFazer,
     "O que já foi coletado continua guardado e segue quando o problema for resolvido. Este aviso não se repete enquanto a falha for a mesma."] };
 }
 

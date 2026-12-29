@@ -744,3 +744,21 @@ def test_a_rota_da_nfse_so_liga_com_a_do_atf(e):
     e.sql("alter table organizacoes disable trigger xml_drive_rota_mudar")
     with pytest.raises((RuntimeError, AssertionError), match="drive_rotas_check"):
         e.sql(f"""update organizacoes set drive_rotas='{{"outra":"nova"}}' where id='{A}'""")
+
+
+@pytest.mark.parametrize("quebra, codigo", [("drive", "drive_fora"), ("defeito", "inesperada"), ("destino", "destino_ausente")])
+def test_o_que_impede_a_entrega_da_nfse_ganha_o_motivo_certo_e_depois_ela_termina(e, monkeypatch, quebra, codigo):
+    e.confirmar()
+    t = e.pedir("2026-09", [nota(1, C1, "1")])
+    with monkeypatch.context() as m:
+        if quebra == "destino":
+            m.setattr(e.fila.entrega_drive.pasta, "_topo", None)
+            m.setattr(e.drive, "listar", lambda *a, **k: [])
+        else:
+            def falhar(*a, **k):
+                raise OSError("fora do ar") if quebra == "drive" else RuntimeError("defeito")
+            m.setattr(e.drive, "criar", falhar)
+        e.passada()
+    assert (e.tarefa(t["id"])[0], e.sql(f"select entrega_falha from xml_tarefas where id='{t['id']}'"), e.pasta()) == ("entregando", codigo, {})
+    e.passada()
+    assert e.tarefa(t["id"])[0] == "concluido"

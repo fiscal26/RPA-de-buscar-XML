@@ -65,13 +65,21 @@ test('sem e-mail configurado ou sem administrador, nada é reservado', async () 
 
 test('todo motivo tem assunto e o que fazer, sem código interno', () => {
   const assuntos = new Set();
-  for (const c of ['sem_destino', 'sem_espaco', 'sem_autorizacao', 'drive_fora', 'destino_mudou', 'original_ausente', 'sem_noticia', 'inesperada', 'conflito', 'arquivo_perdido']) {
+  for (const c of ['sem_destino', 'sem_espaco', 'sem_autorizacao', 'drive_fora', 'destino_mudou', 'original_ausente', 'sem_noticia', 'inesperada', 'conflito', 'arquivo_perdido', 'destino_ausente', 'danfe_pendente']) {
     const m = emailEntregaParada(c, '2026-12-29T12:00:00Z', 1), tudo = [m.assunto, ...m.paragrafos].join(' ');
     assert.match(tudo, /Desde 29\/12\/2026, 09:00, 1 empresa está/, c);
     assert.doesNotMatch(tudo, /undefined|_/, c);
     assuntos.add(m.assunto + m.paragrafos[1]);
   }
-  assert.equal(assuntos.size, 10);
+  assert.equal(assuntos.size, 12);
+});
+
+test('na cópia automática não há empresa a contar', () => {
+  for (const c of ['copia_conflito', 'copia_parada', 'sem_espaco']) {
+    const m = emailEntregaParada(c, '2026-12-29T12:00:00Z', 0), tudo = [m.assunto, ...m.paragrafos].join(' ');
+    assert.match(tudo, /Desde 29\/12\/2026, 09:00, na cópia automática ao Drive\./, c);
+    assert.doesNotMatch(tudo, /empresa|undefined|_/, c);
+  }
 });
 
 test('a rota do robô exige a chave dele', async () => {

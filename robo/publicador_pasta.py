@@ -621,7 +621,7 @@ class PublicadorPasta:
         primeira = PurePosixPath(self.destino).parts[0]
         achadas = self.drive.listar("root", primeira, so_pastas=True)
         if not achadas:
-            raise Pendente("drive", f"A pasta {primeira} não aparece no Drive.")
+            raise Pendente("destino_ausente", f"A pasta {primeira} não aparece no Drive.")
         self._topo = {f["id"] for f in achadas}, {pai for f in achadas for pai in f["pais"]}
         return self._topo
 

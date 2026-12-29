@@ -87,6 +87,9 @@ EnvironmentFile=/etc/lotivisse/xml-drive.env
 # terminar com código 6 em todo ciclo
 # --no-traverse: consulta cada caminho no destino para que a janela de idade não esconda arquivos do escritório
 ExecStartPre=/usr/bin/mkdir -p /home/lotivisse/xml/arquivos/_diagnostico
+# Spec 04 (E8): marca onde o registro do rclone começa neste ciclo; o resultado é lido no ExecStopPost, que roda também quando a
+# preparação falha. Com "-": não saber o resultado nunca impede o envio.
+ExecStartPre=-/usr/bin/python3 /home/lotivisse/xml/app/robo/copia_drive.py inicio /home/lotivisse/xml/arquivos /home/lotivisse/xml/drive.log
 # PO-78-30: a rotina pergunta ao banco quem está suspenso antes de cada lista de exclusões, para o envio dos outros
 # escritórios continuar com o robô desligado. Consulta obrigatória antes de cada fase, inclusive na primeira instalação.
 ExecStartPre=/usr/bin/python3 /home/lotivisse/xml/app/robo/suspensos_banco.py /home/lotivisse/xml/arquivos /home/lotivisse/xml/app/robo/config.json
@@ -109,6 +112,7 @@ ExecStart=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publica
   --exclude-from /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt \
   --filter "+ /Arquivos por empresa v2/portal/**" --filter "- **" \
   --log-file /home/lotivisse/xml/drive.log --log-level NOTICE
+ExecStopPost=-/usr/bin/python3 /home/lotivisse/xml/app/robo/copia_drive.py fim /home/lotivisse/xml/arquivos /home/lotivisse/xml/drive.log
 ExecStopPost=/usr/bin/flock -w 60 /home/lotivisse/xml/arquivos/_diagnostico/publicacao-drive.lock /usr/bin/python3 /home/lotivisse/xml/app/robo/drive_pdfs.py /home/lotivisse/xml/arquivos "gdrive:${PASTA_DRIVE}"
 EOF
 cat > /etc/systemd/system/lotivisse-xml-drive.timer <<'EOF'

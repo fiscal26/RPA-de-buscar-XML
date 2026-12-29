@@ -1703,9 +1703,15 @@ class Robo:
         except Exception as e:
             log.warning("Arquivos não atualizados no Drive não lidos: %s", e)
             recusados = None
+        import copia_drive
+        try:
+            copia = copia_drive.situacao(self.cfg["pastas"]["destino"])
+        except Exception as e:
+            log.warning("Resultado da cópia ao Drive não lido: %s", e)
+            copia = None
         # sem lista ou sem nenhuma consulta (drive.sh não reaplicado), conta da partida do robô
         return {"lista_drive_em": lista or self.partida, "consulta_drive_falha_desde": falhando if consultou else self.partida,
-                **({"drive_recusados": recusados} if recusados else {})}
+                **({"drive_recusados": recusados} if recusados else {}), **({"copia_drive": copia} if copia else {})}
 
     def processar(self, lote: list[dict]):
         self.em_curso = {}

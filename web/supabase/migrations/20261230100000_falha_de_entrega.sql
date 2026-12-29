@@ -9,7 +9,8 @@ alter table public.xml_tarefas add column if not exists entrega_tentar_em timest
 alter table public.xml_tarefas add column if not exists entrega_vista_em timestamptz; -- última notícia do robô sobre a entrega (de hora em hora)
 alter table public.xml_tarefas drop constraint if exists xml_tarefas_entrega_falha_check;
 alter table public.xml_tarefas add constraint xml_tarefas_entrega_falha_check check (entrega_falha in ('sem_destino', 'sem_espaco', 'sem_autorizacao',
-  'drive_fora', 'destino_mudou', 'conflito', 'arquivo_perdido', 'original_ausente', 'sem_pasta', 'codigo_nfse', 'inesperada'));
+  'drive_fora', 'destino_mudou', 'conflito', 'arquivo_perdido', 'original_ausente', 'sem_pasta', 'codigo_nfse', 'inesperada',
+  'destino_ausente', 'danfe_pendente'));
 create index if not exists xml_tarefas_entrega_falha_idx on public.xml_tarefas (org_id) where entrega_falha is not null;
 update public.xml_tarefas set entrega_vista_em = clock_timestamp() where status = 'entregando' and entrega_vista_em is null;
 

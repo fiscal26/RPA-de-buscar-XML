@@ -200,3 +200,37 @@ def test_quem_ja_tinha_destino_segue_nele_se_a_configuracao_some(amb, monkeypatc
     assert isinstance(amb.entrega, EntregaDrive)
     amb.passar()
     assert amb.entrega.destino == antes and len(amb.envios) == 3
+
+
+# ---------------------------------------------------------------- validação B, F3
+def test_com_o_drive_instavel_o_motivo_continua_sendo_o_que_o_escritorio_resolve(amb, monkeypatch):  # noqa: F811
+    """Trocar de motivo a cada passada recomeçaria a contagem, e o mesmo conflito voltaria ao sino como novo."""
+    primeiro = Path(next(iter(amb.banco.md5)))
+    remoto = amb.drive / primeiro
+    remoto.parent.mkdir(parents=True, exist_ok=True)
+    remoto.write_bytes(b"do escritorio")
+    amb.passar()
+    with monkeypatch.context() as m:
+        m.setattr(entrega_drive, "listar_arquivos_remotos", sem_rede)
+        amb.passar()
+        amb.passar()
+    amb.passar()
+    assert _codigos(amb) == ["conflito"] * 4
+    remoto.unlink()
+    with monkeypatch.context() as m:
+        m.setattr(entrega_drive, "rclone", sem_rede)
+        amb.passar()
+    assert _codigos(amb)[-1] == "conflito", "o envio falhou: o conflito ainda não foi dado como resolvido"
+    amb.passar()
+    assert len(_codigos(amb)) == 5 and not amb.entrega._achados
+
+
+def test_falta_de_espaco_aparece_mesmo_com_conflito(amb, monkeypatch):  # noqa: F811
+    achados = {next(iter(amb.banco.md5)): CONFLITO}
+    amb.entrega._achados[NOME] = achados
+
+    def cheio(*_):
+        raise subprocess.CalledProcessError(1, "rclone", stderr="storageQuotaExceeded")
+    monkeypatch.setattr(entrega_drive, "listar_arquivos_remotos", cheio)
+    amb.passar()
+    assert _codigos(amb) == ["sem_espaco"]

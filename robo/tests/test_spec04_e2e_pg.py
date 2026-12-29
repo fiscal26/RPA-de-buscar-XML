@@ -1,6 +1,8 @@
 """Spec 04, itens 1, 3, 4 e 7 ponta a ponta: o robô real, o schema em PostgreSQL real e o Drive em pasta local pelo rclone. Do fim da coleta à
 entrega, sem declarar nada no config.json. Pulado sem o laboratório. Dados fictícios."""
 import json
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -56,3 +58,21 @@ def test_conflito_resolvido_pelo_escritorio_e_tentado_no_clique(robo, amb, monke
     assert robo.clicar() == "1" and robo.clicar() == "0"
     robo.passada()
     assert (_status(amb, t), robo.falha(t)) == ("concluido", "")
+
+
+def test_tentar_agora_espera_a_suspensao_em_andamento(robo, amb):  # noqa: F811
+    """Sem a mesma trava, o clique valeria para um escritório que está sendo suspenso."""
+    _coleta(amb, levar=False)
+    robo.passada()
+    trava = "select pg_advisory_xact_lock(hashtextextended('entrega:' || id::text, 0)) from organizacoes"
+    outra = threading.Thread(target=lambda: amb.sql(f"begin; {trava}; select pg_sleep(3); commit"))
+    outra.start()
+    livre = "select count(*) from pg_locks where locktype='advisory' and granted"
+    for _ in range(100):
+        if amb.sql(livre) != "0":
+            break
+        time.sleep(0.02)
+    with pytest.raises(RuntimeError, match="lock timeout"):
+        amb.sql("set lock_timeout='300ms'; select xml_entrega_tentar_agora(agendamento_id) from xml_tarefas")
+    outra.join()
+    assert robo.clicar() == "0"

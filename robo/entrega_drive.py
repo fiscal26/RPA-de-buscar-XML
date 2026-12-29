@@ -46,6 +46,8 @@ LOCAL_MUDOU_NFSE = 'Entrega pendente: um arquivo da NFS-e de {0} foi alterado ou
 DESTINO_MUDOU = 'O destino do Drive mudou durante a entrega.'
 SEM_DESTINO = ('Entrega pendente: a pasta do Google Drive ainda não foi configurada pela LotiVisse. Os arquivos já foram coletados e '
                'seguem assim que ela for configurada.')
+DESTINO_AUSENTE = ('Entrega pendente: a LotiVisse precisa conferir a pasta do Google Drive. Os arquivos já foram coletados e seguem assim '
+                   'que ela for encontrada.')
 SEM_ESPACO = ('Entrega pendente: o Google Drive está sem espaço. A LotiVisse precisa liberar espaço. Os arquivos já foram coletados e seguem '
               'assim que houver.')
 SEM_AUTORIZACAO = ('Entrega pendente: a LotiVisse precisa renovar o acesso ao Google Drive. Os arquivos já foram coletados e seguem assim que '
@@ -55,7 +57,8 @@ INESPERADA = ('Entrega pendente por uma falha do robô. Ele tenta de novo com os
 # O motivo guardado na tarefa (migração 20261230100000). Vazio: não é falha. Aviso fora daqui não muda o que está guardado.
 CODIGOS = {SEM_DESTINO: 'sem_destino', SEM_ESPACO: 'sem_espaco', SEM_AUTORIZACAO: 'sem_autorizacao', FALHA: 'drive_fora',
            DESTINO_MUDOU: 'destino_mudou', CONFLITO: 'conflito', LOCAL_MUDOU: 'arquivo_perdido', ORIGINAL_AUSENTE: 'original_ausente', SEM_PASTA: 'sem_pasta',
-           SEM_CODIGO_NFSE: 'codigo_nfse', INESPERADA: 'inesperada', AGUARDANDO_DANFE: '', PAUSADA: ''}
+           SEM_CODIGO_NFSE: 'codigo_nfse', INESPERADA: 'inesperada', DESTINO_AUSENTE: 'destino_ausente',
+           AGUARDANDO_DANFE: 'danfe_pendente', PAUSADA: ''}
 POR_ARQUIVO = (LOCAL_MUDOU, CONFLITO, AGUARDANDO_DANFE)  # com mais de um no mesmo pedido, vale o primeiro daqui
 SUPERADO = 'O conjunto de DANFEs desta execução foi substituído. Consulte a entrega mais recente da competência.'
 TIPOS_NFE = {'nfe_saida': 'NF-e Saida', 'nfe_entrada': 'NF-e Entrada'}
@@ -177,6 +180,7 @@ class EntregaDrive:
         self.pasta: PublicadorPasta | None = None  # entrega pela pasta do escritório (Spec 03), criada com o banco
         self._suspensas_em = 0.0  # quando conferir de novo os pedidos guardados
         self._espera: dict[str, tuple[int, float]] = {}  # pedido -> (falhas seguidas, quando tentar de novo)
+        self._achados: dict[str, dict[str, str]] = {}  # pedido -> o que impediu cada arquivo na última conferência
 
     def registrar(self, tarefa: dict, campos: dict, arquivos: dict[str, dict[str, str]],
                   gravados: dict[str, dict[str, str]] | None = None, nfse: ContextoArmazenamento | None = None) -> None:
@@ -444,7 +448,8 @@ class EntregaDrive:
         if isinstance(erro, publicador_nfse.MesComDefeito):
             meses = [f'{m[5:]}/{m[:4]}' for m in erro.meses]
             return LOCAL_MUDOU_NFSE.format(' e '.join(filter(None, (', '.join(meses[:-1]), meses[-1]))))
-        return {'ocupado': OCUPADA, 'sem_pasta': SEM_PASTA, 'nfse_codigo': SEM_CODIGO_NFSE, 'original_ausente': LOCAL_MUDOU}.get(erro.motivo, FALHA)
+        return {'ocupado': OCUPADA, 'sem_pasta': SEM_PASTA, 'nfse_codigo': SEM_CODIGO_NFSE, 'original_ausente': LOCAL_MUDOU,
+                'destino_ausente': DESTINO_AUSENTE}.get(erro.motivo, FALHA)
 
     def _adiar(self, caminho: Path, tarefa: dict, aviso: str | None, banco) -> None:
         if aviso is not None and not banco.entrega_anotar(tarefa, aviso):
@@ -514,7 +519,8 @@ class EntregaDrive:
 
     def _entregar_registrada(self, caminho: Path, banco) -> None:
         pedido = self._ler_pedido(caminho)
-        tarefa, confirmados, aviso, achados = pedido['tarefa'], set(pedido.get('confirmados', [])), None, set()
+        tarefa, confirmados, aviso = pedido['tarefa'], set(pedido.get('confirmados', [])), None
+        achados = self._achados.setdefault(caminho.name, {})  # por arquivo: vale até ele ser conferido de novo
         inicio = len(confirmados)
         try:
             if pedido['destino'] != self.destino:
@@ -526,20 +532,23 @@ class EntregaDrive:
                         break
                     self._recusada(caminho, tarefa)
                     return
+                antes = achados.pop(relativo, None)
                 try:
                     self._publicar(relativo, esperado, TIPOS_NFE.get(tipo), lambda: self._comecar_envio(caminho, pedido))
                 except ConflitoDrive as erro:
-                    achados.add(CONFLITO)
+                    achados[relativo] = CONFLITO
                     banco.entrega_confirmar(tarefa, relativo, erro.observado)
                 except ArquivoLocalMudou as erro:
                     log.warning('Entrega %s: %s', tarefa['id'], erro)
-                    achados.add(LOCAL_MUDOU)
+                    achados[relativo] = LOCAL_MUDOU
                     banco.entrega_anotar(tarefa, LOCAL_MUDOU, relativo)
                 except (ReconciliacaoPendente, DanfeSuperado):
-                    achados.add(AGUARDANDO_DANFE)
+                    achados[relativo] = AGUARDANDO_DANFE
                 except (OSError, ValueError, subprocess.SubprocessError) as erro:
                     log.warning('Entrega ATF pendente em %s: %s', tarefa['id'], erro)
                     aviso = aviso_da_falha(erro)
+                    if antes:  # não chegou a ser conferido
+                        achados[relativo] = antes
                     break  # o Drive não respondeu: os outros arquivos falhariam do mesmo jeito
                 else:
                     if banco.entrega_confirmar(tarefa, relativo, esperado):
@@ -548,10 +557,13 @@ class EntregaDrive:
             if len(confirmados) > inicio and caminho.exists():
                 pedido['confirmados'] = sorted(confirmados)
                 gravar_json_atomico(caminho, pedido)
-        aviso = aviso or next((a for a in POR_ARQUIVO if a in achados), None)
+        do_arquivo = next((a for a in POR_ARQUIVO if a in achados.values()), None)
+        # com o Drive instável, o motivo não alterna: o que o escritório precisa resolver continua valendo, com o mesmo início
+        aviso = do_arquivo if aviso is None or (aviso == FALHA and do_arquivo in (LOCAL_MUDOU, CONFLITO)) else aviso
         if aviso is None and not any(self._a_entregar(pedido, confirmados)):
             caminho.unlink(missing_ok=True)
             self._espera.pop(caminho.name, None)
+            self._achados.pop(caminho.name, None)
             return
         self._adiar(caminho, tarefa, aviso, banco)
 
