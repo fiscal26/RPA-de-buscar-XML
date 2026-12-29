@@ -201,6 +201,11 @@ No Supabase, em **SQL Editor**, rode `select * from xml_rotas_faltando();`. A V1
 Cada linha é um escritório ativo que ainda recebe alguma coisa pela cópia automática, que não confirma a chegada por pedido.
 Enquanto isso, o pedido dele diz "Este pedido não confirma a chegada deles ao Drive".
 
+### Limpeza de 60 dias: por enquanto, só a lista
+
+No servidor, na pasta `robo/` do programa, `python limpeza.py --conferir-drive --csv lista.csv` mostra quantos meses poderiam sair do servidor e por que os outros ficam.
+Ele não apaga nada. Mande o resultado para a decisão sobre a limpeza.
+
 ## 11. NFS-e pelo Portal Nacional (certificado A1)
 
 As notas de serviço vêm da **API oficial do Portal Nacional da NFS-e** (ADN, `adn.nfse.gov.br`), gratuita, em lote
