@@ -847,6 +847,15 @@ def confirmar_aceito(destino: str | Path, contexto: ContextoArmazenamento, refei
         cache.salvar()
 
 
+def meses_prontos(destino: str | Path, contexto: ContextoArmazenamento, competencia: str) -> tuple[dict[str, Path], dict]:
+    """Depois de uma coleta interrompida: as listas do que já pode ir para a pasta nova e os meses refeitos ainda não avisados."""
+    with abrir_empresa(destino, contexto) as empresa:
+        cache = Cache(area_do_contexto(destino, "_cache", contexto.tipo_contexto, contexto.contexto_id, contexto.documento))
+        meses = sorted(entrega_nfse.a_entregar(cache, {competencia}))
+        return ({m: entrega_nfse.lista_do_mes(pasta_da_competencia(empresa, m)) for m in meses},
+                {m: v for m, v in cache.indice.get("refeitos", {}).items() if m in meses})
+
+
 def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, competencia: str,
                        destino: str | Path, *, pdf: bool = True, com_emitidas: bool = True,
                        com_recebidas: bool = True, relatorio: bool = True, atualizar: bool = True,
@@ -884,7 +893,9 @@ def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, com
             feitos, res.nao_refeitos = _refazer_entregues(acervo, empresa, contexto.nome, competencia, historico, publicar,
                                                           confirmar_reserva, comecar)
             if entrega:  # e os meses que uma queda deixou pela metade, mesmo com o lote já certo
-                for mes in sorted({*feitos, *entrega_nfse.na_situacao(cache, "mexendo")} - {*res.nao_refeitos, competencia}):
+                # e o que mudou antes de a pasta nova ser ligada, sem que o portal tivesse aceitado o aviso
+                sem_situacao = cache.indice.get("refeitos", {}).keys() - cache.indice.get("entregas", {}).keys()
+                for mes in sorted({*feitos, *sem_situacao, *entrega_nfse.na_situacao(cache, "mexendo")} - {*res.nao_refeitos, competencia}):
                     pasta = pasta_da_competencia(empresa, mes)
                     entrega_nfse.aprontar(cache, mes, pasta, _lugares(acervo, pasta, mes))
         derivados = _derivados(acervo, pasta_mes, competencia, contexto.nome)

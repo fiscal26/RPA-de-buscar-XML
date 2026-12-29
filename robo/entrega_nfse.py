@@ -57,11 +57,12 @@ def mexer(cache, competencia: str) -> None:
 
 def aprontar(cache, competencia: str, pasta_mes: Path, lugares: dict[str, tuple[str, str]]) -> None:
     """O mês terminou de mudar no servidor."""
+    meses = cache.indice.setdefault("entregas", {})
     if lugares:
         gravar_lista(pasta_mes, lugares)
-        cache.indice["entregas"][competencia]["situacao"] = "pronta"
+        meses.setdefault(competencia, {"na_pasta": False})["situacao"] = "pronta"
     else:  # não há nada dele para entregar
-        del cache.indice["entregas"][competencia]
+        meses.pop(competencia, None)
     cache.salvar()
 
 

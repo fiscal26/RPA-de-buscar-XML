@@ -56,6 +56,7 @@ import config
 import cripto
 import entrega_drive
 import planilha
+import publicador_nfse
 import selecao
 from atf_pb import (MENSAGEM_INDICA_ANEXO, MENSAGEM_SEM_NOTAS, RespostaATF, SERVICOS, TIPO_TELA, MensagensIndisponiveis, AtfPB, ConsultaATF, Diagnostico, Emissao, Envio, EtapaNaoConcluida, Recolha,
                     SenhaInvalida, SessaoExpirada, SiteForaDoAr)
@@ -1206,21 +1207,22 @@ class Portal:
         return [m["competencia"][:7] for m in meses]
 
     def historico_nfse(self, cnpj: str, *, org_id: str):
-        """O que já foi entregue e registrado: faturamento de cada mês e serviço pedido que saiu sem notas (PO-78-39 e 40)."""
+        """O que já foi entregue e registrado: faturamento de cada mês e serviço pedido que saiu sem notas (PO-78-39 e 40). Vale a
+        hora da consulta: com a pasta nova, o pedido só termina quando o Drive confirma."""
         import nfse
         meses = self._r("GET", "/rest/v1/xml_mei_nfse_meses", params={
             "select": "competencia,valor,quantidade", "org_id": f"eq.{org_id}", "cnpj": f"eq.{cnpj}"}).json()
         pedidos = self._r("GET", "/rest/v1/xml_agendamentos", params={
-            "select": "competencia,xml_tarefas!inner(concluido_em,tipos," + ",".join(
+            "select": "competencia,xml_tarefas!inner(iniciado_em,tipos," + ",".join(
                 f"{s}:detalhes->{s}->sem_notas" for s in nfse.SERVICO_DO_ARQUIVO.values()) + ")",
             "org_id": f"eq.{org_id}", "origem": "eq.nfse", "xml_tarefas.ie": f"eq.{cnpj}",
-            "xml_tarefas.status": "in.(concluido,sem_notas)"}).json()
+            "xml_tarefas.status": "in.(concluido,sem_notas,entregando)"}).json()
         historico = nfse.Historico({m["competencia"][:7]: (float(m["valor"]), m["quantidade"]) for m in meses})
-        tarefas = [(t, p["competencia"][:7]) for p in pedidos for t in p["xml_tarefas"] if t["concluido_em"]]
-        for t, mes in sorted(tarefas, key=lambda x: x[0]["concluido_em"]):
+        tarefas = [(t, p["competencia"][:7]) for p in pedidos for t in p["xml_tarefas"] if t["iniciado_em"]]
+        for t, mes in sorted(tarefas, key=lambda x: x[0]["iniciado_em"]):
             for servico in nfse.SERVICO_DO_ARQUIVO.values():
                 if t[servico]:
-                    historico.sem_notas.setdefault(mes, {})[servico] = datetime.fromisoformat(t["concluido_em"])
+                    historico.sem_notas.setdefault(mes, {})[servico] = datetime.fromisoformat(t["iniciado_em"])
                 elif servico in t["tipos"]:  # pedido de novo e com notas: vale o arquivo da pasta
                     historico.sem_notas.get(mes, {}).pop(servico, None)
         return historico
@@ -1796,7 +1798,8 @@ class Robo:
             contexto = contexto_nfse(t)
             t = {**t, "meses_consultados": self.portal.meses_nfse_consultados(
                 t["id"], contexto.documento, str(t["data_inicio"]), org_id=contexto.contexto_id),
-                "historico": self.portal.historico_nfse(contexto.documento, org_id=contexto.contexto_id)}
+                "historico": self.portal.historico_nfse(contexto.documento, org_id=contexto.contexto_id),
+                "pela_pasta": bool(self.portal.entrega_rota(t))}
             r = executar_nfse(self.cfg, t, self.privada, confirmar_reserva=confirmar_reserva)
         except ArmazenamentoOcupado:
             if self.portal.devolver_tarefa_reservada(t):
@@ -1804,6 +1807,7 @@ class Robo:
             return
         except ReservaTarefaPerdida:
             log.warning("   NFS-e %s: tentativa encerrada após perder a reserva.", t.get("nome"))
+            self._guardar_meses_prontos(t)
             self.portal.confirmar_parada(t)
             return
         except ContratoPortalIndisponivel as erro:
@@ -1818,13 +1822,29 @@ class Robo:
             self.portal.confirmar_parada(t)
             return
         log.info("   NFS-e %s -> %s: %s", t["nome"], r.status, r.mensagem)
-        confirmar_nfse(self.cfg, t, r)
+        if not t.get("pela_pasta"):  # com a pasta nova, o aviso só está dado quando o mês chega a ela
+            confirmar_nfse(self.cfg, t, r)
 
         if r.detalhes.get("mei_nfse"):
             try:
                 self.portal.avisar_mei(t["cnpj"], org_id=t["org_id"])
             except Exception as e:
                 log.warning("   alerta MEI/NFS-e não pedido ao portal: %s", e)
+
+    def _guardar_meses_prontos(self, t: dict) -> None:
+        """PO-78-38: suspenso no meio da coleta, o que já estava pronto para a pasta nova é entregue na liberação."""
+        import nfse
+        try:
+            if not t.get("pela_pasta") or self.portal.motivo_recusa(t) not in ("suspensa", "escritorio_inativo"):
+                return
+            entregas, refeitos = nfse.meses_prontos(self.cfg["pastas"]["destino"], contexto_nfse(t), str(t["data_inicio"])[:7])
+            if entregas:
+                detalhes = {tipo: {"situacao": "cancelado", "mensagem": ""} for tipo in t.get("tipos") or []}
+                if refeitos:
+                    detalhes["nfse_refeitos"] = {"meses": _meses_refeitos(refeitos)}
+                self._finalizar(t, Resultado("cancelado", "", detalhes=detalhes, nfse_entregas=entregas))
+        except Exception as erro:  # nada se perde: o próximo pedido da empresa leva os mesmos meses
+            log.warning("   NFS-e %s: meses prontos não guardados para a liberação: %s", t.get("nome"), erro)
 
     def _esperar_trava_cnpj(self, trava: threading.Lock, m: dict, confirmar_reserva) -> str:
         """Espera a consulta do mesmo CNPJ (outro escritório) terminar, confirmando a reserva a cada
@@ -2059,14 +2079,18 @@ class Robo:
         }
         publicador = getattr(self, "entrega_drive", None)
         gravados = {servico: a for servico, a in r.gravados.items() if a}
+        prontos, da_nfse = r.entrega, None
+        if publicador and r.nfse_entregas:
+            da_nfse = contexto_nfse(t)
+            prontos = {publicador_nfse.SERVICO: publicador_nfse.arquivos_do_pedido(publicador.raiz, r.nfse_entregas)}
         # sem serviço concluído, só a entrega pela pasta tem o que levar: documentos e o que veio antes de um erro
-        if publicador and (r.entrega or gravados and self._tem_rota(t)):
+        if publicador and (prontos or gravados and self._tem_rota(t)):
             try:
-                publicador.registrar(t, campos, r.entrega, gravados)
+                publicador.registrar(t, campos, prontos, gravados, da_nfse)
             except (OSError, ValueError) as erro:
                 log.warning("Não foi possível registrar a entrega da tarefa %s: %s", t["id"], erro)
                 campos.update(status="erro", mensagem="Os arquivos foram coletados, mas a entrega não pôde ser registrada.")
-                for tipo in r.entrega or gravados:
+                for tipo in (t.get("tipos") or []) if da_nfse else r.entrega or gravados:
                     detalhes[tipo].update(situacao="erro", mensagem=campos["mensagem"])
                 aceito = self.portal.atualizar_tarefa_reservada(t, campos)
             else:
@@ -2164,6 +2188,10 @@ class Robo:
 
 
 # ====================================================================== NFS-e (Portal Nacional)
+def _meses_refeitos(refeitos: dict[str, dict]) -> list[dict]:
+    return [{"competencia": m, "sairam": len(v["sairam"]), "entraram": len(v["entraram"])} for m, v in refeitos.items()]
+
+
 def _texto_dos_refeitos(meses: list[dict], aviso: str) -> str:
     """PO-78-39 e 40: o que a tela mostra no serviço quando um mês já entregue mudou."""
     def conta(n: int, um: str, varios: str) -> list[str]:
@@ -2302,10 +2330,11 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
         detalhes["nfse_retencoes"] = ({"situacao": "concluido", "mensagem": "relatório salvo", "arquivos": 1} if r.relatorio
                                       else {"situacao": "sem_movimento", "mensagem": "sem notas na competência", "sem_notas": True})
     if r.refeitos:
-        meses = [{"competencia": m, "sairam": len(v["sairam"]), "entraram": len(v["entraram"])} for m, v in r.refeitos.items()]
+        meses = _meses_refeitos(r.refeitos)
+        aviso = nfse.AVISO_NA_PASTA_NOVA if t.get("pela_pasta") else nfse.AVISO_DO_MES
         detalhes["nfse_refeitos"] = {"meses": meses}
         servico = detalhes[next(tipo for tipo in tipos if tipo in detalhes)]
-        servico["mensagem"] = f"{servico['mensagem']}. {_texto_dos_refeitos(meses, nfse.AVISO_NA_PASTA_NOVA if t.get("pela_pasta") else nfse.AVISO_DO_MES)}"
+        servico["mensagem"] = f"{servico['mensagem']}. {_texto_dos_refeitos(meses, aviso)}"
     if r.nao_refeitos:
         detalhes["nfse_nao_refeitos"] = {"meses": r.nao_refeitos}  # aparece no sino da LotiVisse
     if r.canceladas:

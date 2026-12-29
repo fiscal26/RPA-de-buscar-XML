@@ -13,7 +13,7 @@ from test_nfse import C1, C2, C3, DONO, PortalFalso, _pfx, chaves  # noqa: F401
 from test_spec02_entrega_pg_real import A, _banco, _psql, pg, pytestmark  # noqa: F401
 from test_spec03_nfse_refeito import evento, nota
 
-LOTE = ("xml_nfse_reservar_lote",)
+LOTE = ("xml_nfse_reservar_lote", "xml_pastas_pendentes")
 
 
 class Resp:
@@ -54,11 +54,11 @@ def lab(pg, chaves, tmp_path, monkeypatch):  # noqa: F811
                 sql = f"select coalesce(json_agg(json_build_object('org_id',org_id,'ie',ie)),'[]') from xml_tarefas where id='{p['id'][3:]}'"
             elif caminho == "xml_agendamentos":
                 assert (p["org_id"], p["origem"], p["xml_tarefas.ie"], p["xml_tarefas.status"]) == (
-                    f"eq.{A}", "eq.nfse", f"eq.{DONO}", "in.(concluido,sem_notas)")
+                    f"eq.{A}", "eq.nfse", f"eq.{DONO}", "in.(concluido,sem_notas,entregando)")
                 campos = ",".join(f"'{s}',t.detalhes->'{s}'->'sem_notas'" for s in re.findall(r"(\w+):detalhes->\1->sem_notas", p["select"]))
                 sql = (f"select coalesce(json_agg(json_build_object('competencia',a.competencia,'xml_tarefas',json_build_array(json_build_object("
-                       f"'concluido_em',t.concluido_em,'tipos',t.tipos,{campos})))),'[]') from xml_agendamentos a join xml_tarefas t "
-                       f"on t.agendamento_id=a.id where a.org_id='{A}' and a.origem='nfse' and t.ie='{DONO}' and t.status in ('concluido','sem_notas')")
+                       f"'iniciado_em',t.iniciado_em,'tipos',t.tipos,{campos})))),'[]') from xml_agendamentos a join xml_tarefas t "
+                       f"on t.agendamento_id=a.id where a.org_id='{A}' and a.origem='nfse' and t.ie='{DONO}' and t.status in ('concluido','sem_notas','entregando')")
             elif "and" not in p:
                 sql = (f"select coalesce(json_agg(json_build_object('competencia',competencia,'valor',valor,'quantidade',quantidade)),'[]') "
                        f"from xml_mei_nfse_meses where org_id='{p['org_id'][3:]}' and cnpj='{p['cnpj'][3:]}'")
@@ -90,6 +90,7 @@ def lab(pg, chaves, tmp_path, monkeypatch):  # noqa: F811
     class L:
         sql = staticmethod(lambda q: _psql(pg, banco, q))
         raiz = Path(robo.cfg["pastas"]["destino"])
+        fila = robo
 
         def pedir(self, mes, docs, recusar=False, agendar=True):
             estado.update(docs=docs, recusar=recusar)

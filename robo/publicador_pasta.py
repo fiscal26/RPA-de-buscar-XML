@@ -25,8 +25,10 @@ from armazenamento import (PASTA_CONTEXTOS, arquivo_validado, normalizar_id_cont
 from selecao import Conferencia, Item, Lido, Publicado
 
 log = logging.getLogger("robo")
-EMPRESAS = "Empresas"
+EMPRESAS, CONSULTA_NFSE = "Empresas", "Consulta NFS-e"  # as duas pastas que o robô mantém na do escritório
+DIA_NFSE, DIA_CONSULTA = "02", "03"  # em xml_pasta_meses, a NFS-e do mês tem dias próprios: o que fica em Empresas e o de consulta
 INVISIVEL = 600  # segundos até dar por apagado de vez o que o Drive diz ter criado e não mostra
+PRAZO = 120  # segundos de envio por vez: depois disso a vez passa a outro pedido, e este continua na passada seguinte
 SEPARADOS = "publicacao"  # em _diagnostico: os bytes de uma mudança decidida e ainda não terminada
 DOCUMENTOS, DACTES = "Documentos", "PDF CT-e"  # subpastas da competência: na raiz dela fica só o que a Domínio importa
 AVISO = "doc:aviso"
@@ -34,7 +36,7 @@ _TODOS = ["nfe_saida", "nfe_entrada", "nfce", "cte_rem", "cte_dest"]
 
 
 class Pendente(Exception):
-    """A pasta não terminou agora. `motivo`: ocupado, sem_pasta, original_ausente ou drive."""
+    """A pasta não terminou agora. `motivo`: ocupado, sem_pasta, nfse_codigo, original_ausente ou drive."""
 
     def __init__(self, motivo: str, detalhe: str = ""):
         super().__init__(detalhe or motivo)
@@ -88,12 +90,13 @@ def _versao(item: Item, origem: str, caminho: str, servico: str) -> dict:
 
 
 class _Mes:
-    """A pasta de uma empresa e competência, lida do banco com o escritório reservado. `competencia`: o dia 1º do mês, ou
-    31/12 para a pasta do Dossiê MEI, que é uma por ano."""
+    """A pasta de uma empresa e competência, lida do banco com o escritório reservado. `competencia`: o dia 1º do mês, os dias
+    da NFS-e ou 31/12 para a pasta do Dossiê MEI, que é uma por ano. `ie`: na NFS-e, o CNPJ."""
 
     def __init__(self, publicador: "PublicadorPasta", org: str, reserva: str, ie: str, competencia: str, tarefa: str | None = None):
         self.p, self.org, self.reserva, self.ie, self.competencia, self.tarefa = publicador, org, reserva, ie, competencia, tarefa
         self.pastas_vistas: dict[str, str] = {}
+        self.ate = time.monotonic() + PRAZO
         self.no_lugar: dict[str, bool] = {}  # pasta do Drive -> está abaixo da configurada
         self.anual = competencia.endswith("-12-31")
         self.ler()
@@ -303,7 +306,7 @@ class PublicadorPasta:
         return selecao.ler(dados, PurePosixPath(caminho).name, servico, mes.competencia[:7], lambda info: True)
 
     def _separados(self, mes: _Mes) -> Path:
-        return self.raiz / "_diagnostico" / SEPARADOS / mes.org / mes.ie / mes.competencia
+        return self.raiz / "_diagnostico" / SEPARADOS / mes.org / mes.d["pasta_id"] / mes.competencia
 
     def _separar(self, mes: _Mes, md5: str, dados: bytes) -> None:
         """Antes da decisão: o acervo pode mudar enquanto a pasta não termina."""
@@ -627,9 +630,15 @@ class PublicadorPasta:
             shutil.rmtree(self._separados(mes), ignore_errors=True)
             return
         antigos = {a["id"]: a for a in mes.no_estado("retirar")}
+
+        def ainda_da_tempo():
+            if time.monotonic() > mes.ate:
+                raise Pendente("ocupado", "A pasta tem muitos arquivos e continua na próxima passada.")
         for a in mes.no_estado("criar"):
+            ainda_da_tempo()
             self._colocar(mes, a, antigos.pop(a["substitui"], None))
         for a in antigos.values():
+            ainda_da_tempo()
             self._retirar(mes, a)
         mes.ler()
         if not mes.no_estado("criar", "retirar"):
@@ -698,7 +707,7 @@ class PublicadorPasta:
     @staticmethod
     def _caminho(mes: _Mes) -> str:
         pasta = mei.PASTA_DOSSIE if mes.anual else f"{mes.competencia[5:7]}{mes.competencia[:4]}"
-        return f"{EMPRESAS}/{mes.d['nome']}/{pasta}"
+        return f"{CONSULTA_NFSE if mes.competencia.endswith(f'-{DIA_CONSULTA}') else EMPRESAS}/{mes.d['nome']}/{pasta}"
 
     def _pasta(self, mes: _Mes, *subpasta: str) -> str:
         """Identificador da pasta da competência, ou de uma subpasta dela, criando o que faltar."""

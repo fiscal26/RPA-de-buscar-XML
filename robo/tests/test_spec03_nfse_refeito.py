@@ -402,9 +402,9 @@ def test_historico_vem_do_banco_pelo_escritorio_e_vale_o_pedido_mais_recente(mon
         chamadas.append((metodo, params))
         linha = {"nfse_emitidas": None, "nfse_recebidas": None, "nfse_retencoes": None, "tipos": TODOS}
         dados = [{"competencia": "2025-12-01", "valor": 10, "quantidade": 1}] if "mei" in caminho else [
-            {"competencia": "2026-09-01", "xml_tarefas": [{**linha, "concluido_em": "2026-10-05T12:00:00+00:00", "nfse_recebidas": True}]},
-            {"competencia": "2026-09-01", "xml_tarefas": [{**linha, "concluido_em": "2026-10-01T12:00:00+00:00", "nfse_emitidas": True, "nfse_recebidas": True}]},
-            {"competencia": "2026-08-01", "xml_tarefas": [{**linha, "concluido_em": None, "nfse_emitidas": True}]}]
+            {"competencia": "2026-09-01", "xml_tarefas": [{**linha, "iniciado_em": "2026-10-05T12:00:00+00:00", "nfse_recebidas": True}]},
+            {"competencia": "2026-09-01", "xml_tarefas": [{**linha, "iniciado_em": "2026-10-01T12:00:00+00:00", "nfse_emitidas": True, "nfse_recebidas": True}]},
+            {"competencia": "2026-08-01", "xml_tarefas": [{**linha, "iniciado_em": None, "nfse_emitidas": True}]}]
         return type("R", (), {"json": lambda self: dados})()
 
     portal = robo_xml.Portal("https://example.test", "sb_secret_teste")

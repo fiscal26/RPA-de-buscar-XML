@@ -1,4 +1,4 @@
-"""Publicação dos arquivos do ATF vinculada à tentativa da tarefa do portal."""
+"""Publicação dos arquivos do ATF, e da NFS-e com a pasta nova, vinculada à tentativa da tarefa do portal."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import subprocess
 import time
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from shutil import copyfile
@@ -18,9 +19,10 @@ from tempfile import TemporaryDirectory
 from uuid import UUID
 
 import arquivos
-from armazenamento import (ArmazenamentoOcupado, abrir_empresa, arquivo_validado, criar_subpasta_validada,
+from armazenamento import (ArmazenamentoOcupado, ContextoArmazenamento, abrir_empresa, arquivo_validado, criar_subpasta_validada,
                            gravar_json_atomico, subpasta_existente_validada, trava_exclusiva)
 import drive_api
+import publicador_nfse
 import drive_pdfs
 from publicador_pasta import Pendente, PublicadorPasta
 from drive_pdfs import reconciliacao_pendente, substituicao_pendente
@@ -33,6 +35,8 @@ CONFLITO = ('Entrega pendente: o Drive já tem um arquivo com o mesmo nome e con
             'está lá para o robô enviar o novo.')
 PAUSADA = 'A entrega no Drive está em pausa. Os arquivos já foram coletados e serão enviados quando ela for retomada.'
 SEM_PASTA = 'Entrega pendente: falta confirmar o código e o apelido desta empresa em Empresas, Pastas no Drive.'
+SEM_CODIGO_NFSE = ('Entrega pendente: o código desta empresa na NFS-e não é o de nenhuma inscrição estadual dela, ou é o de mais de uma. '
+                   'Corrija o código em NFS-e, Empresas.')
 OCUPADA = 'A pasta desta empresa está sendo atualizada no Drive. O robô continua em seguida.'
 AGUARDANDO_DANFE = 'Entrega pendente: o Drive ainda precisa reconciliar o conjunto de DANFEs.'
 LOCAL_MUDOU = 'Entrega pendente: um arquivo salvo foi alterado ou apagado antes do envio. Peça a coleta desta competência de novo.'
@@ -139,12 +143,13 @@ class EntregaDrive:
         self._espera: dict[str, tuple[int, float]] = {}  # pedido -> (falhas seguidas, quando tentar de novo)
 
     def registrar(self, tarefa: dict, campos: dict, arquivos: dict[str, dict[str, str]],
-                  gravados: dict[str, dict[str, str]] | None = None) -> None:
-        """`arquivos`: os dos serviços concluídos. `gravados`: tudo o que o pedido guardou, para a entrega pela pasta."""
+                  gravados: dict[str, dict[str, str]] | None = None, nfse: ContextoArmazenamento | None = None) -> None:
+        """`arquivos`: os dos serviços concluídos. `gravados`: tudo o que o pedido guardou, para a entrega pela pasta. `nfse`: de
+        quem são os meses, em pedido de NFS-e, que só tem entrega própria com a pasta nova."""
         tentativa = str(UUID(tarefa['tentativa_id']))
         pedido = {'tarefa': {'id': str(UUID(tarefa['id'])), 'tentativa_id': tentativa},
                   'escopo': _escopo_tarefa(tarefa), 'destino': self.destino, 'campos': campos, 'arquivos': arquivos,
-                  **({'gravados': gravados} if gravados else {})}
+                  **({'gravados': gravados} if gravados else {}), **({'nfse': asdict(nfse)} if nfse else {})}
         gravar_json_atomico(arquivo_validado(self.fila, f'{tentativa}.json'), pedido)
 
     def retomar(self, tarefa: dict, contexto) -> bool:
@@ -233,17 +238,24 @@ class EntregaDrive:
             try:
                 if banco is not None and self.levar_ao_banco(caminho.name, banco):
                     continue
+                if 'nfse' in json.loads(caminho.read_text(encoding='utf-8')):
+                    continue  # só existe com o registro no banco: espera por ele
                 self._processar_pedido(arquivo_validado(self.fila, caminho.name), atualizar)
             except Exception:
                 log.exception('Falha ao processar a entrega ATF %s.', caminho.name)
         if banco is None:
             return
+        consultas = []
         for caminho in sorted(self.registradas.glob('*.json')):
             if self._espera.get(caminho.name, (0, 0.0))[1] > time.monotonic():
                 continue
             try:
                 caminho = arquivo_validado(self.registradas, caminho.name)
                 pedido = json.loads(caminho.read_text(encoding='utf-8'))
+                if 'nfse' in pedido:
+                    if self._entregar_nfse(caminho, pedido, banco, consulta=False):
+                        consultas.append((caminho, pedido))
+                    continue
                 if banco.entrega_rota(pedido['tarefa']) == 'nova':
                     self._entregar_na_pasta(caminho, pedido, banco)
                     continue
@@ -251,6 +263,11 @@ class EntregaDrive:
                     self._entregar_registrada(caminho, banco)
             except (ArmazenamentoOcupado, FileNotFoundError):
                 continue
+            except Exception:
+                log.exception('Falha ao processar a entrega registrada %s.', caminho.name)
+        for caminho, pedido in consultas:  # as notas uma a uma são muitas e só para consulta: depois do que se importa, de todos
+            try:
+                self._entregar_nfse(caminho, pedido, banco, consulta=True)
             except Exception:
                 log.exception('Falha ao processar a entrega registrada %s.', caminho.name)
 
@@ -279,12 +296,56 @@ class EntregaDrive:
                 aviso = OCUPADA
         except Pendente as erro:
             log.warning('Entrega %s pela pasta: %s', tarefa['id'], erro)
-            aviso = {'ocupado': OCUPADA, 'sem_pasta': SEM_PASTA, 'original_ausente': LOCAL_MUDOU}.get(erro.motivo, FALHA)
+            aviso = self._aviso_de(erro)
         except OSError as erro:
             log.warning('Entrega %s pela pasta: %s', tarefa['id'], erro)
         except Exception:
             log.exception('Falha ao entregar %s pela pasta.', tarefa['id'])
         self._adiar(caminho, tarefa, aviso, banco)
+
+    def _entregar_nfse(self, caminho: Path, pedido: dict, banco, *, consulta: bool) -> bool:
+        """Os meses do pedido de NFS-e. Sem `consulta`, só o que se importa: True se a consulta pode vir em seguida."""
+        tarefa, aviso = pedido['tarefa'], FALHA
+        caminhos = list(pedido['arquivos'][publicador_nfse.SERVICO])
+        rota = banco.entrega_rota(tarefa)
+        if rota is None:
+            self._recusada(caminho, tarefa)
+            return False
+        try:
+            if rota == '':  # a ativação foi desfeita antes da troca: a cópia periódica leva os arquivos
+                arquivos = {c: {'estado': 'so_na_vps', 'md5': md5s} for c, md5s in banco.rpc(
+                    'xml_entrega_esperados', p_tarefa=tarefa['id'], p_tentativa=tarefa['tentativa_id']).items()}
+                consulta = True
+            elif rota != 'nova':
+                self._adiar(caminho, tarefa, PAUSADA, banco)
+                return False
+            elif pedido['destino'] != self.destino:
+                self._adiar(caminho, tarefa, DESTINO_MUDOU, banco)
+                return False
+            else:
+                contexto = ContextoArmazenamento(**pedido['nfse'])
+                arquivos = publicador_nfse.EntregaNfse(self._pasta(banco), contexto, {**pedido['escopo'], **tarefa}).entregar(
+                    caminhos, consulta=consulta)
+            if not consulta:
+                return True
+            if banco.entrega_encerrar(tarefa, arquivos):
+                caminho.unlink(missing_ok=True)
+                self._espera.pop(caminho.name, None)
+                return False
+            aviso = OCUPADA
+        except Pendente as erro:
+            log.warning('Entrega %s da NFS-e: %s', tarefa['id'], erro)
+            aviso = self._aviso_de(erro)
+        except OSError as erro:
+            log.warning('Entrega %s da NFS-e: %s', tarefa['id'], erro)
+        except Exception:
+            log.exception('Falha ao entregar a NFS-e de %s.', tarefa['id'])
+        self._adiar(caminho, tarefa, aviso, banco)
+        return False
+
+    @staticmethod
+    def _aviso_de(erro: Pendente) -> str:
+        return {'ocupado': OCUPADA, 'sem_pasta': SEM_PASTA, 'nfse_codigo': SEM_CODIGO_NFSE, 'original_ausente': LOCAL_MUDOU}.get(erro.motivo, FALHA)
 
     def _adiar(self, caminho: Path, tarefa: dict, aviso: str | None, banco) -> None:
         if aviso is not None and not banco.entrega_anotar(tarefa, aviso):
@@ -292,7 +353,7 @@ class EntregaDrive:
             return
         # a pausa e a pasta ocupada não são falha: a volta aparece logo
         falhas = 0 if aviso in (PAUSADA, OCUPADA) else self._espera.get(caminho.name, (0, 0.0))[0] + 1
-        teto = 300 if aviso == SEM_PASTA else 3600  # quem acabou de confirmar a pasta está olhando a tela
+        teto = 300 if aviso in (SEM_PASTA, SEM_CODIGO_NFSE) else 3600  # quem acabou de confirmar a pasta está olhando a tela
         self._espera[caminho.name] = (falhas, time.monotonic() + min(teto, 30 * 2 ** min(falhas, 7)))
 
     def _recuperar_suspensas(self) -> None:
@@ -317,7 +378,7 @@ class EntregaDrive:
             pedido = json.loads(caminho.read_text(encoding='utf-8'))
         except FileNotFoundError:
             return True  # outra passada já o levou
-        if pedido['destino'] != self.destino:
+        if pedido['destino'] != self.destino and 'nfse' not in pedido:
             return False
         if pedido.get('gravados') and banco.entrega_rota(pedido['tarefa']):
             pedido['arquivos'] = pedido.pop('gravados')
@@ -335,7 +396,8 @@ class EntregaDrive:
                 if not _parte_do_agrupado_fora(relativo, TIPOS_NFE.get(tipo)):
                     local = self.raiz / relativo
                     lista.setdefault(relativo, {'servico': tipo, 'caminho': relativo, 'md5': md5,
-                                                'tamanho': local.stat().st_size if local.is_file() else None})
+                                                'tamanho': local.stat().st_size if local.is_file() else None,
+                                                **({'competencia': publicador_nfse.competencia_do_caminho(relativo)} if 'nfse' in pedido else {})})
         aceito = banco.entrega_registrar(pedido['tarefa'], pedido['campos'], list(lista.values()))
         if aceito is None:
             return False
@@ -405,7 +467,17 @@ class EntregaDrive:
             caminho.unlink(missing_ok=True)
             self._espera.pop(caminho.name, None)
         elif motivo == 'tentativa':  # a tarefa voltou à coleta: a reserva nova retoma estes arquivos
-            self._suspender(caminho)
+            if self._e_nfse(caminho):  # a coleta nova da NFS-e leva sozinha o mês que não chegou
+                caminho.unlink(missing_ok=True)
+            else:
+                self._suspender(caminho)
+
+    @staticmethod
+    def _e_nfse(caminho: Path) -> bool:
+        try:
+            return 'nfse' in json.loads(caminho.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return False
 
     def _processar_pedido(self, caminho: Path, atualizar) -> None:
         # A cópia periódica e o envio por tarefa não podem criar o mesmo nome simultaneamente.
