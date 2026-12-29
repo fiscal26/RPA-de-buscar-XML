@@ -20,13 +20,12 @@ def parado(amb, monkeypatch):  # noqa: F811
         m.setattr(entrega_drive, "rclone", lambda *_: (_ for _ in ()).throw(OSError("rede")))
         amb.passar()
     assert entrega_drive.rclone is certo and amb.envios == []
-    robo.pedidos, robo.consultas = [], []
+    robo.pedidos = []
 
-    def ler(desde):
-        robo.consultas.append(desde)
+    def ler():
         if isinstance(robo.pedidos, Exception):
             raise robo.pedidos
-        return [p for p in robo.pedidos if p["entrega_tentar_em"] > desde]
+        return robo.pedidos
     robo.portal = SimpleNamespace(entregas_a_tentar=ler)
 
     def rodada():
@@ -57,10 +56,19 @@ def test_cada_pedido_vale_uma_vez(parado, amb, monkeypatch):  # noqa: F811
     parado.pedidos = [_pedir(1)]
     parado.rodada()
     parado.rodada()
-    assert len(tentativas) == 1 and parado.consultas == ["", "2026-12-29T10:01:00+00:00"]
+    assert len(tentativas) == 1
     parado.pedidos = [_pedir(3)]
     parado.rodada()
     assert len(tentativas) == 2
+
+
+def test_clique_que_o_banco_mostra_depois_de_outro_mais_novo_tambem_vale(parado, amb):  # noqa: F811
+    parado.pedidos = [_pedir(5, "00000000-0000-4000-8000-0000000000ff")]
+    parado.rodada()
+    assert amb.envios == []
+    parado.pedidos.append(_pedir(4))
+    parado.rodada()
+    assert len(amb.envios) == 3
 
 
 def test_banco_fora_ou_sem_a_migracao_nao_para_a_entrega(parado, amb):  # noqa: F811
@@ -70,13 +78,13 @@ def test_banco_fora_ou_sem_a_migracao_nao_para_a_entrega(parado, amb):  # noqa: 
     assert len(amb.envios) == 3
 
 
-def test_a_leitura_so_traz_pedidos_novos_de_quem_ainda_entrega(monkeypatch):
+def test_a_leitura_so_traz_pedidos_de_quem_ainda_entrega(monkeypatch):
     lidos = []
     portal = robo_xml.Portal("http://ficticio.test", "x")
     monkeypatch.setattr(portal, "_r", lambda metodo, caminho, params: lidos.append((metodo, caminho, params)) or SimpleNamespace(json=lambda: []))
-    assert portal.entregas_a_tentar("") == [] and portal.entregas_a_tentar("H") == []
-    assert [p["entrega_tentar_em"] for _, _, p in lidos] == ["not.is.null", "gt.H"]
-    assert all((m, c, p["status"], p["order"]) == ("GET", "/rest/v1/xml_tarefas", "eq.entregando", "entrega_tentar_em") for m, c, p in lidos)
+    assert portal.entregas_a_tentar() == []
+    [(metodo, caminho, p)] = lidos
+    assert (metodo, caminho, p["status"], p["entrega_tentar_em"]) == ("GET", "/rest/v1/xml_tarefas", "eq.entregando", "not.is.null")
 
 
 def test_a_rotina_de_envio_atende_o_botao_antes_de_cada_rodada(parado, monkeypatch):

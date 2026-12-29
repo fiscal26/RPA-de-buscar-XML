@@ -7,6 +7,11 @@ export type EntregaParada = {
   organizacoes: { nome: string; ativo: boolean } | null;
 };
 export const COLUNAS_ENTREGA_PARADA = "org_id, agendamento_id, ie, nome, entrega_falha, entrega_falha_desde, organizacoes(nome, ativo)";
+/** Entrega sem motivo e sem notícia do robô há tanto tempo: só a LotiVisse descobre o que houve. */
+export const SEM_NOTICIA_HORAS = 24;
+export const COLUNAS_SEM_NOTICIA = "org_id, agendamento_id, ie, nome, entrega_vista_em, organizacoes(nome, ativo)";
+export const semNoticia = (t: Omit<EntregaParada, "entrega_falha" | "entrega_falha_desde"> & { entrega_vista_em: string }): EntregaParada =>
+  ({ ...t, entrega_falha: "sem_noticia", entrega_falha_desde: t.entrega_vista_em });
 
 /** Só quem usa a pasta resolve. */
 const DO_ESCRITORIO: Record<string, string> = {
@@ -16,30 +21,27 @@ const DO_ESCRITORIO: Record<string, string> = {
 /** Param a entrega de todos: só a LotiVisse resolve. */
 const DA_INSTALACAO: Record<string, { titulo: string; oQueFazer: string }> = {
   sem_destino: { titulo: "Falta configurar a pasta do Google Drive", oQueFazer: "Configure a pasta no servidor." },
-  sem_espaco: { titulo: "Google Drive sem espaço", oQueFazer: "Libere espaço na conta que recebe os arquivos." },
-  sem_autorizacao: { titulo: "Acesso ao Google Drive vencido", oQueFazer: "Refaça no servidor a conexão com o Google Drive." },
+  sem_espaco: { titulo: "Google Drive sem espaço", oQueFazer: "Libere espaço na conta que recebe os arquivos. Se houver espaço, a conta chegou ao limite de itens." },
+  sem_autorizacao: { titulo: "Google Drive recusou o acesso", oQueFazer: "Refaça no servidor a conexão com o Google Drive e confira a permissão da pasta." },
   drive_fora: { titulo: "Google Drive não responde", oQueFazer: "O robô continua tentando. Se demorar, confira o registro do robô no servidor." },
   destino_mudou: { titulo: "A pasta do Google Drive foi trocada", oQueFazer: "Estes pedidos usavam a pasta anterior. Volte a ela até eles terminarem." },
+  original_ausente: { titulo: "Arquivo já coletado não está no servidor", oQueFazer: "Veja no registro do robô qual é e devolva o arquivo à pasta do escritório no servidor." },
+  sem_noticia: { titulo: "Entrega sem notícia do robô", oQueFazer: "Confira o robô e o registro dele no servidor." },
   inesperada: { titulo: "Falha do robô na entrega ao Drive", oQueFazer: "Confira o registro do robô no servidor." },
 };
 /** Pode passar sozinha: só vira aviso depois deste tempo. */
 const ESPERA_MINUTOS = 30;
 const PODE_PASSAR = ["drive_fora", "inesperada"];
 
-/** O mesmo motivo, na tela do pedido, para quem espera os arquivos. */
+/** O mesmo motivo, na tela do pedido. O que só a LotiVisse resolve aparece para o escritório como atraso, igual ao sino. */
 const NO_PEDIDO: Record<string, string> = {
   ...DO_ESCRITORIO,
-  sem_destino: "A LotiVisse ainda precisa configurar a pasta do Google Drive.",
-  sem_espaco: "O Google Drive está sem espaço. A LotiVisse precisa liberar.",
-  sem_autorizacao: "A LotiVisse precisa renovar o acesso ao Google Drive.",
-  drive_fora: "O Google Drive não respondeu. O robô tenta de novo sozinho.",
-  destino_mudou: "A pasta do Google Drive foi trocada. A LotiVisse precisa conferir.",
-  inesperada: "O robô encontrou uma falha. Ele tenta de novo sozinho, e a LotiVisse é avisada se continuar.",
   sem_pasta: "Falta confirmar o código e o apelido da pasta.",
   codigo_nfse: "O código da empresa na planilha da NFS-e não aponta uma inscrição estadual só.",
 };
 /** Tentar de novo não resolve: o caminho é outro. */
-const OUTRO_CAMINHO: Record<string, { href: string; rotulo: string }> = {
+const OUTRO_CAMINHO: Record<string, { href: string; rotulo: string } | null> = {
+  sem_destino: null, destino_mudou: null, original_ausente: null,
   arquivo_perdido: { href: "/painel/agendar", rotulo: "Fazer um novo pedido" },
   sem_pasta: { href: "/painel/empresas/pastas", rotulo: "Abrir Pastas no Drive" },
   codigo_nfse: { href: "/painel/empresas/pastas", rotulo: "Abrir Pastas no Drive" },
@@ -49,15 +51,19 @@ const INTERVALO_MS = 60_000; // o mesmo do banco (xml_entrega_tentar_agora)
 type TarefaDoPedido = { status: string; entrega_falha?: string | null; entrega_falha_desde?: string | null; entrega_tentar_em?: string | null };
 
 /** O que está parado neste pedido, por motivo, e se dá para tentar agora. Nulo: nada parado. */
-export function entregaParadaDoPedido(tarefas: TarefaDoPedido[], agora: number) {
-  const paradas = tarefas.filter((t) => t.status === "entregando" && t.entrega_falha && NO_PEDIDO[t.entrega_falha]);
+export function entregaParadaDoPedido(tarefas: TarefaDoPedido[], admin: boolean, agora: number) {
+  const paradas = tarefas.filter((t) => t.status === "entregando" && t.entrega_falha && (NO_PEDIDO[t.entrega_falha] || DA_INSTALACAO[t.entrega_falha]));
   if (!paradas.length) return null;
-  const codigos = [...new Set(paradas.map((t) => t.entrega_falha as string))];
-  const tentaveis = paradas.filter((t) => !OUTRO_CAMINHO[t.entrega_falha as string]);
+  const grupo = (codigo: string) => (admin || NO_PEDIDO[codigo] ? codigo : "atraso");
+  const texto = (codigo: string) => NO_PEDIDO[codigo] ?? (codigo === "atraso" ? "A LotiVisse está cuidando do atraso. Não precisa pedir de novo."
+    : `${DA_INSTALACAO[codigo].titulo}. ${DA_INSTALACAO[codigo].oQueFazer}`);
+  const codigos = [...new Set(paradas.map((t) => grupo(t.entrega_falha as string)))];
+  const tentaveis = paradas.filter((t) => !((t.entrega_falha as string) in OUTRO_CAMINHO));
   const pedidaHaPouco = (t: TarefaDoPedido) => Boolean(t.entrega_tentar_em) && agora - Date.parse(t.entrega_tentar_em as string) < INTERVALO_MS;
   return {
-    empresas: paradas.length, desde: paradas.map((t) => t.entrega_falha_desde ?? "").filter(Boolean).sort()[0] ?? null,
-    motivos: codigos.map((c) => ({ codigo: c, empresas: paradas.filter((t) => t.entrega_falha === c).length, texto: NO_PEDIDO[c], caminho: OUTRO_CAMINHO[c] ?? null })),
+    empresas: paradas.length, faltaArquivo: paradas.some((t) => ["arquivo_perdido", "original_ausente"].includes(t.entrega_falha as string)),
+    desde: paradas.map((t) => t.entrega_falha_desde ?? "").filter(Boolean).sort()[0] ?? null,
+    motivos: codigos.map((c) => ({ codigo: c, empresas: paradas.filter((t) => grupo(t.entrega_falha as string) === c).length, texto: texto(c), caminho: OUTRO_CAMINHO[c] ?? null })),
     tentar: !tentaveis.length ? "nao" as const : tentaveis.every(pedidaHaPouco) ? "pedido" as const : "sim" as const,
   };
 }

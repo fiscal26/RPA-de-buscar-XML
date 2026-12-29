@@ -624,7 +624,7 @@ async function acessivel(page, seletor = 'main') {
       await acessivel(p); await capturar(`entrega-parada-${tema}-${width}`);
     }
     await botao.click();
-    await faixa.getByText('O robô tenta de novo em instantes.').waitFor();
+    await faixa.getByText('Pedido recebido. O robô tenta de novo na próxima passada.').waitFor();
     assert.equal(await botao.count(), 0);
     await p.goto(`${url}/painel/agendamentos/00000000-0000-4000-8000-0000000000f9`);
     await botao.click();

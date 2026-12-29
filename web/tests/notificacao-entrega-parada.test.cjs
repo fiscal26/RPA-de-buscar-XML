@@ -36,6 +36,8 @@ function consulta(linhas, erro = null) {
     if (nome === 'then') return (ok, falha) => Promise.resolve(daEntrega && erro ? { data: null, error: erro } : { data: vale, error: null }).then(ok, falha);
     return (campo, a, b) => {
       if (nome === 'eq') vale = vale.filter((l) => l[campo] === a);
+      if (nome === 'is') vale = vale.filter((l) => (l[campo] ?? null) === a);
+      if (nome === 'lt' && campo === 'entrega_vista_em') vale = vale.filter((l) => l[campo] < a);
       if (nome === 'not' && campo === 'entrega_falha') { daEntrega = true; vale = vale.filter((l) => l[campo] !== b); }
       return q;
     };
@@ -49,7 +51,7 @@ const parada = (codigo, resto = {}) => ({ id: `t${++n}`, org_id: 'o1', agendamen
 const avisos = async (tarefas, admin = false, erro = null) => (await carregarNotificacoes(cliente(tarefas, erro), admin)).filter((a) => a.id.startsWith('entrega:'));
 
 const DO_ESCRITORIO = ['conflito', 'arquivo_perdido'];
-const DA_INSTALACAO = ['sem_destino', 'sem_espaco', 'sem_autorizacao', 'drive_fora', 'destino_mudou', 'inesperada'];
+const DA_INSTALACAO = ['sem_destino', 'sem_espaco', 'sem_autorizacao', 'drive_fora', 'destino_mudou', 'original_ausente', 'inesperada'];
 
 test('conflito e arquivo perdido: os dois lados veem, com o que fazer e o caminho', async () => {
   for (const codigo of DO_ESCRITORIO) for (const admin of [false, true]) {
@@ -118,13 +120,15 @@ test('o aviso é o mesmo enquanto a falha é a mesma, e outro quando ela volta',
 });
 
 const { entregaParadaDoPedido } = require('../lib/entrega-parada.ts');
-const noPedido = (...ts) => entregaParadaDoPedido(ts, Date.now());
+const noPedido = (...ts) => entregaParadaDoPedido(ts, true, Date.now());
 
 test('na tela do pedido: cada motivo tem texto, e só os que tentar resolve têm o botão', () => {
   for (const c of [...DO_ESCRITORIO, ...DA_INSTALACAO, 'sem_pasta', 'codigo_nfse']) {
-    const p = noPedido(parada(c)), outro = ['arquivo_perdido', 'sem_pasta', 'codigo_nfse'].includes(c);
+    const p = noPedido(parada(c)), caminho = ['arquivo_perdido', 'sem_pasta', 'codigo_nfse'].includes(c);
+    const outro = caminho || ['sem_destino', 'destino_mudou', 'original_ausente'].includes(c);
     assert.ok(p.motivos[0].texto.length > 20, c);
-    assert.deepEqual([p.tentar, Boolean(p.motivos[0].caminho)], [outro ? 'nao' : 'sim', outro], c);
+    assert.deepEqual([p.tentar, Boolean(p.motivos[0].caminho)], [outro ? 'nao' : 'sim', caminho], c);
+    assert.equal(p.faltaArquivo, ['arquivo_perdido', 'original_ausente'].includes(c), c);
   }
   assert.equal(noPedido(parada(null), parada('conflito', { status: 'concluido' })), null);
 });
@@ -136,6 +140,23 @@ test('na tela do pedido: motivos diferentes separados, início mais antigo e o b
   assert.equal(noPedido(parada('conflito', { entrega_tentar_em: ha(0.5) }), parada('arquivo_perdido')).tentar, 'pedido');
   assert.equal(noPedido(parada('conflito', { entrega_tentar_em: ha(1.1) })).tentar, 'sim');
   assert.equal(noPedido(parada('conflito', { entrega_tentar_em: ha(0.5) }), parada('sem_espaco')).tentar, 'sim', 'falta pedir para uma');
+});
+
+test('na tela do pedido: o escritório lê o que ele resolve, e o resto é um atraso só, como no sino', () => {
+  const p = entregaParadaDoPedido([parada('conflito'), parada('sem_espaco'), parada('sem_autorizacao'), parada('original_ausente')], false, Date.now());
+  assert.deepEqual(p.motivos.map((m) => [m.codigo, m.empresas]), [['conflito', 1], ['atraso', 3]]);
+  assert.match(p.motivos[1].texto, /LotiVisse está cuidando/);
+  assert.doesNotMatch(p.motivos[1].texto, /espaço|acesso|servidor|robô/i);
+});
+
+test('entrega há mais de um dia sem motivo e sem notícia do robô: a LotiVisse sabe, e o escritório vê o atraso', async () => {
+  const calada = (h, resto = {}) => parada(null, { entrega_falha_desde: null, entrega_vista_em: ha(h * 60), ...resto });
+  const [a, ...resto] = await avisos([calada(25), calada(30)], true);
+  assert.equal(resto.length, 0);
+  assert.match(a.titulo, /sem notícia do robô/);
+  assert.ok(Date.now() - Date.parse(a.quando) > 29 * 3_600_000);
+  assert.equal((await avisos([calada(25)]))[0].titulo, 'Entrega ao Drive atrasada');
+  for (const t of [calada(23), calada(25, { status: 'concluido' }), calada(25, { organizacoes: { nome: 'X', ativo: false } })]) assert.deepEqual(await avisos([t], true), []);
 });
 
 test('se a consulta falha, o sino diz que não conferiu, sem mostrar o erro', async () => {

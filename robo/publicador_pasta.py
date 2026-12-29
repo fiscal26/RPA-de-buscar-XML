@@ -612,6 +612,10 @@ class PublicadorPasta:
                 mes.no_lugar[pasta] = (visto := self.drive.ver(pasta)) is None or not self._sumiu(mes, visto)
         return mes.no_lugar[pasta]
 
+    def conferir_destino(self) -> None:
+        """Pendente se a pasta configurada não aparece no Drive: antes disso, nenhum pedido fica preso a ela."""
+        self._topo = self._topo or self._ler_topo()
+
     def _ler_topo(self) -> tuple[set[str], set[str]]:
         """A pasta configurada e a raiz do dono, que com o acesso restrito só aparece como mãe dela."""
         primeira = PurePosixPath(self.destino).parts[0]

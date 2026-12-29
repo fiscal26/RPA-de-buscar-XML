@@ -134,7 +134,9 @@ def test_o_robo_manda_o_motivo_ao_banco_e_banco_antigo_recebe_so_o_aviso(monkeyp
     portal, chamadas = _portal(monkeypatch)
     assert portal.entrega_anotar(T, entrega_drive.CONFLITO, "a.xml") is True
     assert chamadas == [("xml_entrega_anotar_falha", {"p_tarefa": T["id"], "p_tentativa": T["tentativa_id"], "p_mensagem": entrega_drive.CONFLITO,
-                                                     "p_caminho": "a.xml", "p_codigo": "conflito"})]
+                                                     "p_caminho": "a.xml", "p_codigo": None})], "o motivo do pedido vai no fim da passada"
+    portal, chamadas = _portal(monkeypatch)
+    assert portal.entrega_anotar(T, entrega_drive.CONFLITO) is True and chamadas[0][1]["p_codigo"] == "conflito"
     portal, chamadas = _portal(monkeypatch, {"xml_entrega_anotar_falha"})
     assert portal.entrega_anotar(T, entrega_drive.CONFLITO) is True
     assert chamadas[-1] == ("xml_entrega_anotar", {"p_tarefa": T["id"], "p_tentativa": T["tentativa_id"], "p_mensagem": entrega_drive.CONFLITO, "p_caminho": None})

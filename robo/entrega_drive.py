@@ -40,6 +40,8 @@ SEM_CODIGO_NFSE = ('Entrega pendente: o código desta empresa na planilha da NFS
 OCUPADA = 'A pasta desta empresa está sendo atualizada no Drive. O robô continua em seguida.'
 AGUARDANDO_DANFE = 'Entrega pendente: o Drive ainda precisa reconciliar o conjunto de DANFEs.'
 LOCAL_MUDOU = 'Entrega pendente: um arquivo salvo foi alterado ou apagado antes do envio. Peça a coleta desta competência de novo.'
+ORIGINAL_AUSENTE = ('Entrega pendente: um arquivo já coletado não foi encontrado no servidor. A LotiVisse vai conferir. Não precisa pedir '
+                    'de novo.')
 LOCAL_MUDOU_NFSE = 'Entrega pendente: um arquivo da NFS-e de {0} foi alterado ou apagado no servidor antes do envio. Peça a NFS-e de {0} de novo.'
 DESTINO_MUDOU = 'O destino do Drive mudou durante a entrega.'
 SEM_DESTINO = ('Entrega pendente: a pasta do Google Drive ainda não foi configurada pela LotiVisse. Os arquivos já foram coletados e '
@@ -52,8 +54,9 @@ INESPERADA = ('Entrega pendente por uma falha do robô. Ele tenta de novo com os
               'avisada.')
 # O motivo guardado na tarefa (migração 20261230100000). Vazio: não é falha. Aviso fora daqui não muda o que está guardado.
 CODIGOS = {SEM_DESTINO: 'sem_destino', SEM_ESPACO: 'sem_espaco', SEM_AUTORIZACAO: 'sem_autorizacao', FALHA: 'drive_fora',
-           DESTINO_MUDOU: 'destino_mudou', CONFLITO: 'conflito', LOCAL_MUDOU: 'arquivo_perdido', SEM_PASTA: 'sem_pasta',
-           SEM_CODIGO_NFSE: 'codigo_nfse', INESPERADA: 'inesperada', PAUSADA: ''}
+           DESTINO_MUDOU: 'destino_mudou', CONFLITO: 'conflito', LOCAL_MUDOU: 'arquivo_perdido', ORIGINAL_AUSENTE: 'original_ausente', SEM_PASTA: 'sem_pasta',
+           SEM_CODIGO_NFSE: 'codigo_nfse', INESPERADA: 'inesperada', AGUARDANDO_DANFE: '', PAUSADA: ''}
+POR_ARQUIVO = (LOCAL_MUDOU, CONFLITO, AGUARDANDO_DANFE)  # com mais de um no mesmo pedido, vale o primeiro daqui
 SUPERADO = 'O conjunto de DANFEs desta execução foi substituído. Consulte a entrega mais recente da competência.'
 TIPOS_NFE = {'nfe_saida': 'NF-e Saida', 'nfe_entrada': 'NF-e Entrada'}
 
@@ -168,6 +171,7 @@ class EntregaDrive:
         self.suspensas = criar_subpasta_validada(self.fila, 'suspensas')
         # Pedidos feitos sem destino configurado. O robô antigo não olha esta pasta: ele os encerraria com erro.
         self.sem_destino = criar_subpasta_validada(self.diagnostico, 'entregas-sem-destino')
+        self.suspensas_sem_destino = criar_subpasta_validada(self.sem_destino, 'suspensas')
         # Pedidos já no registro de entrega do banco (PO-78-31). O robô antigo não olha esta pasta.
         self.registradas = criar_subpasta_validada(self.diagnostico, 'entregas-v2')
         self.pasta: PublicadorPasta | None = None  # entrega pela pasta do escritório (Spec 03), criada com o banco
@@ -178,11 +182,11 @@ class EntregaDrive:
                   gravados: dict[str, dict[str, str]] | None = None, nfse: ContextoArmazenamento | None = None) -> None:
         """`arquivos`: os dos serviços concluídos. `gravados`: tudo o que o pedido guardou, para a entrega pela pasta. `nfse`: de
         quem são os meses, em pedido de NFS-e, que só tem entrega própria com a pasta nova."""
-        tentativa = str(UUID(tarefa['tentativa_id']))
+        tentativa, destino = str(UUID(tarefa['tentativa_id'])), self.destino  # a outra rotina pode trocar o destino no meio
         pedido = {'tarefa': {'id': str(UUID(tarefa['id'])), 'tentativa_id': tentativa},
-                  'escopo': _escopo_tarefa(tarefa), 'destino': self.destino, 'campos': campos, 'arquivos': arquivos,
+                  'escopo': _escopo_tarefa(tarefa), 'destino': destino, 'envio_comecou': False, 'campos': campos, 'arquivos': arquivos,
                   **({'gravados': gravados} if gravados else {}), **({'nfse': asdict(nfse)} if nfse else {})}
-        gravar_json_atomico(arquivo_validado(self._entrada(self.destino), f'{tentativa}.json'), pedido)
+        gravar_json_atomico(arquivo_validado(self._entrada(destino), f'{tentativa}.json'), pedido)
 
     def _entrada(self, destino: str) -> Path:
         return self.fila if destino else self.sem_destino
@@ -192,12 +196,20 @@ class EntregaDrive:
         return guardado if guardado.exists() else arquivo_validado(self.fila, nome)
 
     def _ler_pedido(self, caminho: Path) -> dict:
-        """O pedido feito sem destino passa a ter o primeiro que foi configurado, gravado antes de qualquer envio."""
-        pedido = json.loads(caminho.read_text(encoding='utf-8'))
-        if self.destino and pedido['destino'] == '':
+        return self._com_destino(json.loads(caminho.read_text(encoding='utf-8')))
+
+    def _com_destino(self, pedido: dict) -> dict:
+        """Até o primeiro envio o pedido segue a pasta configurada: criado sem ela, ou com o nome dela errado, basta corrigir. Pedido do
+        robô antigo não diz se já enviou, e por isso não muda."""
+        if self.destino and pedido.get('envio_comecou') is False:
             pedido['destino'] = self.destino
-            gravar_json_atomico(caminho, pedido)
         return pedido
+
+    @staticmethod
+    def _comecar_envio(caminho: Path, pedido: dict) -> None:
+        if pedido.get('envio_comecou') is False:
+            pedido['envio_comecou'] = True
+            gravar_json_atomico(caminho, pedido)
 
     def retomar(self, tarefa: dict, contexto) -> bool:
         """Vincula os arquivos já coletados à nova reserva da mesma tarefa."""
@@ -205,11 +217,11 @@ class EntregaDrive:
         tentativa = str(UUID(tarefa['tentativa_id']))
         if self._na_entrada(f'{tentativa}.json').exists():
             return True
-        nomes = {caminho.name for pasta in (self.fila, self.sem_destino, self.suspensas) for caminho in pasta.glob('*.json')}
+        nomes = {caminho.name for pasta in (self.fila, self.sem_destino, self.suspensas, self.suspensas_sem_destino) for caminho in pasta.glob('*.json')}
         for nome in sorted(nomes):
             ativa = self._na_entrada(nome)
-            suspensa = arquivo_validado(self.suspensas, nome)
-            for caminho in (ativa, suspensa):
+            guardados = [arquivo_validado(pasta, nome) for pasta in (self.suspensas, self.suspensas_sem_destino)]
+            for caminho in (ativa, *guardados):
                 try:
                     pedido = json.loads(caminho.read_text(encoding='utf-8'))
                 except FileNotFoundError:
@@ -225,8 +237,8 @@ class EntregaDrive:
                 continue
             if pedido['campos'].get('status') == 'cancelado':
                 # coleta interrompida pela suspensão, que o banco ainda sem a PO-78-38 devolveu à fila: recomeça inteira
-                ativa.unlink(missing_ok=True)
-                suspensa.unlink(missing_ok=True)
+                for caminho in (ativa, *guardados):
+                    caminho.unlink(missing_ok=True)
                 return False
             escopo = pedido.get('escopo')
             if escopo is None:
@@ -238,34 +250,37 @@ class EntregaDrive:
                                         for rel in lote))
             else:
                 mesmos_dados = escopo == _escopo_tarefa(tarefa)
-            if not mesmos_dados or self.destino and pedido['destino'] not in ('', self.destino):
+            pedido = self._com_destino(pedido)
+            if not mesmos_dados or self.destino and pedido['destino'] != self.destino:
                 raise ValueError('O pedido anterior pertence a outro contexto de entrega.')
             pedido['tarefa']['tentativa_id'] = tentativa
             pedido['escopo'] = _escopo_tarefa(tarefa)
-            pedido['destino'] = pedido['destino'] or self.destino
             gravar_json_atomico(arquivo_validado(self._entrada(pedido['destino']), f'{tentativa}.json'), pedido)
-            ativa.unlink(missing_ok=True)
-            suspensa.unlink(missing_ok=True)
+            for caminho in (ativa, *guardados):
+                caminho.unlink(missing_ok=True)
             return True
         return False
 
     def _suspender(self, caminho: Path) -> None:
         # Pode haver uma reserva nova entre a recusa do portal e este movimento.
+        # O robô antigo lê `suspensas`, e recusaria o pedido sem destino.
         try:
-            caminho.replace(arquivo_validado(self.suspensas, caminho.name))
+            pasta = self.suspensas_sem_destino if json.loads(caminho.read_text(encoding='utf-8')).get('destino') == '' else self.suspensas
+            guardado = arquivo_validado(pasta, caminho.name)
+            caminho.replace(guardado)
         except FileNotFoundError:
             return
-        self._registrar_recusa(caminho.name)
+        self._registrar_recusa(guardado)
 
-    def _registrar_recusa(self, nome: str) -> None:
+    def _registrar_recusa(self, guardado: Path) -> None:
         """Spec 01 (C-3): guarda o motivo da recusa para as Specs 02/04 decidirem entre retomar e descartar. Nada é
         descartado aqui. O registro é separado do pedido para não recriar um pedido que a retomada acabou de mover."""
         motivo = getattr(self, '_motivo', None)
         if motivo is None:
             return
         try:
-            tentativa = str(UUID(Path(nome).stem))
-            pedido = json.loads(arquivo_validado(self.suspensas, nome).read_text(encoding='utf-8'))
+            tentativa = str(UUID(guardado.stem))
+            pedido = json.loads(guardado.read_text(encoding='utf-8'))
             tarefa = {'id': pedido['tarefa']['id'], 'tentativa_id': tentativa}
             linha = {'tarefa': tarefa['id'], 'tentativa': tentativa, 'motivo': motivo(tarefa),
                      'em': datetime.now(timezone.utc).isoformat()}
@@ -273,15 +288,24 @@ class EntregaDrive:
             with open(registro, 'a', encoding='utf-8') as saida:
                 saida.write(json.dumps(linha, ensure_ascii=False) + '\n')
         except Exception as erro:  # o motivo é informativo: a suspensão do pedido já aconteceu
-            log.warning('Motivo da recusa da entrega %s não registrado: %s', nome, erro)
+            log.warning('Motivo da recusa da entrega %s não registrado: %s', guardado.name, erro)
+
+    def _reler_destino(self) -> None:
+        """Quem configura ou corrige a pasta não precisa reiniciar o robô. Sem resposta, vale o destino de antes."""
+        try:
+            destino = destino_configurado()
+        except (OSError, ValueError) as erro:
+            log.warning('Configuração do Drive não lida: %s', erro)
+            return
+        if destino and destino != self.destino:
+            self.destino, self.pasta = destino, None
+            self._espera.clear()
 
     def processar(self, atualizar, motivo=None, banco=None) -> None:
         """Uma passada. Com `banco` (registro de entrega), cada pedido local vai primeiro ao banco, o que libera a coleta
         seguinte do escritório, e só depois ao Drive. Banco sem o registro: fluxo anterior."""
         self._motivo = motivo
-        if not self.destino and (destino := destino_configurado()):
-            self.destino = destino
-            self._espera.clear()
+        self._reler_destino()
         if banco is not None and time.monotonic() >= self._suspensas_em:
             self._recuperar_suspensas()
         for caminho in sorted([*self.fila.glob('*.json'), *self.sem_destino.glob('*.json')]):
@@ -299,6 +323,7 @@ class EntregaDrive:
         for caminho in sorted(self.registradas.glob('*.json')):
             if self._espera.get(caminho.name, (0, 0.0))[1] > time.monotonic():
                 continue
+            pedido = None
             try:
                 caminho = arquivo_validado(self.registradas, caminho.name)
                 pedido = self._ler_pedido(caminho)
@@ -317,18 +342,27 @@ class EntregaDrive:
             except (ArmazenamentoOcupado, FileNotFoundError):
                 continue
             except Exception:
-                log.exception('Falha ao processar a entrega registrada %s.', caminho.name)
+                self._falha_inesperada(caminho, pedido, banco)
         for caminho, pedido in consultas:  # as notas uma a uma são muitas e só para consulta: depois do que se importa, de todos
             try:
                 self._entregar_nfse(caminho, pedido, banco, consulta=True)
             except Exception:
-                log.exception('Falha ao processar a entrega registrada %s.', caminho.name)
+                self._falha_inesperada(caminho, pedido, banco)
         if not self.destino:
             return
         try:
             self._pasta(banco).retomar()  # mudança pela metade e versões que a LotiVisse escolheu
         except Exception as erro:
             log.warning('Pastas pendentes do Drive não conferidas: %s', erro)
+
+    def _falha_inesperada(self, caminho: Path, pedido: dict | None, banco) -> None:
+        log.exception('Falha ao processar a entrega registrada %s.', caminho.name)
+        if pedido is None:  # ilegível: o portal avisa quando a entrega passa um dia sem notícia do robô
+            return
+        try:
+            self._adiar(caminho, pedido['tarefa'], INESPERADA, banco)
+        except Exception as erro:
+            log.warning('Motivo da entrega %s não anotado: %s', caminho.name, erro)
 
     def _pasta(self, banco) -> PublicadorPasta:
         self.pasta = self.pasta or PublicadorPasta(self.raiz, self.destino, drive_api.Drive(), banco)
@@ -342,6 +376,8 @@ class EntregaDrive:
                 aviso = DESTINO_MUDOU
             else:
                 recebidos = [(tipo, relativo, md5) for relativo, md5, tipo in self._a_entregar(pedido, set())]
+                self._pasta(banco).conferir_destino()
+                self._comecar_envio(caminho, pedido)
                 arquivos = self._pasta(banco).entregar({**escopo, **tarefa}, escopo['data_inicio'][:7], recebidos)
                 if banco.entrega_encerrar(tarefa, arquivos):  # com arquivo que sumiu, o banco encerra o pedido com erro
                     caminho.unlink(missing_ok=True)
@@ -350,7 +386,7 @@ class EntregaDrive:
                 aviso = OCUPADA
         except Pendente as erro:
             log.warning('Entrega %s pela pasta: %s', tarefa['id'], erro)
-            aviso = self._aviso_de(erro)
+            aviso = ORIGINAL_AUSENTE if erro.motivo == 'original_ausente' else self._aviso_de(erro)
         except OSError as erro:
             log.warning('Entrega %s pela pasta: %s', tarefa['id'], erro)
             aviso = aviso_da_falha(erro)
@@ -381,6 +417,8 @@ class EntregaDrive:
                 self._adiar(caminho, tarefa, DESTINO_MUDOU, banco)
                 return False
             else:
+                self._pasta(banco).conferir_destino()
+                self._comecar_envio(caminho, pedido)
                 arquivos = entrega.entregar(caminhos, consulta=consulta)
             if not consulta:
                 return True
@@ -423,11 +461,11 @@ class EntregaDrive:
     def _recuperar_suspensas(self) -> None:
         """Na partida e a cada 10 minutos: um robô antigo na mesma pasta pode ter guardado o pedido de uma tarefa que ainda vale.
         Tarefa em entrega, ou cancelada pela suspensão, não volta à coleta, e por isso só aqui ele seria encontrado de novo."""
-        for caminho in sorted(self.suspensas.glob('*.json')):
+        for caminho in sorted([*self.suspensas.glob('*.json'), *self.suspensas_sem_destino.glob('*.json')]):
             try:
                 pedido = json.loads(caminho.read_text(encoding='utf-8'))
                 if self._motivo is not None and self._motivo(pedido['tarefa']) in (None, 'suspensa'):
-                    caminho.replace(arquivo_validado(self.fila, caminho.name))
+                    caminho.replace(arquivo_validado(self.sem_destino if pedido.get('destino') == '' else self.fila, caminho.name))
             except FileNotFoundError:
                 continue
             except (KeyError, TypeError, ValueError):
@@ -475,8 +513,8 @@ class EntregaDrive:
         return True
 
     def _entregar_registrada(self, caminho: Path, banco) -> None:
-        pedido = json.loads(caminho.read_text(encoding='utf-8'))
-        tarefa, confirmados, aviso = pedido['tarefa'], set(pedido.get('confirmados', [])), None
+        pedido = self._ler_pedido(caminho)
+        tarefa, confirmados, aviso, achados = pedido['tarefa'], set(pedido.get('confirmados', [])), None, set()
         inicio = len(confirmados)
         try:
             if pedido['destino'] != self.destino:
@@ -489,16 +527,16 @@ class EntregaDrive:
                     self._recusada(caminho, tarefa)
                     return
                 try:
-                    self._publicar(relativo, esperado, TIPOS_NFE.get(tipo))
+                    self._publicar(relativo, esperado, TIPOS_NFE.get(tipo), lambda: self._comecar_envio(caminho, pedido))
                 except ConflitoDrive as erro:
-                    aviso = CONFLITO
+                    achados.add(CONFLITO)
                     banco.entrega_confirmar(tarefa, relativo, erro.observado)
                 except ArquivoLocalMudou as erro:
                     log.warning('Entrega %s: %s', tarefa['id'], erro)
-                    aviso = LOCAL_MUDOU
+                    achados.add(LOCAL_MUDOU)
                     banco.entrega_anotar(tarefa, LOCAL_MUDOU, relativo)
                 except (ReconciliacaoPendente, DanfeSuperado):
-                    aviso = AGUARDANDO_DANFE
+                    achados.add(AGUARDANDO_DANFE)
                 except (OSError, ValueError, subprocess.SubprocessError) as erro:
                     log.warning('Entrega ATF pendente em %s: %s', tarefa['id'], erro)
                     aviso = aviso_da_falha(erro)
@@ -510,6 +548,7 @@ class EntregaDrive:
             if len(confirmados) > inicio and caminho.exists():
                 pedido['confirmados'] = sorted(confirmados)
                 gravar_json_atomico(caminho, pedido)
+        aviso = aviso or next((a for a in POR_ARQUIVO if a in achados), None)
         if aviso is None and not any(self._a_entregar(pedido, confirmados)):
             caminho.unlink(missing_ok=True)
             self._espera.pop(caminho.name, None)
@@ -615,7 +654,7 @@ class EntregaDrive:
         else:
             self._suspender(caminho)
 
-    def _publicar(self, relativo: str, esperado: str, tipo_nfe: str | None) -> None:
+    def _publicar(self, relativo: str, esperado: str, tipo_nfe: str | None, antes=lambda: None) -> None:
         if not self.destino:  # o endereço viraria uma pasta do próprio servidor, e a entrega falsa seria confirmada
             raise ValueError('Envio sem destino configurado.')
         partes = PurePosixPath(relativo).parts
@@ -646,6 +685,7 @@ class EntregaDrive:
                 raise ArquivoLocalMudou(f'O arquivo não existe mais: {relativo}') from erro
             if assinatura(copia) != esperado:
                 raise ArquivoLocalMudou(f'Os bytes locais mudaram desde a coleta: {relativo}')
+            antes()
             rclone('copyto', '--immutable', '--checksum', '--drive-skip-shortcuts', str(copia), f'{remota}/{origem.name}')
         if listar_arquivos_remotos(remota).get(origem.name, []) != [esperado]:
             raise ValueError(f'O arquivo não foi confirmado no Drive: {relativo}')

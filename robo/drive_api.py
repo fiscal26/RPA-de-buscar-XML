@@ -21,13 +21,17 @@ CAMPOS = "id,name,md5Checksum,trashed,parents"
 LIMITE_DO_ENVIO = 600  # segundos, com as repetições. Menor que os 15 minutos da reserva do publicador no banco
 ESPERAS = (1, 2, 4, 8, 16)  # segundos entre as repetições, quando o Drive pede calma ou não responde
 _CALMA = {"rateLimitExceeded", "userRateLimitExceeded"}
-_SEM_ESPACO = re.compile(r"storageQuotaExceeded|storage quota has been exceeded")
+# espaço, ou o limite de itens da conta, da pasta ou do drive compartilhado
+_SEM_ESPACO = re.compile(r"storageQuotaExceeded|storage quota has been exceeded|(?:FileLimit|ItemCreationLimit|NonRootLimit)Exceeded")
 _SEM_AUTORIZACAO = re.compile(r"invalid_grant|empty token found|expired or revoked|Invalid Credentials|authError|insufficient\w*Permissions"
+                              r"|invalid_client|unauthorized_client|deleted_client|accessNotConfigured"
                               r"|didn't find section in config file")
 
 
 def motivo_da_recusa(texto: str) -> str:
     """O que a resposta do Drive, ou o que o rclone escreveu, pede de quem cuida: espaço, renovar o acesso ou só esperar. O texto não sai daqui."""
+    if "no space left on device" in texto:  # é o disco do servidor
+        return "inesperada"
     return "sem_espaco" if _SEM_ESPACO.search(texto) else "sem_autorizacao" if _SEM_AUTORIZACAO.search(texto) else "drive_fora"
 
 

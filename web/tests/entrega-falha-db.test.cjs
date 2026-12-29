@@ -122,12 +122,37 @@ test("tentar agora: o escritório e a LotiVisse pedem, uma vez por minuto; outro
 test("tentar agora só alcança o que tentar de novo pode resolver", async () => {
   await pessoas();
   assert.equal(await tentar("escritorio"), 0, "sem falha");
-  for (const [codigo, n] of [["arquivo_perdido", 0], ["sem_pasta", 0], ["codigo_nfse", 0], ["sem_espaco", 1]]) {
+  for (const [codigo, n] of [["arquivo_perdido", 0], ["original_ausente", 0], ["sem_destino", 0], ["destino_mudou", 0], ["sem_pasta", 0], ["codigo_nfse", 0], ["sem_espaco", 1]]) {
     await anotar(codigo);
     assert.equal(await tentar("escritorio"), n, codigo);
   }
   await db.exec("update xml_tarefas set entrega_tentar_em=null; update organizacoes set ativo=false");
   await assert.rejects(tentar("lotivisse"), (e) => e.code === "PT423");
+});
+
+test("notícia do robô: começa quando a entrega começa, renova de hora em hora, e pasta ocupada não conta", async () => {
+  const vista = () => um("select extract(epoch from now() - entrega_vista_em)::int / 60 from xml_tarefas");
+  const envelhecer = (min) => db.exec(`update xml_tarefas set entrega_vista_em = now() - interval '${min} minutes'`);
+  assert.equal(await vista(), 0, "entrou em entrega agora");
+  await envelhecer(50); await anotar("");
+  assert.equal(await vista(), 50, "menos de uma hora: nem grava");
+  await envelhecer(70); await anotar(null);
+  assert.equal(await vista(), 70);
+  for (const codigo of ["", "conflito"]) { await envelhecer(70); await anotar(codigo); assert.equal(await vista(), 0, codigo); }
+  await db.exec("update xml_tarefas set status='concluido'");
+  assert.equal(await um("select entrega_vista_em from xml_tarefas"), null);
+});
+
+test("o tempo em que o escritório ficou suspenso não conta como atraso", async () => {
+  await anotar("conflito");
+  await db.exec("update xml_tarefas set entrega_falha_desde = now() - interval '10 days', entrega_vista_em = now() - interval '10 days'");
+  const dias = async () => (await db.query("select extract(day from now() - entrega_falha_desde)::int f, extract(day from now() - entrega_vista_em)::int v, entrega_falha c from xml_tarefas")).rows[0];
+  await db.exec("update organizacoes set ativo=false");
+  assert.deepEqual(await dias(), { f: 10, v: 10, c: "conflito" });
+  await db.exec("update organizacoes set ativo=true");
+  assert.deepEqual(await dias(), { f: 0, v: 0, c: "conflito" });
+  await db.exec("update xml_tarefas set entrega_falha=null, entrega_falha_desde=null; update organizacoes set ativo=false; update organizacoes set ativo=true");
+  assert.equal((await dias()).f, null, "sem falha, continua sem início");
 });
 
 test("só o robô anota", async () => {

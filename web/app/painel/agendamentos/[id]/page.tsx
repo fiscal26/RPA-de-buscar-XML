@@ -29,16 +29,17 @@ export default async function DetalheAgendamento({ params, searchParams }: {
   const { id } = await params;
   const pedido = (await searchParams).filtro;
   const filtro = pedido && SITUACAO[pedido] ? pedido : null;
-  const { supabase } = await contexto();
+  const { supabase, admin } = await contexto();
   const { data: ag } = await supabase
-    .from("xml_agendamentos").select("id, org_id, nome_arquivo, competencia, executar_em, criado_em, origem, pausado_em").eq("id", id).maybeSingle();
+    .from("xml_agendamentos").select("id, org_id, nome_arquivo, competencia, executar_em, criado_em, origem, pausado_em, organizacoes(ativo)").eq("id", id).maybeSingle();
   if (!ag) notFound();
   const { data } = await supabase
     .from("xml_tarefas").select("id, empresa_id, ie, nome, codigo, tipos, status, mensagem, detalhes, concluido_em, parada_ate, tentar_novamente_em, "
       + "entrega_falha, entrega_falha_desde, entrega_tentar_em")
     .eq("agendamento_id", id).order("nome");
   const empresas = (data ?? []) as unknown as Tarefa[];
-  const entregaParada = entregaParadaDoPedido(empresas, Date.now());
+  const suspenso = (ag.organizacoes as unknown as { ativo: boolean } | null)?.ativo === false; // a entrega espera a liberação
+  const entregaParada = suspenso ? null : entregaParadaDoPedido(empresas, admin, Date.now());
   const { data: repeticao, error: erroRepeticao } = ag.origem === "sefaz" ? await supabase.from("xml_agendamentos")
     .select("id, executar_em, reprocessamento_automatico, xml_tarefas(status, empresa_id, tipos)").eq("reprocessamento_de", id).maybeSingle()
     : { data: null, error: null };

@@ -68,6 +68,9 @@ precisam ser enviadas de novo. Para ver a pública de novo: `python robo_xml.py 
      computador** (com OneDrive, a pasta Documentos dele). Para outro lugar, acrescente
      `"pastas": {"destino": "D:\\Clientes\\XML"}`. Se o destino não aceitar gravação, escolha outro
      no config.json antes de iniciar o robô;
+   - **robô que não envia ao Google Drive:** acrescente `"so_neste_computador": true` em `pastas`. Sem isso, os
+     pedidos ficam em "Aguardando o Drive" até a pasta do Drive ser configurada. **Faça antes de atualizar um robô
+     que já funciona só neste computador**;
    - `portal.supabase_url` e `portal.chave_service_role`;
    - `portal.nome_robo`: um nome para este PC (aparece no portal).
 2. Crie o ambiente virtual `.venv` na raiz e instale as dependências conforme o

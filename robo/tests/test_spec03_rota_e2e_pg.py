@@ -244,7 +244,7 @@ def test_pedido_de_outro_destino_nao_vai_para_a_pasta(cena):
     cena.rota("preparando", "nova")
     t = cena.coletar(nfe_saida=[("a.zip", zipar(cena.nota(1)))])
     caminho, = cena.amb.publicador.registradas.glob("*.json")
-    caminho.write_text(json.dumps({**json.loads(caminho.read_text()), "destino": "gdrive:outra"}))
+    caminho.write_text(json.dumps({**json.loads(caminho.read_text()), "destino": "gdrive:outra", "envio_comecou": True}))
     cena.passada()
     assert (cena.tarefa(t)["mensagem"], cena.drive.arvore(), len(cena.fila())) == (entrega_drive.DESTINO_MUDOU, {}, 1)
 

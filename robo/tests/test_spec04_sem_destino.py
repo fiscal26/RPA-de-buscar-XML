@@ -82,10 +82,11 @@ def test_destino_que_sumiu_nao_encerra_nem_envia_o_pedido_de_antes(amb, monkeypa
 
 def test_destino_adotado_fica_gravado_e_outro_depois_exige_conferencia(sem, monkeypatch):
     sem.configurar()
-    monkeypatch.setattr(entrega_drive, "listar_arquivos_remotos", lambda *_: (_ for _ in ()).throw(OSError("sem rede")))
+    monkeypatch.setattr(entrega_drive, "rclone", lambda *_: (_ for _ in ()).throw(OSError("sem rede")))
     sem.passar()
     [guardado] = (sem.raiz / "_diagnostico/entregas-v2").glob("*.json")
     assert json.loads(guardado.read_text())["destino"] == "gdrive:p"
+    sem.configurar("outra")
     sem.entrega = EntregaDrive(sem.raiz, "gdrive:outra")
     sem.passar()
     assert sem.banco.de("anotar")[-1] == (entrega_drive.DESTINO_MUDOU, None) and sem.envios == []
