@@ -5,10 +5,10 @@
 | Referência | Estado observado |
 |---|---|
 | Integração | [PR #78](https://github.com/fiscal26/RPA-de-buscar-XML/pull/78) · `release/v1.0.0-stabilization` → `homologacao` |
-| Base desta revisão | Publicado no PR até [f8108a1](https://github.com/fiscal26/RPA-de-buscar-XML/commit/f8108a1). NFS-e na pasta nova concluída em `90e9c86`; Spec 04 iniciada sobre ela. Confira a ponta antes de continuar. |
+| Base desta revisão | Publicado no PR até [f8108a1](https://github.com/fiscal26/RPA-de-buscar-XML/commit/f8108a1), sem mudança de terceiros até 29/12. Frente 04 programada e validada em `852f1b0`. Confira a ponta antes de continuar. |
 | Trabalho anterior | `38af47a` do [#80](https://github.com/fiscal26/RPA-de-buscar-XML/pull/80) já entrou no #78 em `2ce8643`. Decisões posteriores mudaram parte dele. |
 | Objetivo | Resolver os impeditivos para os primeiros clientes reais. [Critérios](docs/engineering/RELEASE-CRITERIA.md) |
-| Em curso | **Spec 04** (entrega, avisos e retenção) · Claude. Diagnóstico e [desenho](docs/engineering/V1.0.0-SPEC04-DESENHO.md) com as condições do revisor C; item 1 (sem destino, o pedido espera) em `268fa9e`. **NFS-e na pasta nova**: aprovada por B e C, suíte completa em `90e9c86` sem falhas (dados fictícios, PostgreSQL real, Drive simulado). **Monitores na pasta** (PO-78-42): desenho pronto, parte espera a PO. Ver [pareceres](docs/engineering/V1.0.0-ESTABILIZACAO-PARECERES.md). |
+| Em curso | **Spec 04** (entrega, avisos e retenção) · Claude. Programada; revisão C e validação B com as condições atendidas; suíte completa em `852f1b0` sem falhas (dados fictícios, PostgreSQL real, Drive simulado). Falta a PO confirmar três limites da entrega antecipada ([desenho](docs/engineering/V1.0.0-SPEC04-DESENHO.md), seção 5) e decidir a limpeza de 60 dias com os números reais; por enquanto só há a lista. **Próximo:** monitores na pasta da Domínio, etapa 7c-b ([desenho](docs/engineering/V1.0.0-SPEC03-DESENHO.md)), e a busca de nota pelo número (PO-78-47). Ver [pareceres](docs/engineering/V1.0.0-ESTABILIZACAO-PARECERES.md). |
 
 ## Comece aqui
 
