@@ -382,6 +382,240 @@ def test_o_que_a_dominio_importa_de_todos_os_pedidos_vai_antes_da_consulta(e):
     assert vieram == sorted(vieram, reverse=True) and len(set(vieram)) == 2
 
 
+def _cancelar(e, t):
+    e.sql(f"select xml_cancelar_agendamento('{t['agendamento_id']}')")
+
+
+def test_mes_que_so_veio_em_pedido_cancelado_nao_vai_nem_quando_muda_e_depois_vai_sem_aviso(e):
+    """N1 do C: o cancelamento de uma nota de outubro chegava no pedido de novembro e levava outubro inteiro."""
+    _entregue(e)
+    antes = e.pasta()
+    _cancelar(e, e.pedir("2026-10", [nota(3, C3, "3", mes="2026-10"), nota(4, C4, "4", mes="2026-10")]))
+    t = e.pedir("2026-11", [evento(5, C3)])
+    e.passada(2)
+    assert e.pasta() == antes and "nfse_refeitos" not in t["detalhes"], "ninguém recebeu outubro: não há o que avisar"
+    e.pedir("2026-10", [])
+    e.passada()
+    assert e.pasta() == {**antes, **mes("4", (4,), (3,), quando="102026")}
+
+
+@pytest.mark.parametrize("ja_pedido", [False, True], ids=["nunca pedido", "pedido antes e vazio"])
+def test_servico_que_veio_em_pedido_cancelado(e, ja_pedido):
+    """O que só o pedido cancelado trouxe espera ser pedido de novo. Nota nova de um serviço que o escritório já tinha recebido vazio
+    é outra coisa: o lote vai com aviso, no pedido que for (PO-78-40), e as notas uma a uma quando o mês é pedido."""
+    todos = e.sql("select tipos from xml_nfse_empresas")
+    if not ja_pedido:
+        e.sql("update xml_nfse_empresas set tipos='{nfse_emitidas,nfse_retencoes,nfse_pdf}'")
+    _entregue(e)
+    e.sql(f"update xml_nfse_empresas set tipos='{todos}'")
+    raiz, consulta = "Empresas/7-Prestadora/092026", "Consulta NFS-e/7-Prestadora/092026/NFS-e Recebidas"
+    lote, notas = {f"{raiz}/NFS-e Recebidas 092026.xml": "3"}, {f"{consulta}/{C3}.xml": "3", f"{consulta}/{C3}.pdf": "pdf"}
+    _cancelar(e, e.pedir("2026-09", [nota(6, C3, "3", recebida=True)]))
+    e.pedir("2026-10", [])
+    e.passada(2)
+    assert e.pasta() == {**mes("1 2", (1, 2), aviso=True), **(lote if ja_pedido else {})}, "o aviso é o da planilha, que mudou"
+    e.pedir("2026-11", [evento(7, C1)])
+    e.passada(2)
+    assert e.pasta() == {**mes("2", (2,), (1,), aviso=True), **(lote if ja_pedido else {})}
+    e.pedir("2026-09", [])
+    e.passada()
+    assert e.pasta() == {**mes("2", (2,), (1,), aviso=True), **lote, **notas}
+
+
+def _cair_em(e, monkeypatch, nome, *pedido):
+    with monkeypatch.context() as m:
+        publicar = nfse.publicar_arquivo
+
+        def cair(caminho, escrever):
+            publicar(caminho, escrever)
+            if caminho.name == nome:
+                raise RuntimeError("queda")
+        m.setattr(nfse, "publicar_arquivo", cair)
+        assert e.pedir(*pedido)["status"] == "erro"
+
+
+@pytest.mark.parametrize("de_novo", [False, True], ids=["", "e o segundo pedido foi cancelado"])
+def test_coleta_que_caiu_no_meio_nao_vai_no_pedido_de_outro_mes(e, monkeypatch, de_novo):
+    _entregue(e)
+    _cair_em(e, monkeypatch, f"{C3}.xml", "2026-09", [nota(6, C3, "3", recebida=True)])
+    if de_novo:
+        _cancelar(e, e.pedir("2026-09", []))
+    e.pedir("2026-10", [evento(7, C1)])
+    e.passada(2)
+    assert not any("Consulta" in c and C3 in c for c in e.pasta())
+
+
+def test_lote_que_nasce_porque_o_mes_mudou_vai_mesmo_se_o_pedido_do_mes_caiu(e, monkeypatch):
+    """O pedido de setembro caiu; a nota recebida, de um serviço que saiu vazio, chega no de outubro (PO-78-40)."""
+    _entregue(e)
+    _cair_em(e, monkeypatch, f"{C4}.xml", "2026-09", [nota(6, C4, "4")])
+    e.pedir("2026-10", [nota(7, C3, "3", recebida=True)])
+    e.passada(2)
+    assert e.pasta() == {**mes("1 2 4", (1, 2), aviso=True), "Empresas/7-Prestadora/092026/NFS-e Recebidas 092026.xml": "3"}
+
+
+def test_dois_pedidos_do_mesmo_mes_e_o_segundo_cancelado(e):
+    """O lote é um só e sai completo; a cópia individual da nota que só o cancelado trouxe espera o mês ser pedido de novo."""
+    a = e.pedir("2026-09", [nota(1, C1, "1"), nota(2, C2, "2")])
+    _cancelar(e, e.pedir("2026-09", [nota(3, C3, "3"), evento(4, C1)]))
+    e.confirmar()
+    e.passada(2)
+    assert e.tarefa(a["id"])[0] == "concluido" and e.pasta() == mes("2 3", (2,), (1,), aviso=True)
+    e.pedir("2026-09", [])
+    e.passada()
+    assert e.pasta() == mes("2 3", (2, 3), (1,), aviso=True)
+
+
+def test_mes_corrigido_por_dois_pedidos_cancelados_nao_vai_nem_e_avisado(e):
+    a = e.pedir("2026-09", [nota(1, C1, "1"), nota(2, C2, "2")])
+    b = e.pedir("2026-10", [evento(3, C1)])  # o de setembro ainda vale: o serviço que saiu vazio conta como recebido
+    e.confirmar()
+    _cancelar(e, a)
+    _cancelar(e, b)
+    c = e.pedir("2026-11", [])
+    e.passada(2)
+    assert e.pasta() == {} and "nfse_refeitos" not in c["detalhes"]
+
+
+def test_cancelado_no_instante_da_decisao_nao_deixa_um_aviso_sozinho_na_pasta(e, monkeypatch):
+    e.confirmar()
+    t = e.pedir("2026-09", [nota(1, C1, "1"), nota(2, C2, "2")])
+    real = e.fila.portal.rpc
+    with monkeypatch.context() as m:
+        m.setattr(e.fila.portal, "rpc", lambda f, **k: (f == "xml_pasta_decidir" and _cancelar(e, t), real(f, **k))[1])
+        e.passada()
+    assert e.pasta() == {}
+    e.pedir("2026-10", [evento(3, C1)])
+    e.passada(2)
+    assert e.pasta() == {}
+
+
+def test_lote_que_saiu_vazio_volta_com_a_nota_nova_em_qualquer_pedido(e):
+    _entregue(e, (1,))
+    e.pedir("2026-10", [evento(3, C1)])
+    e.passada()
+    assert e.pasta() == mes("", (), (1,), aviso=True)
+    e.pedir("2026-11", [nota(4, C2, "2")])
+    e.passada()
+    assert e.pasta() == mes("2", (), (1,), aviso=True)
+
+
+def test_cancelado_sem_terminar_a_nota_que_ja_chegou_muda_de_pasta(e, monkeypatch):
+    e.confirmar()
+    t = e.pedir("2026-09", [nota(1, C1, "1"), nota(2, C2, "2")])
+    with monkeypatch.context() as m:
+        def cair(*a):
+            raise OSError("queda")
+        m.setattr(e.fila.entrega_drive, "_espera", {})
+        m.setattr("publicador_nfse.EntregaNfse._chegou", cair)
+        e.passada()
+    assert e.pasta() == mes("1 2", (1, 2))
+    _cancelar(e, t)
+    e.pedir("2026-10", [evento(3, C1)])
+    e.passada()
+    assert e.pasta() == mes("2", (2,), (1,), aviso=True)
+
+
+@pytest.mark.parametrize("quem", ["a entrega", "a coleta"])
+def test_mes_entregue_pela_pasta_antiga_com_a_ativacao_desfeita_vai_quando_muda(e, quem):
+    desligar = lambda: e.sql(f"""alter table organizacoes disable trigger xml_drive_rota_mudar; update organizacoes set
+      drive_rotas='{{"sefaz_pb":"preparando","nfse_nacional":"preparando"}}' where id='{A}'; alter table organizacoes enable trigger xml_drive_rota_mudar""")  # noqa: E731
+    desligar()
+    a = e.pedir("2026-09", [nota(1, C1, "1"), nota(2, C2, "2")])
+    e.rota("", "")
+    if quem == "a entrega":
+        e.passada()
+        assert e.tarefa(a["id"])[0] == "concluido"
+    else:
+        _cancelar(e, a)
+        e.pedir("2026-12", [])
+    e.rota("preparando", "preparando")
+    e.rota("nova", "nova")
+    e.confirmar()
+    e.pedir("2026-10", [evento(3, C1)])
+    e.passada(2)
+    assert e.pasta() == mes("2", (2,), (1,), aviso=True)
+    [aviso] = e.raiz.rglob(AVISO)
+    assert "pasta antiga não é mais atualizada" in aviso.read_text(encoding="utf-8")
+
+
+def test_cancelado_depois_que_o_lote_chegou_continua_sendo_corrigido(e):
+    """A pasta já tem o lote e ainda não tem a consulta: o cancelamento da nota 1 não pode passar em branco."""
+    e.confirmar()
+    original = e.drive.criar
+
+    def criar(*a, **k):
+        if a[1] == "Consulta NFS-e":
+            raise OSError("fora do ar")
+        return original(*a, **k)
+    e.drive.criar = criar
+    t = e.pedir("2026-09", [nota(1, C1, "1"), nota(2, C2, "2")])
+    e.passada(2)
+    assert any(v == "1 2" for v in e.pasta().values())
+    _cancelar(e, t)
+    e.drive.criar = original
+    e.pedir("2026-11", [evento(5, C1)])
+    e.passada(2)
+    raiz = {c: v for c, v in e.pasta().items() if c.startswith("Empresas")}
+    assert raiz == {c: v for c, v in mes("2", (), aviso=True).items() if c.startswith("Empresas")}
+
+
+@pytest.mark.parametrize("consertar", ["2026-12", "2026-09"], ids=["outro mês", "o mês com defeito"])
+def test_mes_com_defeito_nao_prende_os_outros_diz_qual_e_e_a_coleta_seguinte_conserta(e, consertar):
+    """N2 do C: o lote de setembro sumiu do servidor e o pedido de novembro parava, pedindo novembro de novo."""
+    _entregue(e)
+    _cancelar(e, e.pedir("2026-10", [evento(3, C1)]))
+    [lote] = e.raiz.rglob("NFS-e Emitidas 092026.xml")
+    t = e.pedir("2026-11", [nota(4, C3, "3", mes="2026-11")])
+    lote.unlink()
+    e.passada(2)
+    novembro = mes("3", (3,), quando="112026")
+    assert novembro.items() <= e.pasta().items()
+    situacao, aviso = e.tarefa(t["id"])
+    assert situacao == "entregando" and "09/2026" in aviso and "11/2026" not in aviso
+    u = e.pedir(consertar, [])
+    e.passada(2)
+    assert [e.tarefa(x["id"])[0] in ("concluido", "sem_notas") for x in (t, u)] == [True, True]
+    assert e.pasta() == {**novembro, **mes("2", (2,), (1,), aviso=True)}
+
+
+def test_lote_que_sumiu_do_servidor_e_depois_mudou_e_refeito_com_o_aviso_certo(e):
+    """O lote que está na pasta ainda tem a nota cancelada: não basta o robô deixar de citá-lo na lista."""
+    _entregue(e)
+    [lote] = e.raiz.rglob("NFS-e Emitidas 092026.xml")
+    lote.unlink()
+    e.pedir("2026-10", [evento(3, C1)])
+    e.passada()
+    assert e.pasta() == mes("2", (2,), (1,), aviso=True)
+    [aviso] = e.raiz.rglob(AVISO)
+    assert "saiu a nota 1" in (texto := aviso.read_text(encoding="utf-8")) and "entrou" not in texto.split("Em ")[-1]
+
+
+def test_mes_que_mudou_com_a_rota_desligada_nao_prende_ninguem(e):
+    e.sql(f"""alter table organizacoes disable trigger xml_drive_rota_mudar; update organizacoes set
+      drive_rotas='{{"sefaz_pb":"preparando","nfse_nacional":"preparando"}}' where id='{A}'; alter table organizacoes enable trigger xml_drive_rota_mudar""")
+    a = e.pedir("2026-09", [nota(1, C1, "1"), nota(2, C2, "2")])
+    e.rota("", "")
+    e.pedir("2026-10", [evento(3, C1)])
+    e.rota("preparando", "preparando")
+    e.rota("nova", "nova")
+    e.confirmar()
+    b = e.pedir("2026-11", [nota(4, C3, "3", mes="2026-11")])
+    e.passada(2)
+    assert [e.tarefa(x["id"])[0] for x in (a, b)] == ["concluido", "concluido"]
+    assert e.pasta()["Empresas/7-Prestadora/092026/NFS-e Emitidas 092026.xml"] == "2"
+
+
+def test_nota_cancelada_sem_copia_separada_no_servidor_vai_para_canceladas(e):
+    """N4 do C."""
+    _entregue(e)
+    for arq in list(e.raiz.rglob(f"NFS-e Emitidas/{C1}.*")):
+        arq.unlink()
+    e.pedir("2026-10", [evento(3, C1)])
+    e.passada()
+    assert e.pasta() == mes("2", (2,), (1,), aviso=True)
+
+
 # ------------------------------------------------------------------------------------------------ de quem é a pasta
 def _portal(e):
     return e.sql("select coalesce(string_agg(ie||' '||codigo_cadastro||' '||coalesce(nome_pasta,'-')||' '||esperando||' '||coalesce(nullif((select n.problema from xml_pastas_nfse_portal() n where n.ie=p.ie),''),'ok'), ';' order by ie),'') from xml_pastas_portal() p")

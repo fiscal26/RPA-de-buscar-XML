@@ -31,13 +31,14 @@ def observar(raiz: Path, org: str, entregas: list[dict], drive: str | None = Non
     pastas = [p.name for p in portal.iterdir() if p.name == prefixo or p.name.startswith(prefixo + "--")]
     if len(pastas) != 1:
         raise ValueError("Esperada uma única pasta do escritório de teste.")
-    atf = subpasta_existente_validada(portal, pastas[0], "sefaz_pb")
-    pasta = atf.relative_to(raiz)
-    no_drive = {(i["Path"], i["Hashes"]["md5"]) for i in _listar(f"{drive.rstrip('/')}/{pasta.as_posix()}")} if drive else set()
+    pasta = (portal / pastas[0] / "sefaz_pb").relative_to(raiz)
+    # escritório que só usa a NFS-e não tem esta pasta
+    atf = subpasta_existente_validada(portal, pastas[0], "sefaz_pb") if (raiz / pasta).is_dir() else None
+    no_drive = {(i["Path"], i["Hashes"]["md5"]) for i in _listar(f"{drive.rstrip('/')}/{pasta.as_posix()}")} if drive and atf else set()
     registros = {(r["caminho"], r["md5"]): r for r in entregas if r["org_id"] == org}
     sem_registro, cancelados = [], []
     total = 0
-    for item in _listar(str(atf.resolve())):
+    for item in _listar(str(atf.resolve())) if atf else ():
         total += 1
         caminho = (pasta / item["Path"]).as_posix()
         registro = registros.get((caminho, item["Hashes"]["md5"]))

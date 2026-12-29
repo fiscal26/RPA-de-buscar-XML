@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import time
 import urllib.error
 from datetime import date, datetime, timedelta, timezone
@@ -389,3 +390,6 @@ def test_diagnostico_do_corte_mostra_so_o_que_falta_no_drive(tmp_path, monkeypat
     (raiz / la).parent.joinpath("_diagnostico", "entrega.json").write_text("{}")
     visto = observar(raiz, A, [], str(drive))
     assert (visto["total_nfse"], visto["nfse_fora_do_drive"]) == (3, sorted((fora, mudou)))
+    shutil.rmtree((raiz / entregue).parents[2])  # N3 do C: escritório que só tem NFS-e
+    assert observar(raiz, A, [], str(drive)) == {"total": 0, "sem_registro": [], "cancelados_em_disco": [], "total_nfse": 3,
+                                                 "nfse_fora_do_drive": sorted((fora, mudou))}

@@ -40,6 +40,7 @@ SEM_CODIGO_NFSE = ('Entrega pendente: o código desta empresa na planilha da NFS
 OCUPADA = 'A pasta desta empresa está sendo atualizada no Drive. O robô continua em seguida.'
 AGUARDANDO_DANFE = 'Entrega pendente: o Drive ainda precisa reconciliar o conjunto de DANFEs.'
 LOCAL_MUDOU = 'Entrega pendente: um arquivo salvo foi alterado ou apagado antes do envio. Peça a coleta desta competência de novo.'
+LOCAL_MUDOU_NFSE = 'Entrega pendente: um arquivo da NFS-e de {0} foi alterado ou apagado no servidor antes do envio. Peça a NFS-e de {0} de novo.'
 DESTINO_MUDOU = 'O destino do Drive mudou durante a entrega.'
 SUPERADO = 'O conjunto de DANFEs desta execução foi substituído. Consulte a entrega mais recente da competência.'
 TIPOS_NFE = {'nfe_saida': 'NF-e Saida', 'nfe_entrada': 'NF-e Entrada'}
@@ -312,7 +313,9 @@ class EntregaDrive:
             self._recusada(caminho, tarefa)
             return False
         try:
+            entrega = publicador_nfse.EntregaNfse(self._pasta(banco), ContextoArmazenamento(**pedido['nfse']), {**pedido['escopo'], **tarefa})
             if rota == '':  # a ativação foi desfeita antes da troca: a cópia periódica leva os arquivos
+                entrega.pela_antiga()
                 arquivos = {c: {'estado': 'so_na_vps', 'md5': md5s} for c, md5s in banco.rpc(
                     'xml_entrega_esperados', p_tarefa=tarefa['id'], p_tentativa=tarefa['tentativa_id']).items()}
                 consulta = True
@@ -323,9 +326,7 @@ class EntregaDrive:
                 self._adiar(caminho, tarefa, DESTINO_MUDOU, banco)
                 return False
             else:
-                contexto = ContextoArmazenamento(**pedido['nfse'])
-                arquivos = publicador_nfse.EntregaNfse(self._pasta(banco), contexto, {**pedido['escopo'], **tarefa}).entregar(
-                    caminhos, consulta=consulta)
+                arquivos = entrega.entregar(caminhos, consulta=consulta)
             if not consulta:
                 return True
             if banco.entrega_encerrar(tarefa, arquivos):
@@ -345,6 +346,9 @@ class EntregaDrive:
 
     @staticmethod
     def _aviso_de(erro: Pendente) -> str:
+        if isinstance(erro, publicador_nfse.MesComDefeito):
+            meses = [f'{m[5:]}/{m[:4]}' for m in erro.meses]
+            return LOCAL_MUDOU_NFSE.format(' e '.join(filter(None, (', '.join(meses[:-1]), meses[-1]))))
         return {'ocupado': OCUPADA, 'sem_pasta': SEM_PASTA, 'nfse_codigo': SEM_CODIGO_NFSE, 'original_ausente': LOCAL_MUDOU}.get(erro.motivo, FALHA)
 
     def _adiar(self, caminho: Path, tarefa: dict, aviso: str | None, banco) -> None:

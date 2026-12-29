@@ -1839,7 +1839,7 @@ class Robo:
         try:
             if self.portal.motivo_recusa(t) not in ("suspensa", "escritorio_inativo"):
                 return
-            entregas, refeitos = nfse.meses_prontos(self.cfg["pastas"]["destino"], contexto_nfse(t), str(t["data_inicio"])[:7])
+            entregas, refeitos = nfse.meses_prontos(self.cfg["pastas"]["destino"], contexto_nfse(t), str(t["data_inicio"])[:7], t.get("historico"))
             if entregas:
                 detalhes = {tipo: {"situacao": "cancelado", "mensagem": ""} for tipo in t.get("tipos") or []}
                 if refeitos:
@@ -2266,7 +2266,7 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
             if confirmar_reserva is not None:
                 opcoes["confirmar_reserva"] = confirmar_reserva
             if t.get("pela_pasta"):
-                opcoes["entrega"] = True
+                opcoes["entrega"] = str(t["id"])
             anteriores = nfse.meses_sem_busca(competencia, t.get("meses_consultados") or [])
             r = nfse.baixar_competencia(cliente, contexto, competencia, destino, historico=t.get("historico"), **opcoes)
             # O cache contém emitidas mesmo se o usuário escolheu só salvar as recebidas.

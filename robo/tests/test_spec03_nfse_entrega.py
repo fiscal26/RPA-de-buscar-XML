@@ -113,6 +113,7 @@ def test_queda_antes_da_lista_termina_na_coleta_seguinte_mesmo_com_o_lote_certo(
 def test_lista_mais_nova_que_a_entregue_continua_devendo(esc):
     r = pedir(esc, "2026-09", SETEMBRO)
     antiga, pasta = md5_do_arquivo(r.nfse_entregas["2026-09"]), r.nfse_entregas["2026-09"].parent.parent
+    entrega_nfse.chegando(indice(esc), "2026-09")  # o publicador leu a lista e começou; a coleta de outubro vem no meio
     pedir(esc, "2026-10", [evento(3, C1)])
     entrega_nfse.entregue(indice(esc), "2026-09", pasta, antiga)
     assert situacao(esc) == {"2026-09": ("pronta", True)} and "2026-09" in indice(esc).indice["refeitos"]
