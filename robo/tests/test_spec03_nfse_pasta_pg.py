@@ -1,4 +1,5 @@
 """Etapa 7b: a NFS-e na pasta nova, do agendamento à pasta do Drive, com PostgreSQL real, Portal Nacional e Drive de mentira."""
+import json
 import re
 
 import pytest
@@ -454,16 +455,61 @@ def test_lote_que_nasce_porque_o_mes_mudou_vai_mesmo_se_o_pedido_do_mes_caiu(e, 
     assert e.pasta() == {**mes("1 2 4", (1, 2), aviso=True), "Empresas/7-Prestadora/092026/NFS-e Recebidas 092026.xml": "3"}
 
 
+def _tipos(e, *tipos):
+    e.sql(f"update xml_nfse_empresas set tipos='{{{','.join(tipos)}}}'")
+
+
 def test_dois_pedidos_do_mesmo_mes_e_o_segundo_cancelado(e):
-    """O lote é um só e sai completo; a cópia individual da nota que só o cancelado trouxe espera o mês ser pedido de novo."""
+    """O que o pedido que vale também pediu vai inteiro, no lote e na consulta. O serviço que só o cancelado pediu fica fora."""
+    _tipos(e, "nfse_emitidas", "nfse_retencoes", "nfse_pdf")
     a = e.pedir("2026-09", [nota(1, C1, "1"), nota(2, C2, "2")])
-    _cancelar(e, e.pedir("2026-09", [nota(3, C3, "3"), evento(4, C1)]))
+    _tipos(e, "nfse_emitidas", "nfse_recebidas", "nfse_retencoes", "nfse_pdf")
+    _cancelar(e, e.pedir("2026-09", [nota(3, C3, "3"), evento(4, C1), nota(5, C4, "4", recebida=True)]))
     e.confirmar()
     e.passada(2)
-    assert e.tarefa(a["id"])[0] == "concluido" and e.pasta() == mes("2 3", (2,), (1,), aviso=True)
-    e.pedir("2026-09", [])
+    assert e.tarefa(a["id"])[0] == "concluido"
+    assert {c: v for c, v in e.pasta().items() if not c.endswith(AVISO)} == mes("2 3", (2, 3), (1,))
+
+
+@pytest.mark.parametrize("antes", ["o outro pedido do mês", "o pedido de outro mês"])
+def test_servico_que_chegou_depois_de_o_mes_ser_dado_por_entregue_continua_corrigido(e, antes):
+    """7b-1 do C: o pedido das recebidas terminava com o mês já fechado, e o lote novo delas nunca mais ia."""
+    todos = ("nfse_emitidas", "nfse_recebidas", "nfse_retencoes", "nfse_pdf")
+    _tipos(e, "nfse_emitidas", "nfse_retencoes", "nfse_pdf")
+    e.confirmar()
+    e.pedir("2026-09", [nota(1, C1, "1")])
+    if antes == "o pedido de outro mês":
+        e.passada()
+    _tipos(e, "nfse_recebidas", "nfse_pdf")
+    b = e.pedir("2026-09", [nota(2, C2, "2", recebida=True)])
+    _tipos(e, *todos)
+    if antes == "o pedido de outro mês":
+        e.pedir("2026-10", [])
+    fila = e.fila.entrega_drive.registradas
+    [espera] = [p for p in fila.glob("*.json") if json.loads(p.read_text())["tarefa"]["id"] == b["id"]]
+    guardado = espera.read_bytes()
+    espera.unlink()
     e.passada()
-    assert e.pasta() == mes("2 3", (2, 3), (1,), aviso=True)
+    espera.write_bytes(guardado)
+    e.passada()
+    assert e.tarefa(b["id"])[0] == "concluido"
+    e.pedir("2026-10", [evento(3, C2)])
+    e.passada()
+    e.pedir("2026-11", [nota(4, C3, "3", recebida=True)])
+    e.passada()
+    assert e.pasta()["Empresas/7-Prestadora/092026/NFS-e Recebidas 092026.xml"] == "3"
+
+
+def test_robo_sem_drive_nao_da_por_entregue_pela_pasta_antiga(e):
+    """Ele não sabe por onde o escritório recebe: não pode apagar o que se sabe do pedido cancelado."""
+    _cancelar(e, e.pedir("2026-09", [nota(1, C1, "1")]))
+    drive, e.fila.entrega_drive = e.fila.entrega_drive, None
+    e.pedir("2026-10", [])
+    e.fila.entrega_drive = drive
+    e.confirmar()
+    e.pedir("2026-11", [evento(3, C1)])
+    e.passada(2)
+    assert e.pasta() == {}
 
 
 def test_mes_corrigido_por_dois_pedidos_cancelados_nao_vai_nem_e_avisado(e):

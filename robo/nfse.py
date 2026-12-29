@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import entrega_nfse
 from armazenamento import (ContextoArmazenamento, IdentidadeArmazenamentoInvalida, abrir_empresa, area_do_contexto, arquivo_validado,
@@ -594,6 +594,13 @@ class Historico:
 SERVICO_DO_ARQUIVO = {PASTA_EMITIDAS: "nfse_emitidas", PASTA_RECEBIDAS: "nfse_recebidas", PLANILHA: "nfse_retencoes"}
 
 
+def servicos_do_arquivo(nome: str) -> set[str]:
+    """Os serviços que um pedido precisa ter para querer este arquivo do mês."""
+    topo = PurePosixPath(nome).parts[0]
+    servico = next((s for pasta, s in SERVICO_DO_ARQUIVO.items() if topo.startswith(pasta)), None)
+    return {s for s in (servico, "nfse_pdf" if nome.endswith(".pdf") else None) if s}
+
+
 def _notas_do_lote(lote: bytes) -> list[bytes]:
     return [n.strip() for n in re.findall(rb"<CompNfse>(.*?)</CompNfse>", lote, re.DOTALL)]
 
@@ -897,7 +904,7 @@ def meses_prontos(destino: str | Path, contexto: ContextoArmazenamento, competen
 def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, competencia: str,
                        destino: str | Path, *, pdf: bool = True, com_emitidas: bool = True,
                        com_recebidas: bool = True, relatorio: bool = True, atualizar: bool = True,
-                       historico: Historico | None = None, confirmar_reserva=None, entrega: str = "") -> ResultadoNfse:
+                       historico: Historico | None = None, confirmar_reserva=None, entrega: str | None = None) -> ResultadoNfse:
     """Coleta, documentos e faturamento compartilham a trava da identidade consultada. `entrega`: o número do pedido, quando o
     escritório recebe a NFS-e pela pasta nova; cada mês que mudar fica devendo a entrega."""
     if (contexto.origem, contexto.tipo_documento) != ("nfse_nacional", "cnpj"):
@@ -926,7 +933,7 @@ def baixar_competencia(cliente: ClienteADN, contexto: ContextoArmazenamento, com
             res.novos_documentos = atualizar_cache(cliente, cache, confirmar_reserva=confirmar_reserva)
         acervo = Acervo(cache, cnpj)
         historico = historico or Historico()
-        if not entrega:
+        if entrega == "":
             entrega_nfse.pela_antiga(cache)
         comecar = (lambda pasta, mes: _comecar_entrega(cache, pasta, mes, publicar)) if entrega else None
         if atualizar:

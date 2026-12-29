@@ -132,6 +132,7 @@ class EntregaNfse:
         atuais = {a["itens"][0]["id"]: a for a in mes.no_estado("publicada")}
         entram: dict[str, dict] = {}
         continuam, saem = dict(atuais), {}
+        do_mes = mes.competencia[:7] == str(self.tarefa["data_inicio"])[:7]
         canceladas = {PurePosixPath(nome).name for nome, a in arquivos.items() if a.get("subpasta") == entrega_nfse.CANCELADAS}
         for nome, a in arquivos.items():
             relativo = PurePosixPath(nome)
@@ -142,8 +143,9 @@ class EntregaNfse:
                 continue
             id_ = f"doc:{PurePosixPath(a['subpasta'], relativo.name)}"
             antigo = atuais.get(id_)
-            if self.tarefa["id"] not in a.get("pedidos", (self.tarefa["id"],)) and antigo is None and f"doc:{nome}" not in atuais:
-                continue  # só veio num pedido que não é este: se ele foi cancelado, o escritório não o quis
+            if (self.tarefa["id"] not in a.get("pedidos", (self.tarefa["id"],)) and antigo is None and f"doc:{nome}" not in atuais
+                    and not (do_mes and nfse.servicos_do_arquivo(nome) <= set(self.tarefa["tipos"]))):
+                continue  # só veio num pedido que não é este nem pediu a mesma coisa: se ele foi cancelado, o escritório não a quis
             if id_ in entram or antigo and antigo["md5"] == a["md5"] and antigo["id"] not in apagados:
                 continue  # já está lá; ou é a cancelada que a empresa emitiu para ela mesma, que vem das duas pastas do servidor
             if not (local := pasta / nome).is_file() or md5_do_arquivo(local) != a["md5"]:

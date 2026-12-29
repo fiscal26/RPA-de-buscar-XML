@@ -1800,7 +1800,8 @@ class Robo:
                 t["id"], contexto.documento, str(t["data_inicio"]), org_id=contexto.contexto_id),
                 "historico": self.portal.historico_nfse(contexto.documento, org_id=contexto.contexto_id),
                 # sem Drive neste robô, ninguém levaria o mês à pasta
-                "pela_pasta": bool(getattr(self, "entrega_drive", None) and self.portal.entrega_rota(t))}
+                "rota": self.portal.entrega_rota(t) if getattr(self, "entrega_drive", None) else None}
+            t["pela_pasta"] = bool(t["rota"])
             r = executar_nfse(self.cfg, t, self.privada, confirmar_reserva=confirmar_reserva)
         except ArmazenamentoOcupado:
             if self.portal.devolver_tarefa_reservada(t):
@@ -2267,6 +2268,8 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
                 opcoes["confirmar_reserva"] = confirmar_reserva
             if t.get("pela_pasta"):
                 opcoes["entrega"] = str(t["id"])
+            elif t.get("rota") == "":  # nula, sem Drive neste robô: não se sabe por onde o escritório recebe
+                opcoes["entrega"] = ""
             anteriores = nfse.meses_sem_busca(competencia, t.get("meses_consultados") or [])
             r = nfse.baixar_competencia(cliente, contexto, competencia, destino, historico=t.get("historico"), **opcoes)
             # O cache contém emitidas mesmo se o usuário escolheu só salvar as recebidas.

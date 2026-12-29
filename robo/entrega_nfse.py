@@ -56,7 +56,8 @@ def ler_lista(pasta_mes: Path) -> tuple[dict[str, dict], str]:
 
 def anterior(pasta_mes: Path) -> dict[str, dict]:
     """A última lista do mês; vazia se ele nunca teve uma."""
-    return ler_lista(pasta_mes)[0] if lista_do_mes(pasta_mes).exists() else {}
+    # sem criar nada: quem não tem a pasta nova também passa por aqui
+    return ler_lista(pasta_mes)[0] if (pasta_mes / ESTADO / LISTA).exists() else {}
 
 
 def confere(pasta_mes: Path) -> bool:
@@ -140,8 +141,9 @@ def entregue(cache, competencia: str, pasta_mes: Path, md5_da_lista: str, pedido
     """A pasta terminou com esta lista. Se o mês já mudou de novo, ele continua devendo, mas já esteve na pasta."""
     if mes := cache.indice.get("entregas", {}).get(competencia):
         mes["na_pasta"] = True
+        # o pedido terminou: o que ele trouxe passa a ser de qualquer um, mesmo que outro já tenha fechado o mês
+        mes["pedidos"] = {nome: de for nome, de in mes.get("pedidos", {}).items() if pedido not in de}
         if mes["situacao"] == "pronta" and md5_do_arquivo(lista_do_mes(pasta_mes)) == md5_da_lista:
             mes["situacao"] = "entregue"
-            mes["pedidos"] = {nome: de for nome, de in mes.get("pedidos", {}).items() if pedido not in de}
             cache.indice.get("refeitos", {}).pop(competencia, None)
         cache.salvar()

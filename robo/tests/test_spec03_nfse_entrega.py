@@ -158,3 +158,10 @@ def test_so_vai_pela_pasta_se_este_robo_entrega_no_drive(monkeypatch, com_drive,
     robo_xml.Robo._uma_nfse(robo, {"id": "t", "tentativa_id": "r", "org_id": "7b245ed0-a8a0-4242-bcf0-24c8eb2895c6", "nome": "Fictícia",
                                    "cnpj": "11222333000181", "data_inicio": "2026-09-01", "tipos": ["nfse_emitidas"]})
     assert vistos == [pela_pasta] and len(perguntas) == com_drive
+
+
+def test_sem_a_pasta_nova_nada_e_criado_no_servidor(esc):
+    esc.pedir("2026-09", SETEMBRO)
+    esc.pedir("2026-10", [])
+    esc.pedir("2026-09", [])
+    assert not [p for p in esc.raiz.rglob("_diagnostico") if "nfse_nacional" in p.parts] and "entregas" not in indice(esc).indice
