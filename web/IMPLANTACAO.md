@@ -140,7 +140,9 @@ em Meu perfil). Os documentos não vão por e-mail: chegam ao cliente pela pasta
    - no login, use "Esqueci minha senha": chega o e-mail "Crie sua senha nova" (o link abre em qualquer navegador);
    - alerta de MEI: roda todo dia às 8h (Brasília) pelo *Cron Job* da Vercel e logo depois de cada lançamento
      manual. Para rodar na hora: `curl -H "Authorization: Bearer SEU_CRON_SECRET" https://xml.lotivisse.com.br/api/cron/alertas-mei`.
-     Na primeira vez, saem os alertas de todos os MEIs que já estão perto ou acima do limite.
+     Na primeira vez, saem os alertas de todos os MEIs que já estão perto ou acima do limite;
+   - entrega parada: o robô confere a cada 10 minutos e o portal manda um e-mail por falha aos **administradores da
+     LotiVisse** (nunca ao escritório). O agendamento das 8h confere também, para o dia em que o robô estiver desligado.
 
 **Login e porta (SMTP) não são usados pelo portal**: ele fala com a Brevo pela API, só com a chave. O SMTP é
 opcional, para os e-mails que o próprio Supabase manda (o "esqueci minha senha" quando a Brevo não está na

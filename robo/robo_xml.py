@@ -65,6 +65,7 @@ from navegador import Chrome, ChromeIndisponivel
 VERSAO = "0.5-atf-contexto"
 FALHA_NO_RETORNO = "O ATF não devolveu os XML. Tente agendar novamente mais tarde."
 PRAZO_SUSPENSOS = (5, 10)  # conexão e leitura: a lista de suspensos vale 3 min e é refeita a cada 30 s
+AVISO_PARADA_SEGUNDOS = 10 * 60  # entre as chamadas do e-mail de entrega parada
 SALDOS_SEGUNDOS = 30 * 60  # leitura do saldo das APIs pagas (2Captcha) para o painel do administrador
 
 ERROS_ARMAZENAMENTO = (IdentidadeArmazenamentoInvalida, ArmazenamentoOcupado, OSError)
@@ -1320,6 +1321,15 @@ class Portal:
             raise RuntimeError(f"alertas MEI -> {r.status_code}: {r.text[:200]}")
         return r.json()
 
+    def avisar_entrega_parada(self) -> dict:
+        """Pede ao portal que mande à LotiVisse o e-mail das entregas paradas. Quem sabe se há o que avisar é o banco."""
+        if not self.site:
+            return {}
+        r = requests.post(f"{self.site}/api/robo/entrega-parada", headers={"x-robo-chave": self._chave}, timeout=self.timeout)
+        if r.status_code >= 400:
+            raise RuntimeError(f"aviso de entrega parada -> {r.status_code}")
+        return r.json()
+
     def situacao_escritorios(self) -> tuple[list[str], list[str]]:
         """PO-78-27/28: (suspensos, ativos), a lista inteira ou erro (regra em suspensos.ler_situacao)."""
         import suspensos
@@ -1467,6 +1477,7 @@ class Robo:
         # sem destino, os pedidos esperam a configuração: só o robô que declara guardar tudo no próprio computador conclui sem entregar
         self.entrega_drive = None if so_aqui else entrega_drive.EntregaDrive(cfg["pastas"]["destino"], destino_drive)
         self.executor.confirmar_entrega_drive = self.entrega_drive is not None
+        self._avisar_parada_em, self._erros_do_aviso = 0.0, []  # próxima chamada do e-mail de entrega parada
         self._tentar_atendidos: dict[str, str] = {}  # tentativa -> hora do último "tentar agora" já atendido
         self.executor.ao_progresso = self._andamento
         self.executor.ao_mei = self._mei
@@ -1634,7 +1645,19 @@ class Robo:
                                              banco=self.portal)
             except Exception:  # sem isto a rotina morre calada, com o robô ainda aparecendo ligado
                 log.exception("Falha na passada de entrega ao Drive. O robô tenta de novo em seguida.")
+            if time.monotonic() >= self._avisar_parada_em:
+                self._avisar_parada_em = time.monotonic() + AVISO_PARADA_SEGUNDOS
+                self._avisar_entrega_parada()
             time.sleep(15)
+
+    def _avisar_entrega_parada(self):
+        try:
+            erros = self.portal.avisar_entrega_parada().get("erros") or []
+        except Exception as erro:
+            erros = [str(erro)]
+        if erros != self._erros_do_aviso and erros:  # o mesmo erro não enche o registro a cada 10 minutos
+            log.warning("E-mail de entrega parada não enviado: %s", "; ".join(erros)[:300])
+        self._erros_do_aviso = erros
 
     def _atender_tentar_agora(self):
         """O botão do portal só encurta a espera: sem esta leitura, a nova tentativa vem na hora de sempre."""

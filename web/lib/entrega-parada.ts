@@ -75,6 +75,15 @@ const contar = (n: number, um: string, varios: string) => (n === 1 ? `1 ${um}` :
 const link = (g: EntregaParada[]) =>
   (distintos(g, (t) => t.agendamento_id) === 1 ? `/painel/agendamentos/${encodeURIComponent(g[0].agendamento_id)}` : "/painel/agendamentos");
 
+/** O e-mail à LotiVisse. Não cita escritório nem empresa: quem é aparece no portal, depois de entrar. */
+export function emailEntregaParada(codigo: string, desde: string, quantas: number) {
+  const { titulo, oQueFazer } = DA_INSTALACAO[codigo]
+    ?? { titulo: "Entrega parada em um escritório", oQueFazer: `${DO_ESCRITORIO[codigo] ?? "Veja o motivo no portal."} O escritório já tem este aviso no portal.` };
+  return { assunto: `LotiVisse: ${titulo}`, titulo, paragrafos: [
+    `Desde ${dataHoraBR(desde)}, ${contar(quantas, "empresa está com arquivos à espera", "empresas estão com arquivos à espera")}.`, oQueFazer,
+    "O que já foi coletado continua guardado e segue quando o problema for resolvido. Este aviso não se repete enquanto a falha for a mesma."] };
+}
+
 export function avisosEntregaParada(tarefas: EntregaParada[], admin: boolean, agora: number): Notificacao[] {
   const grupos = new Map<string, EntregaParada[]>();
   for (const t of tarefas) {
