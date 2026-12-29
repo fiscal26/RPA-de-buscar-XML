@@ -84,6 +84,7 @@ class Resultado:
     pendente: bool = False           # falta XML: o robô lê a caixa mais uma vez no final da execução
     entrega: dict[str, dict[str, str]] = field(default_factory=dict)
     gravados: dict[str, dict[str, str]] = field(default_factory=dict)  # tudo o que o pedido guardou, até de serviço com erro
+    prontos: set[str] = field(default_factory=set)  # serviços com os XML completos: podem ir à pasta antes do fim do pedido (P07)
     caixa_ocupada: bool = False      # nada foi consultado: no portal, a tarefa volta à fila
     nfse_refeitos: dict = field(default_factory=dict)  # meses de NFS-e já avisados, quando o portal aceitar o resultado
     nfse_entregas: dict = field(default_factory=dict)  # com a pasta nova: mês (AAAA-MM) -> lista do que ele entrega
@@ -664,7 +665,7 @@ class Executor:
         conferencias_xml: dict = {}
         entrega: dict[str, dict[str, str]] = {}
         sem_notas, faltando, falhas, partes = [], [], [], []
-        exige_conferencia = False
+        exige_conferencia, so_pdf = False, set()
         total_notas = 0
         for tipo in t.tipos:
             nome = arquivos.TIPOS.get(tipo, tipo)
@@ -768,6 +769,8 @@ class Executor:
                     if self.confirmar_entrega_drive:
                         detalhes[tipo].update(situacao="erro", mensagem=aviso)
                         exige_conferencia = True
+                        if not (r["ilegiveis"] or incerta):
+                            so_pdf.add(tipo)  # o XML está completo e não espera o PDF
                 if refeitos:
                     partes.append(f"{nome}: {len(refeitos)} PDF(s) danificado(s) refeito(s); veja o {arquivos.AVISO_DO_SISTEMA}")
                     log.warning("   %s %s: PDF danificado refeito: %s", t.nome, nome, "; ".join(refeitos[:10]))
@@ -848,7 +851,8 @@ class Executor:
         if conferencias_xml:
             detalhes["conferencia_xml"] = {"competencia": f"{t.inicio:%Y-%m}", "servicos": conferencias_xml}
         return Resultado(status, msg[:1].upper() + msg[1:], total_notas, detalhes, pasta,
-                         pendente=bool(faltando) and not final, entrega=entrega)
+                         pendente=bool(faltando) and not final, entrega=entrega,
+                         prontos=so_pdf | {tipo for tipo, d in detalhes.items() if d.get("situacao") == "concluido"})
 
     @property
     def login_aberto(self) -> str:
@@ -1287,6 +1291,9 @@ class Portal:
 
     def entrega_encerrar(self, tarefa: dict, arquivos: dict[str, dict]) -> bool:
         return self._entrega("encerrar", tarefa, p_arquivos=arquivos)
+
+    def entrega_antecipada(self, tarefa: dict, servicos: list[str], mensagem: str | None = None) -> bool:
+        return self.rpc("xml_entrega_antecipada", p_tarefa=tarefa["id"], p_tentativa=tarefa["tentativa_id"], p_servicos=servicos, p_mensagem=mensagem)
 
     def pastas_pendentes(self) -> list[dict]:
         try:
@@ -2231,7 +2238,18 @@ class Robo:
             raise falha
 
 
+    def _a_antecipar(self, tarefa, resultado) -> dict:
+        """P07: o que já pode ir à pasta enquanto a caixa do ATF não devolve o resto. Só na entrega pela pasta."""
+        prontos = {tipo: a for tipo, a in resultado.gravados.items() if a and tipo in resultado.prontos}
+        try:
+            return prontos if prontos and getattr(self, "entrega_drive", None) and self.portal.entrega_rota(tarefa) == "nova" else {}
+        except Exception as erro:  # o fim da coleta entrega tudo
+            log.warning("Rota da entrega da tarefa %s não confirmada: %s", tarefa["id"], erro)
+            return {}
+
+
     def _registrar_resultado(self, tarefa, trabalho, resultado):
+        da_entrega = getattr(self, "entrega_drive", None)
         if resultado.caixa_ocupada:
             try:
                 if self.portal.adiar_tarefa(tarefa, "A caixa do ATF está em uso por outra consulta deste login. "
@@ -2246,8 +2264,13 @@ class Robo:
             # A caixa continua pendente, inclusive quando o banco recusou a atualização.
             self.aguardando[id(trabalho)] = tarefa
             trabalho.parcial = resultado.detalhes
-            aceito = self.portal.atualizar_tarefa_reservada(
-                tarefa, {"mensagem": resultado.mensagem[:500], "detalhes": resultado.detalhes})
+            prontos = self._a_antecipar(tarefa, resultado)
+            # ainda não chegou ao Drive: "Concluído" só depois. A cópia não muda `parcial`, de que a suspensão depende
+            detalhes = {tipo: {**d, "situacao": "aguardando_drive"} if d.get("situacao") == "concluido" and (tipo in prontos or da_entrega and tipo in TIPO_TELA)
+                        else d for tipo, d in resultado.detalhes.items()}
+            aceito = self.portal.atualizar_tarefa_reservada(tarefa, {"mensagem": resultado.mensagem[:500], "detalhes": detalhes})
+            if aceito and prontos:  # nesta ordem: o "Concluído" da antecipação não pode ser sobrescrito
+                da_entrega.antecipar(tarefa, prontos)
         else:
             aceito = self._finalizar(tarefa, resultado, trabalho)
         if not aceito and not resultado.pendente:

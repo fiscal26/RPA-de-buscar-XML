@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import arquivos
 import limpeza
 from armazenamento import PASTA_CONTEXTOS
 from test_spec03_publicador_pg import A, IE, MES, amb, lab, nota, pg, pytestmark, zipar  # noqa: F401
@@ -78,6 +79,15 @@ def test_cada_motivo_prende_o_mes(velho, mudanca, motivo):
     assert _motivos(velho).get(motivo) == 1
 
 
+def test_versoes_a_conferir_no_servidor_prendem_mesmo_sem_registro_no_banco(velho):
+    """Quem guarda a outra versão da nota é a pasta Conferir XML, fora da pasta do mês."""
+    [z] = velho.raiz.rglob("a.zip")
+    outra = z.parents[1] / arquivos.PASTA_CONFERIR_XML / z.parent.name / ("1" * 44) / "Versão 1.xml"
+    outra.parent.mkdir(parents=True)
+    outra.write_bytes(b"x")
+    assert _motivos(velho) == {"conferencia": 1}
+
+
 def test_arquivo_sem_registro_e_md5_diferente_prendem(velho):
     velho.acervo("outro.zip", zipar(nota(3)))
     assert _motivos(velho) == {"sem_registro": 1}
@@ -101,7 +111,9 @@ def test_no_drive_so_o_que_foi_alterado_prende(velho):
     certo = f["dados"]
     f["dados"] = b"alterado"
     assert _motivos(velho, drive=velho.real) == {"drive_diferente": 1} and _motivos(velho) == {}
-    f.update(dados=certo, lixeira=True)
+    f["lixeira"] = True
+    assert _motivos(velho, drive=velho.real) == {}, "alterado e depois apagado: não há mais o que conferir"
+    f["dados"] = certo
     assert _motivos(velho, drive=velho.real) == {}
 
     class Fora:

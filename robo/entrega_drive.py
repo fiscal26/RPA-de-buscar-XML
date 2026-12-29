@@ -24,7 +24,7 @@ from armazenamento import (ArmazenamentoOcupado, ContextoArmazenamento, abrir_em
 import drive_api
 import publicador_nfse
 import drive_pdfs
-from publicador_pasta import Pendente, PublicadorPasta
+from publicador_pasta import AindaNao, Pendente, PublicadorPasta
 from drive_pdfs import reconciliacao_pendente, substituicao_pendente
 from drive_pdfs import _listar_pdfs as listar_arquivos_remotos, _rclone as rclone
 
@@ -180,12 +180,14 @@ class EntregaDrive:
         self.pasta: PublicadorPasta | None = None  # entrega pela pasta do escritório (Spec 03), criada com o banco
         self._suspensas_em = 0.0  # quando conferir de novo os pedidos guardados
         self._espera: dict[str, tuple[int, float]] = {}  # pedido -> (falhas seguidas, quando tentar de novo)
+        self.antecipadas: dict[str, dict] = {}  # tentativa em coleta -> serviços que já terminaram (P07). Só na memória
         self._achados: dict[str, dict[str, str]] = {}  # pedido -> o que impediu cada arquivo na última conferência
 
     def registrar(self, tarefa: dict, campos: dict, arquivos: dict[str, dict[str, str]],
                   gravados: dict[str, dict[str, str]] | None = None, nfse: ContextoArmazenamento | None = None) -> None:
         """`arquivos`: os dos serviços concluídos. `gravados`: tudo o que o pedido guardou, para a entrega pela pasta. `nfse`: de
         quem são os meses, em pedido de NFS-e, que só tem entrega própria com a pasta nova."""
+        self.antecipadas.pop(tarefa['tentativa_id'], None)
         tentativa, destino = str(UUID(tarefa['tentativa_id'])), self.destino  # a outra rotina pode trocar o destino no meio
         pedido = {'tarefa': {'id': str(UUID(tarefa['id'])), 'tentativa_id': tentativa},
                   'escopo': _escopo_tarefa(tarefa), 'destino': destino, 'envio_comecou': False, 'campos': campos, 'arquivos': arquivos,
@@ -354,10 +356,48 @@ class EntregaDrive:
                 self._falha_inesperada(caminho, pedido, banco)
         if not self.destino:
             return
+        self._antecipar_uma(banco)
         try:
             self._pasta(banco).retomar()  # mudança pela metade e versões que a LotiVisse escolheu
         except Exception as erro:
             log.warning('Pastas pendentes do Drive não conferidas: %s', erro)
+
+    def antecipar(self, tarefa: dict, prontos: dict[str, dict[str, str]]) -> None:
+        """P07: os serviços que já terminaram vão à pasta enquanto o pedido espera os outros. Vive só na memória: se o robô cair, o fim
+        da coleta entrega tudo. Falha aqui não vira aviso nem e-mail, pelo mesmo motivo."""
+        self.antecipadas[tarefa['tentativa_id']] = {'tarefa': {**_escopo_tarefa(tarefa), 'id': tarefa['id'], 'tentativa_id': tarefa['tentativa_id']},
+                                                    'arquivos': {tipo: dict(lote) for tipo, lote in prontos.items()}, 'aviso': None}
+
+    def _antecipar_uma(self, banco) -> None:
+        """Uma por passada, depois de tudo o que já terminou: a entrega de quem terminou não espera a de quem ainda coleta."""
+        for tentativa, a in list(self.antecipadas.items()):  # cópia: a coleta mexe na lista ao mesmo tempo
+            falhas, volta_em = self._espera.get(tentativa, (0, 0.0))
+            if volta_em > time.monotonic():
+                continue
+            tarefa, aviso = a['tarefa'], None
+            try:
+                if banco.entrega_rota(tarefa) == 'nova' and not (self._motivo and self._motivo(tarefa)):
+                    self._pasta(banco).conferir_destino()
+                    self._pasta(banco).entregar(tarefa, tarefa['data_inicio'][:7], [(tipo, c, md5) for c, md5, tipo in self._a_entregar(a, set())],
+                                                antecipada=True)
+                    banco.entrega_antecipada(tarefa, list(a['arquivos']))
+            except AindaNao as erro:
+                log.info('Entrega antecipada de %s fica para o fim da coleta: %s', tarefa['id'], erro)
+            except Exception as erro:
+                log.warning('Entrega antecipada de %s: %s', tarefa['id'], erro, exc_info=not isinstance(erro, (Pendente, OSError)))
+                self._espera[tentativa] = (falhas + 1, time.monotonic() + min(300, 30 * 2 ** min(falhas, 7)))
+                aviso = self._aviso_de(erro) if isinstance(erro, Pendente) and erro.motivo == 'sem_pasta' else None
+                if aviso and aviso != a['aviso']:  # só o que o escritório pode resolver já
+                    try:
+                        banco.entrega_antecipada(tarefa, list(a['arquivos']), aviso)
+                        a['aviso'] = aviso
+                    except Exception as outro:
+                        log.warning('Aviso da entrega antecipada de %s não gravado: %s', tarefa['id'], outro)
+                return
+            if self.antecipadas.get(tentativa) is a:
+                del self.antecipadas[tentativa]
+            self._espera.pop(tentativa, None)
+            return
 
     def _falha_inesperada(self, caminho: Path, pedido: dict | None, banco) -> None:
         log.exception('Falha ao processar a entrega registrada %s.', caminho.name)

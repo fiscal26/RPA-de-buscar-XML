@@ -189,6 +189,22 @@ def test_com_a_nfse_pausada_o_banco_nao_aceita_decisao(e):
     assert e.sql(decidir) == "t"
 
 
+def test_nfse_ainda_em_coleta_nao_entra_na_pasta(e):
+    """A antecipação (Spec 04, item 11) é só do ATF: o lote da NFS-e é um só e precisa da coleta inteira."""
+    _ligar(e)
+    e.pedir("2026-09", [nota(2, C1, "1")])
+    e.passada()
+    t = e.pedir("2026-09", [])
+    ficam = e.sql("select jsonb_agg(jsonb_build_object('id', id)) from xml_publicacoes where competencia='2026-09-02' and estado='publicada'")
+    reserva = e.sql(f"select xml_publicador_reservar('{A}')")
+    decidir = f"""select xml_pasta_decidir('{A}','{reserva}',t.id,t.tentativa_id,p.id,'2026-09-02',m.versao,'{ficam}') from xml_tarefas t, xml_pastas_entrega p
+      join xml_pasta_meses m on m.pasta_id=p.id and m.competencia='2026-09-02' where t.id='{t['id']}'"""
+    e.sql(f"set session_replication_role=replica; update xml_tarefas set status='processando', reserva_ate=now() + interval '1 hour' where id='{t['id']}'")
+    assert e.sql(decidir) == "f"
+    e.sql(f"set session_replication_role=replica; update xml_tarefas set status='entregando' where id='{t['id']}'")
+    assert e.sql(decidir) == "t"
+
+
 def test_pasta_com_nfse_pedida_nao_passa_para_outra_empresa(e):
     """A inscrição saiu do cadastro, mas a NFS-e do mesmo CNPJ ainda está a caminho desta pasta."""
     _ligar(e)

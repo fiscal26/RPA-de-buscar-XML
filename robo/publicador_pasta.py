@@ -8,7 +8,6 @@ from __future__ import annotations
 import dataclasses
 import glob
 import hashlib
-import itertools
 import logging
 import shutil
 import time
@@ -91,6 +90,10 @@ def _versao(item: Item, origem: str, caminho: str, servico: str) -> dict:
     return {**asdict(item), "versao": item.versao, "origem": origem, "caminho": caminho, "servico": servico}
 
 
+class AindaNao(Exception):
+    """A antecipação desistiu, sem mudar nada: o fim da coleta entrega o pedido inteiro."""
+
+
 class _ZipPreso(Exception):
     """A escolha tiraria do lugar um ZIP que não pode mais ser aberto: fica para quando o mês for pedido de novo."""
 
@@ -134,11 +137,12 @@ class PublicadorPasta:
         self._invisiveis: dict[str, float] = {}
 
     # ------------------------------------------------------------------------------------------------ entradas
-    def entregar(self, tarefa: dict, competencia: str, recebidos: list[tuple[str, str, str]]) -> dict[str, dict]:
+    def entregar(self, tarefa: dict, competencia: str, recebidos: list[tuple[str, str, str]], antecipada: bool = False) -> dict[str, dict]:
         """Publica os arquivos de um pedido, [(serviço, caminho no acervo, md5)], e diz o que houve com cada um:
         {caminho: {"estado", "md5": [o do pedido, o que foi lido]}}. Estado: confirmada; so_na_vps (no todo ou em parte: não
         abriu, tem nota de fora ou versão em conferência); ausente (sumiu do acervo: os outros seguem sem ele). Pendente se não
-        terminou: repetir continua de onde parou. O que o escritório apagou volta: ele pediu de novo."""
+        terminou: repetir continua de onde parou. O que o escritório apagou volta: ele pediu de novo.
+        `antecipada` (P07): só os serviços prontos, com o pedido ainda em coleta. Na dúvida desiste (AindaNao): o fim da coleta entrega tudo."""
         org = normalizar_id_contexto(tarefa["org_id"])
         do_ano = [r for r in recebidos if r[0] == "mei"]
         do_mes = [r for r in recebidos if r[0] != "mei"]
@@ -146,14 +150,17 @@ class PublicadorPasta:
         with self._reserva(org) as reserva:
             for pasta, lista in ((f"{competencia}-01", do_mes), (f"{competencia[:4]}-12-31", do_ano)):
                 if lista:
-                    saida |= self._entregar(_Mes(self, org, reserva, tarefa["ie"], pasta, tarefa["id"]), tarefa, lista)
+                    saida |= self._entregar(_Mes(self, org, reserva, tarefa["ie"], pasta, tarefa["id"]), tarefa, lista, antecipada)
         return saida
 
-    def _entregar(self, mes: _Mes, tarefa: dict, recebidos: list[tuple[str, str, str]]) -> dict[str, dict]:
+    def _entregar(self, mes: _Mes, tarefa: dict, recebidos: list[tuple[str, str, str]], antecipada: bool) -> dict[str, dict]:
         self._convergir(mes)
         do_pedido, md5s = {caminho for _, caminho, _ in recebidos}, {caminho: {md5} for _, caminho, md5 in recebidos}
         if mes.d["versao"] == 0:  # a pasta começa com o que o acervo já tinha
-            recebidos = [*self._acervo_do_mes(mes, recebidos), *recebidos]
+            acervo = self._acervo_do_mes(mes, recebidos)
+            if antecipada and acervo:  # pode ser de serviço que ainda não terminou. Sem ele, a pasta começaria incompleta
+                raise AindaNao("há mais arquivos do mês no servidor")
+            recebidos = [*acervo, *recebidos]
         fora, sumiram, incompletos, avisos, originais, documentos, copias = set(), set(), set(), {}, [], [], []
         for servico, caminho, md5 in recebidos:
             dados = self._do_acervo(mes.org, caminho, md5=md5)
@@ -182,6 +189,8 @@ class PublicadorPasta:
                 sumiram.add(caminho)
             else:  # o CT-e foi cancelado ou entrou em conferência, e a coleta retirou o PDF
                 fora.add(caminho)
+        if antecipada and sumiram:
+            raise AindaNao("arquivo mudou")
         lidos, versoes_da_coleta = [], []
         alvo = arquivos.Alvo(tarefa["ie"], tarefa.get("cnpj") or "", _TODOS)
         pertence = self._pertence(mes, alvo, [dados for _, _, dados in (*originais, *copias)])
@@ -195,6 +204,8 @@ class PublicadorPasta:
             try:
                 lido = selecao.ler(dados, nome, servico, mes.competencia[:7], pertence)
             except selecao.Ilegivel:
+                if antecipada:
+                    raise AindaNao("arquivo não abre") from None
                 do_servico.setdefault("ilegiveis", []).append(nome)
                 fora.add(caminho)
                 incompletos.add(servico)
@@ -232,6 +243,9 @@ class PublicadorPasta:
                 if servico.startswith("cte"):
                     achados += [(servico, a) for d in arquivos._pastas_do_tipo(pasta, nome) if (d / arquivos.PASTA_PDF).is_dir()
                                 for a in arquivos._arquivos_salvos(d / arquivos.PASTA_PDF)]
+                for chave in arquivos._chaves_em_conferencia(pasta, nome):  # a outra versão da nota só existe aqui
+                    copias = empresa / arquivos.PASTA_CONFERIR_XML / pasta.name / chave
+                    achados += [(servico, a) for a in sorted(copias.glob("*.xml")) if a.is_file() and not a.is_symlink()]
             elif (pasta / nome).is_dir():
                 achados += [(servico, a) for a in arquivos._arquivos_salvos(pasta / nome)
                             if a.name.startswith(f"{nome} {mes.competencia[:7]}")]
@@ -395,7 +409,7 @@ class PublicadorPasta:
     def _tentar(self, mes: _Mes, lidos: list[tuple[Lido, str]], tarefa: dict | None, documentos: Sequence[Documento] = (),
                 avisos: dict | None = None, incompletos: Collection[str] = (), copias: Sequence[tuple[Lido, str]] = ()) -> bool:
         try:
-            decisao = self._calcular(mes, lidos, documentos, avisos or {}, incompletos, copias, recalculo=tarefa is None)
+            decisao = self._calcular(mes, lidos, documentos, avisos or {}, incompletos, copias, tarefa and tarefa["tentativa_id"])
         except BaseException:  # nada foi decidido: os bytes já separados não servem a ninguém
             shutil.rmtree(self._separados(mes), ignore_errors=True)
             raise
@@ -412,9 +426,10 @@ class PublicadorPasta:
                        p_pasta=mes.d["pasta_id"], p_competencia=mes.competencia, p_versao=mes.d["versao"], **decisao)
 
     def _calcular(self, mes: _Mes, lidos: list[tuple[Lido, str]], documentos: Sequence[Documento], avisos: dict,
-                  incompletos: Collection[str], copias: Sequence[tuple[Lido, str]], recalculo: bool) -> dict | None:
+                  incompletos: Collection[str], copias: Sequence[tuple[Lido, str]], tentativa: str | None) -> dict | None:
         """A decisão no formato do banco. Nulo: o pedido não muda nada. O recálculo é gravado sempre: é ele que dá as escolhas
         por aplicadas."""
+        recalculo = tentativa is None
         publicadas = mes.no_estado("publicada")
         atuais = {_publicado(a): a for a in publicadas if not a["itens"][0]["id"].startswith("doc:")}
         docs = {a["itens"][0]["id"]: a for a in publicadas if a["itens"][0]["id"].startswith("doc:")}
@@ -427,6 +442,8 @@ class PublicadorPasta:
             # depois de uma conferência é o publicador que gera o PDF do CT-e: pedir a nota de novo é pedir o PDF também
             vieram |= {f"doc:dacte:{i[5:]}" for lido in todos for i in (*lido.itens, *lido.divergentes) if i in abertas}
             apagados = self._apagados(mes, [a for a in publicadas if vieram & {i["id"] for i in a["itens"]}])
+            # entregue nesta mesma coleta, antes do fim dela: quem já importou e tirou da pasta não pediu de novo
+            apagados -= {a["id"] for a in atuais.values() if a.get("coleta") == tentativa}
             vistas_na_coleta = [lido for lido, _ in copias]
             em_conferencia = selecao.em_conflito([*todos, *vistas_na_coleta], abertas) | {i for i, c in abertas.items() if c.vale is None}
             volta = {p: self._como_volta(mes, p, a, todos, abertas, em_conferencia) for p, a in atuais.items() if a["id"] in apagados}
@@ -450,10 +467,9 @@ class PublicadorPasta:
         abertos = {} if recalculo else {lido.sha256: lido for lido, _ in lidos}  # no recálculo, cada um só tem a nota escolhida
         conferencias: dict[str, list[dict]] = {}
         presas: dict[str, set[str]] = {}
-        chegaram = [lido for lido, _ in lidos]
         for lido, caminho in lidos:
             antes_dele = publicados
-            decisao, presos = self._receber(mes, publicados, lido, abertas, () if recalculo else chegaram, fontes, abertos)
+            decisao, presos = self._receber(mes, publicados, lido, abertas, fontes, abertos)
             if presos and recalculo:
                 raise _ZipPreso(presos)
             if presos:
@@ -503,10 +519,10 @@ class PublicadorPasta:
         return {"p_arquivos": [{"id": a["id"]} for a in ficam] + entram, "p_conferencias": conferencias, "p_ausentes": ausentes,
                 "p_sem_original": sem_original, "p_avisos": avisos}
 
-    def _receber(self, mes: _Mes, publicados: Sequence[Publicado], lido: Lido, abertas: dict[str, Conferencia], chegaram: Sequence[Lido],
+    def _receber(self, mes: _Mes, publicados: Sequence[Publicado], lido: Lido, abertas: dict[str, Conferencia],
                  fontes: dict[str, str], abertos: dict[str, Lido]) -> tuple[selecao.Decisao, set[str]]:
         """`selecao.receber`, sem desfazer ZIP de que não dá para tirar as notas: perdido no servidor e alterado no Drive. A nota igual
-        que está em outro arquivo, do pedido ou do servidor, serve. Se faltar alguma, o ZIP fica, e só as que o desfariam esperam: são as devolvidas."""
+        que está em outro arquivo do mês no servidor, inclusive o do pedido, serve. Se faltar alguma, o ZIP fica, e só as que o desfariam esperam: são as devolvidas."""
         presos: set[str] = set()
         while True:
             decisao = selecao.receber(publicados, lido, abertas)
@@ -515,7 +531,7 @@ class PublicadorPasta:
                 if not p.solto or p in publicados or p.origem not in inteiros or self._abre(mes, inteiros[p.origem], fontes, abertos):
                     continue
                 item, = p.itens
-                outro = next((o for o in itertools.chain(chegaram, self._do_mes(mes, inteiros[p.origem], fontes, abertos)) if item.id in o.itens
+                outro = next((o for o in self._do_mes(mes, inteiros[p.origem], fontes, abertos) if item.id in o.itens
                               and selecao.comparar(item, o.itens[item.id], abertas.get(item.id)) == "igual"), None)
                 if outro:
                     trocas[p] = Publicado(outro.sha256, outro.servico, True, (outro.itens[item.id],))
@@ -622,8 +638,6 @@ class PublicadorPasta:
         dono = next((b for b in mes.no_estado("publicada", "criar") if any(i["id"] == nota for i in b["itens"])), None)
         pdf = dono and self._pdf(mes, next(Item(**i) for i in dono["itens"] if i["id"] == nota), dono["caminho"], dono["origem"], dono["servico"])
         novo = {"md5": _md5(pdf), "tamanho": len(pdf), "origem": hashlib.sha256(pdf).hexdigest()} if pdf else {}
-        if pdf:
-            self._separar(mes, novo["md5"], pdf)
         if not mes.rpc("xml_publicacao_pdf_refeito", p_id=a["id"], p_md5_antigo=a["md5"], p_novo=novo or None):
             raise Pendente("ocupado")
         a.update(novo)

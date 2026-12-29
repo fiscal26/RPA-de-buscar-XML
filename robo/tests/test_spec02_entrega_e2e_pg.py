@@ -86,7 +86,8 @@ class Intermediario:
             def do_POST(self):
                 nome = self.path.rsplit("/", 1)[-1]
                 args = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-                lista = ", ".join(f"{k} => {_lit(v)}" for k, v in args.items())
+                # o PostgREST converte a lista de textos no text[] da função
+                lista = ", ".join(f"{k} => " + (f"array(select jsonb_array_elements_text({_lit(v)}))" if k == "p_servicos" else _lit(v)) for k, v in args.items())
                 try:
                     saida = _psql(sock, banco, como + (f"select coalesce(json_agg(r), '[]') from public.{nome}({lista}) r" if nome in DE_LINHAS
                                   else f"select coalesce(to_json(public.{nome}({lista}))::text, 'null')"))

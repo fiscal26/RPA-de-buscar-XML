@@ -45,8 +45,10 @@ def _estado(lab):  # noqa: F811
 
 
 # ---------------------------------------------------------------- item 9: ZIP que não pode ser desfeito
-def test_so_a_nota_que_desfaria_o_zip_espera_e_o_resto_do_pedido_segue(preso):
-    [fora] = preso.entregar(("d.zip", zipar(nota(1, status="101"), nota(7), nfe(OUTRO, OUTRO, 50))))
+@pytest.mark.parametrize("de_outra_empresa", [(), (nfe(OUTRO, OUTRO, 50),)])
+def test_so_a_nota_que_desfaria_o_zip_espera_e_o_resto_do_pedido_segue(preso, de_outra_empresa):
+    """Mesmo quando o arquivo novo sairia inteiro: ele traz a versão que não pode entrar."""
+    [fora] = preso.entregar(("d.zip", zipar(nota(1, status="101"), nota(7), *de_outra_empresa)))
     assert fora.endswith("d.zip"), "a versão nova da nota só existe neste arquivo"
     assert _estado(preso).count("publicada") == 2 and "a.zip:publicada" in _estado(preso)
     [solta] = [d for n, d in preso.visivel().items() if n.endswith(".xml")]
@@ -178,6 +180,24 @@ def test_queda_na_troca_do_pdf_nao_deixa_dois(cte_escolhido, depois):
     assert len(_pdfs(lab)) == 1 and lab.pendentes() == "0"
 
 
+def test_pdf_refeito_que_chegou_ao_drive_sem_resposta_nao_e_feito_de_novo(cte_escolhido):
+    """Outro PDF teria outros bytes: o que já chegou pareceria alterado pelo escritório, e ficariam dois."""
+    lab, feitos = cte_escolhido, len(cte_escolhido.gerados)  # noqa: F811
+    lab.vigia.depois, original = True, lab.vigia.chamar
+
+    def chamar(nome, funcao):
+        if nome in ("criar", "atualizar"):
+            lab.vigia.cai = lab.vigia.n + 1
+        return original(nome, funcao)
+    lab.vigia.chamar = chamar
+    with pytest.raises(Queda):
+        lab.robo.retomar()
+    lab.vigia.chamar, lab.vigia.morto, lab.vigia.cai = original, False, 0
+    lab.sql("update xml_publicadores set ate = now() - interval '1 minute'")
+    lab.robo.retomar()
+    assert _pdfs(lab) == [b"%%PDF-%d" % (feitos + 1)] and len(lab.gerados) == feitos + 1 and lab.pendentes() == "0"
+
+
 def test_sem_o_xml_o_pdf_sai_da_espera_e_o_aviso_o_conta_como_ausente(cte_escolhido, monkeypatch):
     lab = cte_escolhido  # noqa: F811
     monkeypatch.setattr(lab.robo, "_pdf", lambda *a: None)
@@ -193,5 +213,7 @@ def test_outro_documento_perdido_continua_a_espera(lab):  # noqa: F811
     with pytest.raises(OSError):
         entregar(lab, documento(lab, "Certidão.pdf", b"%PDF-c"))
     [p.unlink() for p in (*lab.separados(), *lab.raiz.rglob("Certidão.pdf"))]
-    lab.robo.retomar()
+    with pytest.raises(Pendente) as erro:
+        entregar(lab, documento(lab, "Outra.pdf", b"%PDF-o"))
+    assert erro.value.motivo == "original_ausente", "é o motivo que faz a LotiVisse ser avisada"
     assert lab.sql("select estado from xml_publicacoes where nome='Certidão.pdf'") == "criar"

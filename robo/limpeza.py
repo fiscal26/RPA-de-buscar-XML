@@ -116,7 +116,7 @@ def listar(raiz: Path, org: str, situacao: dict, agora: datetime, drive=None) ->
         no_drive = [a for a in no_banco.get("arquivos", ()) if not a["aviso"]]
         gerais = {
             "suspenso": not situacao["ativo"], "rota_antiga": situacao["rota"] != "nova", "pasta_repetida": quantas[ie, competencia] > 1,
-            "nao_publicado": not no_banco.get("publicado"), "pela_metade": no_banco.get("pela_metade"), "conferencia": no_banco.get("conferencia"),
+            "nao_publicado": not no_banco.get("publicado"), "pela_metade": no_banco.get("pela_metade"), "conferencia": no_banco.get("conferencia") or (pasta.parent / arquivos.PASTA_CONFERIR_XML / pasta.name).is_dir(),
             "pedido_aberto": f"{ie}|{competencia}" in situacao["abertos"] or (org, ie, competencia) in no_disco,
             "nota_solta": any(a["solto"] for a in no_drive),
         }
