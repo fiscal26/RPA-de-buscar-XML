@@ -104,7 +104,8 @@ begin
   return true;
 end $$;
 
--- Diz na tela como está o serviço antecipado. Sem mensagem: chegou à pasta. Só mexe no que a tela mostra como à espera do Drive.
+-- Diz na tela como está o serviço antecipado. Sem mensagem: chegou à pasta. Com mensagem: o que falta para ir. Vazia: o texto da coleta volta.
+-- Só mexe no que a tela mostra como à espera do Drive.
 create or replace function public.xml_entrega_antecipada(p_tarefa uuid, p_tentativa uuid, p_servicos text[], p_mensagem text default null)
 returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare v_tarefa public.xml_tarefas;
@@ -112,9 +113,14 @@ begin
   v_tarefa := public.xml_entrega_travar(p_tarefa, p_tentativa);
   if v_tarefa.id is null or v_tarefa.status <> 'processando' then return false; end if;
   update public.xml_tarefas t set detalhes = t.detalhes || coalesce((
-      select jsonb_object_agg(s.servico, t.detalhes->s.servico || case when p_mensagem is null then '{"situacao": "concluido"}'::jsonb
-               else jsonb_build_object('mensagem', left(p_mensagem, 500)) end)
-        from unnest(p_servicos) s(servico) where t.detalhes->s.servico->>'situacao' = 'aguardando_drive'), '{}'::jsonb)
+      select jsonb_object_agg(d.servico, d.valor - 'mensagem_da_coleta' || jsonb_strip_nulls(jsonb_build_object(
+               'situacao', case when p_mensagem is null then 'concluido' end,
+               'mensagem', coalesce(left(nullif(p_mensagem, ''), 500), d.da_coleta),
+               'mensagem_da_coleta', case when p_mensagem <> '' then d.da_coleta end)))
+        from (select s.servico, t.detalhes->s.servico as valor,
+                     coalesce(t.detalhes->s.servico->>'mensagem_da_coleta', t.detalhes->s.servico->>'mensagem') as da_coleta
+                from unnest(p_servicos) s(servico)) d
+       where d.valor->>'situacao' = 'aguardando_drive'), '{}'::jsonb)
    where t.id = p_tarefa;
   return true;
 end $$;

@@ -6,14 +6,16 @@ from types import SimpleNamespace
 
 import pytest
 
+import arquivos
 import aviso_pasta
 import entrega_drive
 import robo_xml
 from armazenamento import ContextoArmazenamento, abrir_empresa, pasta_da_competencia
 from publicador_pasta import Pendente
 from test_spec02_entrega_e2e_pg import A, _agendar, amb, pg, pytestmark  # noqa: F401
-from test_spec03_publicador_pg import IE, zipar
+from test_spec03_publicador_pg import CNPJ, IE, OUTRO, zipar
 from test_spec03_rota_e2e_pg import Cena
+from util import cte, nfe
 
 
 class Espera(Cena):
@@ -203,8 +205,13 @@ def test_empresa_sem_pasta_diz_o_que_fazer_uma_vez_e_nao_vira_falha(cena, saida)
     assert cena.situacao() == ("aguardando_drive", entrega_drive.SEM_PASTA)
     assert cena.amb.sql("select count(*) from xml_tarefas where entrega_falha is not null") == "0"
     cena.amb.sql(f"insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('{A}','{IE}','7','Padaria')")
+    cena.drive.criar, certo = lambda *a: (_ for _ in ()).throw(OSError("rede")), cena.drive.criar
     cena.passada()
-    assert cena.situacao()[0] == "concluido" and cena.pasta() == {"a.zip": cena.z}
+    assert cena.situacao() == ("aguardando_drive", "1 nota(s)"), "a pasta já existe: o que falta agora não é mais isso"
+    cena.drive.criar = certo
+    cena.passada()
+    assert cena.situacao() == ("concluido", "1 nota(s)") and cena.pasta() == {"a.zip": cena.z}
+    assert "mensagem_da_coleta" not in cena.tarefa(cena.t)["detalhes"]["nfe_saida"]
 
 
 def test_uma_por_passada_e_depois_de_quem_terminou(cena, monkeypatch):
@@ -255,15 +262,82 @@ def test_o_aviso_so_muda_o_servico_que_espera_o_drive(cena, saida):
     assert cena.tarefa(cena.t)["detalhes"] == antes
 
 
-def test_primeira_entrega_do_mes_leva_a_conferencia_que_ja_estava_no_servidor(cena):
-    """Nota de um pedido cancelado, com a outra versão só em Conferir XML: um serviço diferente não pode publicá-la sem a dúvida."""
+def test_fim_da_coleta_no_meio_da_antecipacao_nao_derruba_a_passada(cena, saida, monkeypatch):
+    cena.pendente(saida)
+    certo, retomou = cena.amb.portal.rpc, []
+
+    class Lista(dict):
+        def get(self, chave, *padrao):
+            achado = dict.get(self, chave, *padrao)
+            self.clear()  # a outra thread registra o pedido inteiro bem aqui
+            return achado
+    cena.amb.publicador.antecipadas = Lista(cena.amb.publicador.antecipadas)
+    monkeypatch.setattr(cena.amb.portal, "rpc", lambda f, **k: (retomou.append(1) if f == "xml_pastas_pendentes" else None, certo(f, **k))[1])
+    monkeypatch.setattr(cena.amb.publicador.pasta, "retomar", lambda: retomou.append(1))
+    cena.passada()
+    assert retomou, "o resto da passada segue"
+
+
+@pytest.mark.parametrize("situacao", ["concluido", "erro"])  # erro: o XML está completo e só falta o PDF
+def test_a_tela_nao_oferece_a_selecao_da_entrega_antiga_durante_a_coleta(cena, saida, situacao):
+    detalhes = {"nfe_saida": {"situacao": situacao, "mensagem": "x", "importacao_xml": {"a": 1}}, "cte_rem": {"situacao": "aguardando", "mensagem": ""}}
+    cena.robo._registrar_resultado(cena.t, cena.trabalho, robo_xml.Resultado("erro", "e", 1, detalhes, "", pendente=True, gravados=saida, prontos={"nfe_saida"}))
+    assert "importacao_xml" not in cena.tarefa(cena.t)["detalhes"]["nfe_saida"]
+    assert "importacao_xml" in cena.trabalho.parcial["nfe_saida"], "a suspensão usa o resultado original"
+
+
+def test_documento_que_o_escritorio_ja_tirou_tambem_nao_volta_no_fim(cena, monkeypatch):
+    monkeypatch.setattr(arquivos, "GERAR_PDF", True)
+    x = cte(OUTRO, OUTRO, 1, valor=80.0, cnpj_rem=CNPJ, data=f"{cena.mes}-01")
+    pdf = f"{arquivos.ler_xml(x).chave}.pdf"
+    g = cena.gravar("cte_rem", (f"CT-e Remetente {cena.mes}.zip", zipar(x)), (f"CT-e Remetente/PDF/{pdf}", b"%PDF-1"))
+    detalhes = {"cte_rem": {"situacao": "concluido", "mensagem": "x"}, "nfe_entrada": {"situacao": "aguardando", "mensagem": ""}}
+    cena.robo._registrar_resultado(cena.t, cena.trabalho, robo_xml.Resultado("erro", "e", 1, detalhes, "", pendente=True, gravados=g, prontos={"cte_rem"}))
+    cena.passada()
+    assert len(cena.pasta()) == 2
+    for nome in list(cena.pasta()):
+        cena.drive.lixeira(cena.drive.achar(nome.split("/")[-1]))
+    cena.fim(g)
+    assert cena.pasta() == {} and cena.tarefa(cena.t)["status"] == "concluido"
+
+
+@pytest.mark.parametrize("muda", [False, True])
+def test_aviso_que_o_escritorio_ja_tirou_so_volta_com_novidade(cena, muda):
+    de_fora = nfe(OUTRO, OUTRO, 50, data=f"{cena.mes}-01")
+    g = cena.gravar("nfe_saida", (f"NF-e Saida {cena.mes}.zip", zipar(cena.nota(1), de_fora)))
+    cena.pendente(g)
+    cena.passada()
+    assert aviso_pasta.NOME in cena.vista()
+    cena.drive.lixeira(cena.drive.achar(aviso_pasta.NOME))
+    mais = cena.gravar("nfe_entrada", (f"NF-e Entrada {cena.mes}.zip", zipar(cena.nota(2), *([de_fora] if muda else []))))
+    cena.fim(g | mais)
+    assert (aviso_pasta.NOME in cena.vista()) is muda and cena.tarefa(cena.t)["status"] == "concluido"
+
+
+@pytest.mark.parametrize("registrado", [False, True])
+@pytest.mark.parametrize("so_no_aviso", [False, True])
+@pytest.mark.parametrize("no_mes", [True, False])
+def test_primeira_entrega_do_mes_leva_a_duvida_que_um_pedido_cancelado_deixou(cena, registrado, so_no_aviso, no_mes):
+    """A versão 1 veio numa entrega antiga (ou no mesmo pedido, quando `no_mes` é falso). A 2, num pedido depois cancelado."""
     x, y = cena.nota(1), cena.nota(1, valor=999.0)
-    import arquivos
-    chave = arquivos.ler_xml(x).chave
-    cena.gravar("nfe_entrada", ("NF-e Entrada.zip", zipar(x, cena.nota(2))))
-    [z] = cena.amb.raiz.rglob("NF-e Entrada.zip")
-    cena.gravar("nfe_entrada", *((f"Conferir XML/{z.parent.name}/{chave}/Versão {i}.xml", d) for i, d in enumerate((x, y))))
-    arquivos._gravar_registro(z.parent, f"conferencia-xml - {arquivos.TIPOS['nfe_entrada']}.json", {"chaves": [chave]})
+    chave, tipo = arquivos.ler_xml(x).chave, arquivos.TIPOS["nfe_entrada"]
+    antiga = cena.gravar("nfe_entrada", (f"NF-e Entrada {cena.mes}.zip", zipar(x, cena.nota(2))))
+    [z] = cena.amb.raiz.rglob("NF-e Entrada*.zip")
+    g = cena.gravar("nfe_entrada", (f"NF-e Entrada {cena.mes} (2).zip", zipar(y)),
+                    *((f"Conferir XML/{z.parent.name}/{chave}/Versão {i}.xml", d) for i, d in enumerate((x, y), 1)))
+    if so_no_aviso:
+        (z.parents[1] / arquivos.AVISO_CONFERENCIA_XML).write_text(f"Competência {cena.mes} · {tipo} · chave {chave}\n", encoding="utf-8-sig")
+    else:
+        arquivos._gravar_registro(z.parent, f"conferencia-xml - {tipo}.json", {"chaves": [chave]})
+    if not no_mes:
+        g["nfe_entrada"] |= antiga["nfe_entrada"]
+    if registrado:
+        assert cena.robo._finalizar(cena.t, robo_xml.Resultado("erro", "fim", 1, {"nfe_entrada": {"situacao": "erro", "mensagem": "x"}}, "", gravados=g, entrega={}))
+    cena.amb.sql(f"select xml_cancelar_agendamento('{cena.tarefa(cena.t)['agendamento_id']}')")
+    cena.passada()
+    cena.reservar()
     cena.fim(cena.gravar("nfe_saida", ("a.zip", zipar(cena.nota(3)))))
-    assert cena.amb.sql("select item from xml_pasta_conferencias") == f"nota:{chave}"
-    assert not [d for d in cena.pasta().values() for _, n in arquivos.extrair(d, "x") if n in (x, y)]
+    na_pasta = [n for d in cena.pasta().values() for _, n in arquivos.extrair(d, "x")]
+    assert x not in na_pasta and y not in na_pasta and cena.nota(3) in na_pasta
+    duvida = no_mes or not registrado  # tudo de um pedido cancelado: a nota não está no mês, e não há o que perguntar
+    assert cena.amb.sql("select coalesce(string_agg(item, ','), '') from xml_pasta_conferencias") == (f"nota:{chave}" if duvida else "")

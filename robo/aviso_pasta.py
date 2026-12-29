@@ -39,7 +39,7 @@ def texto(empresa: str, competencia: str, conferencias: Mapping[str, bool], avis
           "Chegou uma versão mais nova destas notas, como um cancelamento, mas o ZIP em que elas estão foi alterado no Drive e não pôde ser "
           "separado. Nesta pasta continua a versão anterior. Peça a coleta desta competência de novo. Se este aviso continuar, confirme na "
           "fonte fiscal.", {_descrever(i) for do_servico in avisos.values() for i in do_servico.get("presas", ())})
-    bloco("CT-e SEM PDF", "O XML destes CT-e está nesta pasta, mas não foi possível gerar o PDF.", (f"chave {c}" for c in sem_pdf))
+    bloco("CT-e SEM PDF", "O XML destes CT-e está nesta pasta, mas o PDF ainda não foi gerado.", (f"chave {c}" for c in sem_pdf))
     bloco("NOTAS QUE NÃO VIERAM NA ÚLTIMA COLETA",
           "Já tinham sido entregues e não vieram desta vez. Elas continuam nesta pasta. Confirme na fonte fiscal se ainda valem.",
           (f"{arquivos.TIPOS.get(servico, servico)}: {n}" for servico, n in ausentes.items()))

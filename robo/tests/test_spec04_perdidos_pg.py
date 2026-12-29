@@ -198,6 +198,32 @@ def test_pdf_refeito_que_chegou_ao_drive_sem_resposta_nao_e_feito_de_novo(cte_es
     assert _pdfs(lab) == [b"%%PDF-%d" % (feitos + 1)] and len(lab.gerados) == feitos + 1 and lab.pendentes() == "0"
 
 
+@pytest.mark.parametrize("chega_depois", [False, True])
+def test_pdf_refeito_que_o_drive_demora_a_mostrar_nao_vira_dois(cte_escolhido, monkeypatch, chega_depois):
+    """A resposta do envio se perde e o arquivo ainda não aparece, ou só chega depois: a passada seguinte manda o mesmo PDF."""
+    lab, criar, ver, atrasados = cte_escolhido, cte_escolhido.real.criar, cte_escolhido.real.ver, []  # noqa: F811
+
+    def perder(*a):
+        if not a[3].startswith(b"%PDF"):
+            return criar(*a)
+        monkeypatch.setattr(lab.real, "criar", criar)
+        atrasados.append(a)
+        if not chega_depois:
+            criar(*a)
+        raise OSError("a resposta se perdeu")
+    monkeypatch.setattr(lab.real, "criar", perder)
+    lab.robo.retomar()
+    [envio] = atrasados
+    if chega_depois:
+        lab.antes["criar"] = lambda: criar(*envio)
+    else:
+        monkeypatch.setattr(lab.real, "ver", lambda i: None if i == envio[0] and atrasados and [atrasados.pop()] else ver(i))
+    for _ in range(3):
+        lab.sql("update xml_publicadores set ate = now() - interval '1 minute'")
+        lab.robo.retomar()
+    assert _pdfs(lab) == [envio[3]] and lab.pendentes() == "0"
+
+
 def test_sem_o_xml_o_pdf_sai_da_espera_e_o_aviso_o_conta_como_ausente(cte_escolhido, monkeypatch):
     lab = cte_escolhido  # noqa: F811
     monkeypatch.setattr(lab.robo, "_pdf", lambda *a: None)

@@ -366,7 +366,7 @@ class EntregaDrive:
         """P07: os serviços que já terminaram vão à pasta enquanto o pedido espera os outros. Vive só na memória: se o robô cair, o fim
         da coleta entrega tudo. Falha aqui não vira aviso nem e-mail, pelo mesmo motivo."""
         self.antecipadas[tarefa['tentativa_id']] = {'tarefa': {**_escopo_tarefa(tarefa), 'id': tarefa['id'], 'tentativa_id': tarefa['tentativa_id']},
-                                                    'arquivos': {tipo: dict(lote) for tipo, lote in prontos.items()}, 'aviso': None}
+                                                    'arquivos': {tipo: dict(lote) for tipo, lote in prontos.items()}, 'aviso': ''}
 
     def _antecipar_uma(self, banco) -> None:
         """Uma por passada, depois de tudo o que já terminou: a entrega de quem terminou não espera a de quem ainda coleta."""
@@ -374,7 +374,7 @@ class EntregaDrive:
             falhas, volta_em = self._espera.get(tentativa, (0, 0.0))
             if volta_em > time.monotonic():
                 continue
-            tarefa, aviso = a['tarefa'], None
+            tarefa = a['tarefa']
             try:
                 if banco.entrega_rota(tarefa) == 'nova' and not (self._motivo and self._motivo(tarefa)):
                     self._pasta(banco).conferir_destino()
@@ -386,8 +386,9 @@ class EntregaDrive:
             except Exception as erro:
                 log.warning('Entrega antecipada de %s: %s', tarefa['id'], erro, exc_info=not isinstance(erro, (Pendente, OSError)))
                 self._espera[tentativa] = (falhas + 1, time.monotonic() + min(300, 30 * 2 ** min(falhas, 7)))
-                aviso = self._aviso_de(erro) if isinstance(erro, Pendente) and erro.motivo == 'sem_pasta' else None
-                if aviso and aviso != a['aviso']:  # só o que o escritório pode resolver já
+                # só o que o escritório pode resolver já; vazio devolve o texto da coleta
+                aviso = self._aviso_de(erro) if isinstance(erro, Pendente) and erro.motivo == 'sem_pasta' else ''
+                if aviso != a['aviso']:
                     try:
                         banco.entrega_antecipada(tarefa, list(a['arquivos']), aviso)
                         a['aviso'] = aviso
@@ -395,7 +396,7 @@ class EntregaDrive:
                         log.warning('Aviso da entrega antecipada de %s não gravado: %s', tarefa['id'], outro)
                 return
             if self.antecipadas.get(tentativa) is a:
-                del self.antecipadas[tentativa]
+                self.antecipadas.pop(tentativa, None)  # o fim da coleta, na outra thread, pode ter tirado antes
             self._espera.pop(tentativa, None)
             return
 

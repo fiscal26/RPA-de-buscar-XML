@@ -90,6 +90,10 @@ def _versao(item: Item, origem: str, caminho: str, servico: str) -> dict:
     return {**asdict(item), "versao": item.versao, "origem": origem, "caminho": caminho, "servico": servico}
 
 
+def _em_conferir(caminho: str) -> bool:
+    return f"/{arquivos.PASTA_CONFERIR_XML}/" in caminho
+
+
 class AindaNao(Exception):
     """A antecipação desistiu, sem mudar nada: o fim da coleta entrega o pedido inteiro."""
 
@@ -166,7 +170,7 @@ class PublicadorPasta:
             dados = self._do_acervo(mes.org, caminho, md5=md5)
             if dados is None and caminho not in do_pedido:  # mudou enquanto a pasta era lida: a próxima passada lê de novo
                 raise Pendente("ocupado", caminho)
-            if f"/{arquivos.PASTA_CONFERIR_XML}/" in caminho:  # versões que só a coleta viu: vão à conferência, nunca à pasta
+            if _em_conferir(caminho):  # versões que só a coleta viu: vão à conferência, nunca à pasta
                 fora.add(caminho)
                 if dados is not None:
                     copias.append((servico, caminho, dados))
@@ -215,6 +219,9 @@ class PublicadorPasta:
                     do_servico.setdefault(tipo, []).append(nome)
                     fora.add(caminho)
             lidos.append((lido, caminho))
+        vieram = {i for lido, _ in lidos for i in (*lido.itens, *lido.divergentes)}
+        # do que já estava no servidor, só a dúvida sobre nota que o mês tem: a que só veio em pedido cancelado não entra na conta
+        versoes_da_coleta = [(copia, c) for copia, c in versoes_da_coleta if c in do_pedido or vieram & {*copia.itens}]
         self._reencontradas(mes, [*lidos, *versoes_da_coleta])
         self._decidir(mes, lidos, tarefa, documentos, avisos, incompletos, versoes_da_coleta)
         self._convergir(mes)
@@ -243,7 +250,7 @@ class PublicadorPasta:
                 if servico.startswith("cte"):
                     achados += [(servico, a) for d in arquivos._pastas_do_tipo(pasta, nome) if (d / arquivos.PASTA_PDF).is_dir()
                                 for a in arquivos._arquivos_salvos(d / arquivos.PASTA_PDF)]
-                for chave in arquivos._chaves_em_conferencia(pasta, nome):  # a outra versão da nota só existe aqui
+                for chave in sorted(arquivos.chaves_destacadas(empresa, pasta, nome, competencia)):  # a outra versão da nota só existe aqui
                     copias = empresa / arquivos.PASTA_CONFERIR_XML / pasta.name / chave
                     achados += [(servico, a) for a in sorted(copias.glob("*.xml")) if a.is_file() and not a.is_symlink()]
             elif (pasta / nome).is_dir():
@@ -252,7 +259,8 @@ class PublicadorPasta:
         saida, do_pedido = [], {caminho for _, caminho, _ in recebidos}
         for servico, a in achados:
             caminho, md5 = a.relative_to(self.raiz).as_posix(), _md5(a.read_bytes())
-            if caminho not in do_pedido and f"{caminho}|{md5}" not in mes.d["cancelados"]:
+            # a versão vista por um pedido cancelado não entra na pasta, mas a dúvida sobre a nota continua
+            if caminho not in do_pedido and (_em_conferir(caminho) or f"{caminho}|{md5}" not in mes.d["cancelados"]):
                 saida.append((servico, caminho, md5))
         return saida
 
@@ -443,7 +451,7 @@ class PublicadorPasta:
             vieram |= {f"doc:dacte:{i[5:]}" for lido in todos for i in (*lido.itens, *lido.divergentes) if i in abertas}
             apagados = self._apagados(mes, [a for a in publicadas if vieram & {i["id"] for i in a["itens"]}])
             # entregue nesta mesma coleta, antes do fim dela: quem já importou e tirou da pasta não pediu de novo
-            apagados -= {a["id"] for a in atuais.values() if a.get("coleta") == tentativa}
+            apagados -= {a["id"] for a in publicadas if a.get("coleta") == tentativa}
             vistas_na_coleta = [lido for lido, _ in copias]
             em_conferencia = selecao.em_conflito([*todos, *vistas_na_coleta], abertas) | {i for i, c in abertas.items() if c.vale is None}
             volta = {p: self._como_volta(mes, p, a, todos, abertas, em_conferencia) for p, a in atuais.items() if a["id"] in apagados}
@@ -638,6 +646,8 @@ class PublicadorPasta:
         dono = next((b for b in mes.no_estado("publicada", "criar") if any(i["id"] == nota for i in b["itens"])), None)
         pdf = dono and self._pdf(mes, next(Item(**i) for i in dono["itens"] if i["id"] == nota), dono["caminho"], dono["origem"], dono["servico"])
         novo = {"md5": _md5(pdf), "tamanho": len(pdf), "origem": hashlib.sha256(pdf).hexdigest()} if pdf else {}
+        if pdf:  # antes da troca: se a resposta do envio se perder, a passada seguinte manda este mesmo, e não um segundo
+            self._separar(mes, novo["md5"], pdf)
         if not mes.rpc("xml_publicacao_pdf_refeito", p_id=a["id"], p_md5_antigo=a["md5"], p_novo=novo or None):
             raise Pendente("ocupado")
         a.update(novo)

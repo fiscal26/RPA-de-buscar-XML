@@ -740,16 +740,19 @@ def _provas_cancelamento(pasta_mes: Path, nome_tipo: str, competencia: str,
     return eventos
 
 
-def _versoes_ja_destacadas(empresa: Path, pasta_mes: Path, nome_tipo: str, competencia: str):
-    """Mantém chaves confirmadas em conferência mesmo após falha na gravação das cópias."""
+def chaves_destacadas(empresa: Path, pasta_mes: Path, nome_tipo: str, competencia: str) -> set[str]:
+    """As notas em conferência, pelo registro interno e pelo aviso: um vale quando a gravação do outro falhou."""
     try:
         aviso = arquivo_validado(empresa, AVISO_CONFERENCIA_XML).read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError):
         aviso = ""
     linha = re.escape(f"Competência {competencia} · {nome_tipo} · chave ")
-    chaves = _chaves_em_conferencia(pasta_mes, nome_tipo)
-    chaves.update(re.findall(rf"^{linha}([0-9]{{44}})$", aviso, re.MULTILINE))
-    pendencias = {chave: {} for chave in sorted(chaves)}
+    return _chaves_em_conferencia(pasta_mes, nome_tipo) | set(re.findall(rf"^{linha}([0-9]{{44}})$", aviso, re.MULTILINE))
+
+
+def _versoes_ja_destacadas(empresa: Path, pasta_mes: Path, nome_tipo: str, competencia: str):
+    """Mantém chaves confirmadas em conferência mesmo após falha na gravação das cópias."""
+    pendencias = {chave: {} for chave in sorted(chaves_destacadas(empresa, pasta_mes, nome_tipo, competencia))}
     for chave, versoes in pendencias.items():
         try:
             pasta = subpasta_existente_validada(empresa, PASTA_CONFERIR_XML, pasta_mes.name, chave)

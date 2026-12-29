@@ -2267,7 +2267,9 @@ class Robo:
             prontos = self._a_antecipar(tarefa, resultado)
             # ainda não chegou ao Drive: "Concluído" só depois. A cópia não muda `parcial`, de que a suspensão depende
             detalhes = {tipo: {**d, "situacao": "aguardando_drive"} if d.get("situacao") == "concluido" and (tipo in prontos or da_entrega and tipo in TIPO_TELA)
-                        else d for tipo, d in resultado.detalhes.items()}
+                        else dict(d) for tipo, d in resultado.detalhes.items()}
+            for tipo in prontos:  # aponta nomes do acervo, que não são os da pasta
+                detalhes[tipo].pop("importacao_xml", None)
             aceito = self.portal.atualizar_tarefa_reservada(tarefa, {"mensagem": resultado.mensagem[:500], "detalhes": detalhes})
             if aceito and prontos:  # nesta ordem: o "Concluído" da antecipação não pode ser sobrescrito
                 da_entrega.antecipar(tarefa, prontos)
