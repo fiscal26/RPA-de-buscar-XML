@@ -435,9 +435,10 @@ class PublicadorPasta:
         abertos = {} if recalculo else {lido.sha256: lido for lido, _ in lidos}  # no recálculo, cada um só tem a nota escolhida
         conferencias: dict[str, list[dict]] = {}
         for lido, caminho in lidos:
-            donos = {(item.id, item.versao): p for p in publicados for item in p.itens}
+            antes_dele = publicados
             decisao = selecao.receber(publicados, lido, abertas)
             publicados = decisao.publicados
+            donos = {(item.id, item.versao): p for p in antes_dele for item in p.itens} if decisao.em_conferencia else {}
             for i, vistas in decisao.em_conferencia.items():
                 abertas[i] = Conferencia(vistas)
                 for v in vistas:
@@ -464,9 +465,11 @@ class PublicadorPasta:
         docs_novos = self._documentos(mes, vivos, documentos, antes, publicados, abertas, avisos, ausentes,
                                       lambda i: self._gerar_dacte(mes, i, publicados, fontes))
         docs_ficam = [vivos[i] for i, d in docs_novos.items() if i in vivos and (d is None or vivos[i]["origem"] == d.sha256)]
-        docs_novos = [d for i, d in docs_novos.items() if d and docs.get(i) not in docs_ficam]
+        ids_dos_docs = {a["id"] for a in docs_ficam}
+        docs_novos = [d for i, d in docs_novos.items() if d and (i not in docs or docs[i]["id"] not in ids_dos_docs)]
         ficam += docs_ficam
-        saem = [a for a in publicadas if a not in ficam]
+        ids_que_ficam = {a["id"] for a in ficam}
+        saem = [a for a in publicadas if a["id"] not in ids_que_ficam]
         if (not (recalculo or novos or docs_novos or saem or conferencias)
                 and (ausentes, avisos) == (mes.d["ausentes"], mes.d["avisos"])):
             return None

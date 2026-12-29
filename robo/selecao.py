@@ -308,8 +308,9 @@ def receber(publicados: Sequence[Publicado], novo: Lido, conferencias: Mapping[s
         i for i, (publicado, _) in na_pasta.items()
         if i.startswith("nota:") and publicado.servico == novo.servico and i not in novo.itens and i not in novo.divergentes))
 
-    cobertos = [p for p in publicados if all(relacao.get(item.id) in ("igual", "melhor") for item in p.itens)]
-    restantes = [p for p in publicados if p not in cobertos]
+    cobertos, restantes = [], []
+    for p in publicados:
+        (cobertos if all(relacao.get(item.id) in ("igual", "melhor") for item in p.itens) else restantes).append(p)
     ha_ganho = any(r in ("novo", "melhor") for r in relacao.values())
     colide = any(item.id in novo.itens for p in restantes for item in p.itens)
     if not ha_ganho and (len(cobertos) < 2 or colide or not novo.limpo):
@@ -318,7 +319,8 @@ def receber(publicados: Sequence[Publicado], novo: Lido, conferencias: Mapping[s
         final = [*restantes, Publicado(novo.sha256, novo.servico, False, tuple(novo.itens.values()))]
     else:
         final = _completar_com_soltos(publicados, novo, itens, relacao)
-    decisao = Decisao(tuple(final), tuple(p for p in publicados if p not in final), conferencia, ausentes)
+    ficam = set(final)  # o monitor traz uma nota por arquivo: são milhares no mês
+    decisao = Decisao(tuple(final), tuple(p for p in publicados if p not in ficam), conferencia, ausentes)
     _conferir(publicados, decisao, abertas)
     return decisao
 

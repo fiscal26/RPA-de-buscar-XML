@@ -3,6 +3,7 @@ Cada caso monta a pasta com os bytes reais e conta as chaves abrindo os arquivos
 import gzip
 import io
 import random
+import time
 import zipfile
 from collections import Counter
 
@@ -385,3 +386,15 @@ def test_conferencia_de_versoes_que_vieram_juntas_mostra_tambem_a_que_ja_estava_
     p = Pasta().chega(z(n(1))).chega(z(n(1, 200), n(1, 300)))
     [vistas] = p.decisao.em_conferencia.values()
     assert len(vistas) == 3 and p.numeros() == [1]
+
+
+def test_mes_com_milhares_de_notas_soltas_ainda_e_calculado_na_hora():
+    """O monitor traz uma nota por arquivo. Com buscas em lista, estas 50 levavam 15 segundos."""
+    def solta(n):
+        item = s.Item(f"nota:{n:044d}", f"{n:064x}", s.MONTADO, "100", "2026-09-10")
+        return s.Lido(f"{n:064x}", "nfce", {item.id: item}, {}, {}, 0, 0, ())
+    publicados = tuple(s.Publicado(x.sha256, x.servico, False, tuple(x.itens.values())) for x in map(solta, range(3000)))
+    inicio = time.process_time()
+    for n in range(3000, 3050):
+        publicados = s.receber(publicados, solta(n)).publicados
+    assert len(publicados) == 3050 and time.process_time() - inicio < 5
