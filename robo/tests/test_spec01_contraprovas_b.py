@@ -360,6 +360,9 @@ def test_unidade_do_timer_com_conflito_imutavel_em_outro_escritorio_ainda_entreg
         if "drive_regravados.py" in comando:  # Spec 03: nada foi regravado neste cenário; test_spec03_regravados.py cobre
             assert comando.startswith("-"), "uma falha aqui não pode impedir o envio dos arquivos novos"
             continue
+        if "copia_drive.py" in comando:  # Spec 04: só anota o resultado; test_spec04_copia_drive.py cobre
+            assert comando.startswith("-"), "não saber o resultado não pode impedir o envio"
+            continue
         tipo = ("mkdir" if "mkdir -p" in comando else "exclusoes" if "--exclusoes-copia" in comando
                 else "reativados" if "--reativados" in comando else "copia" if "/usr/bin/rclone copy" in comando else None)
         assert tipo, f"passo da unidade sem emulação: {comando}"

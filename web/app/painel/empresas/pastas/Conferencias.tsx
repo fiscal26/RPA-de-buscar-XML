@@ -41,7 +41,7 @@ function Cartao({ c, admin }: { c: Conferencia; admin: boolean }) {
           {linha("Arquivo de origem", (v) => v.arquivo)}
           {linha("Na pasta do Drive", (v) => (v.versao === c.na_pasta ? "Sim" : "Não"))}
           {c.pode_escolher && <tr><th scope="row">Escolha</th>{c.versoes.map((v, i) => <td key={v.versao}>
-            {v.indisponivel && v.versao !== c.vale ? "O arquivo desta versão não está mais no servidor."
+            {v.indisponivel && v.versao !== c.vale ? "Faltam arquivos no servidor para usar esta versão. Peça a competência de novo."
               : <Escolher c={c} versao={v.versao} nome={`Versão ${i + 1}`} nota={titulo} />}</td>)}</tr>}
         </tbody>
       </table>

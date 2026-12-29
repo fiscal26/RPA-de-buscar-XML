@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import copia_drive
 import drive_pdfs
 import drive_regravados
 import suspensos
@@ -158,6 +159,13 @@ def _executar_unidade(raiz: Path, destino: Path, exclusoes: Path) -> tuple[bool,
             assert not ignora, "PO-78-30 exige consulta bem-sucedida"
             assert suspensos.suspensos_para_copia(raiz) is not None
             codigo = 0
+        elif "copia_drive.py" in comando:  # Spec 04: anota o resultado
+            assert ignora, "não saber o resultado não pode impedir o envio"
+            registro, codigo = raiz.parent / "drive.log", 0
+            if diretiva == "ExecStartPre":
+                copia_drive.inicio(raiz, registro)
+            else:
+                copia_drive.fim(raiz, registro, "exit-code" if falhou else "success")
         elif "--exclusoes-copia" in comando:
             drive_pdfs.escrever_exclusoes_copia(raiz, exclusoes)
             codigo = 0

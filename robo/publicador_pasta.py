@@ -5,12 +5,14 @@ passo pergunta ao Drive como o arquivo está e só então age. Por isso, repetir
 ponto, chega ao mesmo resultado. Só se mexe no que o banco registra como nosso e está como o deixamos."""
 from __future__ import annotations
 
+import dataclasses
 import glob
 import hashlib
+import itertools
 import logging
 import shutil
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
@@ -36,7 +38,7 @@ _TODOS = ["nfe_saida", "nfe_entrada", "nfce", "cte_rem", "cte_dest"]
 
 
 class Pendente(Exception):
-    """A pasta não terminou agora. `motivo`: ocupado, sem_pasta, nfse_codigo, original_ausente ou drive."""
+    """A pasta não terminou agora. `motivo`: ocupado, sem_pasta, nfse_codigo, original_ausente, destino_ausente ou drive."""
 
     def __init__(self, motivo: str, detalhe: str = ""):
         super().__init__(detalhe or motivo)
@@ -87,6 +89,10 @@ def _documento(servico: str, caminho: str, dados: bytes) -> Documento:
 def _versao(item: Item, origem: str, caminho: str, servico: str) -> dict:
     """A versão como o banco guarda na conferência, com o original de onde ela sai."""
     return {**asdict(item), "versao": item.versao, "origem": origem, "caminho": caminho, "servico": servico}
+
+
+class _ZipPreso(Exception):
+    """A escolha tiraria do lugar um ZIP que não pode mais ser aberto: fica para quando o mês for pedido de novo."""
 
 
 class _Mes:
@@ -206,6 +212,8 @@ class PublicadorPasta:
         # nota que tem conferência, aberta ou decidida: a versão que não está na pasta só existe neste arquivo
         fora |= {caminho for lido, caminho in lidos for i in (*lido.itens.values(), *(v for vs in lido.divergentes.values() for v in vs))
                  if i.id in mes.d["conferencias"] and i not in versoes}
+        presas = {i for a in mes.d["avisos"].values() for i in a.get("presas", ())}
+        fora |= {caminho for lido, caminho in lidos if presas & {*lido.itens, *lido.divergentes}}
         fora |= {d.caminho for d in documentos if (d.id, d.sha256) not in na_pasta}
         return {c: {"estado": "ausente" if c in sumiram else "so_na_vps" if c in fora else "confirmada", "md5": sorted(md5s[c])}
                 for c in do_pedido}
@@ -331,9 +339,16 @@ class PublicadorPasta:
     def _aplicar_escolhas(self, mes: _Mes) -> None:
         for _ in range(3):  # o banco dá por aplicadas todas as que houver: a que chegar no meio do cálculo entra na conta seguinte
             lidos = self._escolhidas(mes)
-            if not lidos or self._tentar(mes, lidos, None):
-                self._convergir(mes)
-                return
+            try:
+                if not lidos or self._tentar(mes, lidos, None):
+                    self._convergir(mes)
+                    return
+            except _ZipPreso as preso:
+                for i in preso.args[0]:
+                    log.warning("A versão escolhida de %s está à espera: o ZIP em que a nota está não abre mais.", i)
+                    mes.rpc("xml_pasta_versao_perdida", p_pasta=mes.d["pasta_id"], p_competencia=mes.competencia, p_item=i,
+                            p_versao=mes.d["conferencias"][i]["vale"])
+                mes.ler()
         raise Pendente("ocupado")
 
     def _reencontradas(self, mes: _Mes, lidos: list[tuple[Lido, str]]) -> None:
@@ -434,9 +449,15 @@ class PublicadorPasta:
         fontes = {p.origem: a["caminho"] for p, a in atuais.items()} | {lido.sha256: caminho for lido, caminho in lidos}
         abertos = {} if recalculo else {lido.sha256: lido for lido, _ in lidos}  # no recálculo, cada um só tem a nota escolhida
         conferencias: dict[str, list[dict]] = {}
+        presas: dict[str, set[str]] = {}
+        chegaram = [lido for lido, _ in lidos]
         for lido, caminho in lidos:
             antes_dele = publicados
-            decisao = selecao.receber(publicados, lido, abertas)
+            decisao, presos = self._receber(mes, publicados, lido, abertas, () if recalculo else chegaram, fontes, abertos)
+            if presos and recalculo:
+                raise _ZipPreso(presos)
+            if presos:
+                presas.setdefault(lido.servico, set()).update(presos)
             publicados = decisao.publicados
             donos = {(item.id, item.versao): p for p in antes_dele for item in p.itens} if decisao.em_conferencia else {}
             for i, vistas in decisao.em_conferencia.items():
@@ -458,6 +479,7 @@ class PublicadorPasta:
                 ausentes[servico] = len(faltam)
 
         avisos = {servico: a for servico, a in {**mes.d["avisos"], **avisos}.items() if a}
+        avisos |= {servico: {**avisos.get(servico, {}), "presas": sorted(ids)} for servico, ids in presas.items()}
         ficam = [atuais[p] for p in publicados if p in atuais and atuais[p]["id"] not in apagados]
         novos = [p for p in publicados if p not in atuais or atuais[p]["id"] in apagados]
         antes = {i.id: i for p in atuais for i in p.itens}
@@ -480,6 +502,55 @@ class PublicadorPasta:
             linha["drive_id"] = id_  # o banco usa o do arquivo antigo quando há troca
         return {"p_arquivos": [{"id": a["id"]} for a in ficam] + entram, "p_conferencias": conferencias, "p_ausentes": ausentes,
                 "p_sem_original": sem_original, "p_avisos": avisos}
+
+    def _receber(self, mes: _Mes, publicados: Sequence[Publicado], lido: Lido, abertas: dict[str, Conferencia], chegaram: Sequence[Lido],
+                 fontes: dict[str, str], abertos: dict[str, Lido]) -> tuple[selecao.Decisao, set[str]]:
+        """`selecao.receber`, sem desfazer ZIP de que não dá para tirar as notas: perdido no servidor e alterado no Drive. A nota igual
+        que está em outro arquivo, do pedido ou do servidor, serve. Se faltar alguma, o ZIP fica, e só as que o desfariam esperam: são as devolvidas."""
+        presos: set[str] = set()
+        while True:
+            decisao = selecao.receber(publicados, lido, abertas)
+            inteiros, trocas, faltam = {p.origem: p for p in publicados if not p.solto}, {}, []
+            for p in decisao.publicados:
+                if not p.solto or p in publicados or p.origem not in inteiros or self._abre(mes, inteiros[p.origem], fontes, abertos):
+                    continue
+                item, = p.itens
+                outro = next((o for o in itertools.chain(chegaram, self._do_mes(mes, inteiros[p.origem], fontes, abertos)) if item.id in o.itens
+                              and selecao.comparar(item, o.itens[item.id], abertas.get(item.id)) == "igual"), None)
+                if outro:
+                    trocas[p] = Publicado(outro.sha256, outro.servico, True, (outro.itens[item.id],))
+                else:
+                    faltam.append(inteiros[p.origem])
+            if not faltam:
+                return dataclasses.replace(decisao, publicados=tuple(trocas.get(p, p) for p in decisao.publicados)), presos
+            ficam = {i.id for p in decisao.publicados for i in p.itens if p.origem == lido.sha256}
+            novos = ficam & {i.id for p in faltam for i in p.itens}
+            presos |= novos
+            lido = dataclasses.replace(lido, de_fora=lido.de_fora + 1, itens={i: v for i, v in lido.itens.items() if i not in novos},
+                                       divergentes={i: v for i, v in lido.divergentes.items() if i not in novos})
+
+    def _do_mes(self, mes: _Mes, p: Publicado, fontes: dict[str, str], abertos: dict[str, Lido]) -> Iterator[Lido]:
+        """Os outros arquivos do mês no servidor, abertos um a um."""
+        pasta = self.raiz.joinpath(*PurePosixPath(fontes[p.origem]).parts[:6])
+        for arquivo in sorted(pasta.rglob("*")) if pasta.is_dir() else ():
+            if arquivo.suffix.lower() not in (".zip", ".gz", ".xml") or arquivo.is_symlink() or not arquivo.is_file():
+                continue
+            dados, caminho = arquivo.read_bytes(), arquivo.relative_to(self.raiz).as_posix()
+            sha = hashlib.sha256(dados).hexdigest()
+            try:
+                abertos[sha] = abertos.get(sha) or self._reabrir(mes, dados, caminho, p.servico)
+            except selecao.Ilegivel:
+                continue
+            fontes.setdefault(sha, caminho)
+            yield abertos[sha]
+
+    def _abre(self, mes: _Mes, p: Publicado, fontes: dict[str, str], abertos: dict[str, Lido]) -> bool:
+        if p.origem not in abertos:
+            try:
+                abertos[p.origem] = self._reabrir(mes, self._original(mes, fontes[p.origem], p.origem), fontes[p.origem], p.servico)
+            except Pendente:
+                return False
+        return True
 
     def _com_campos(self, mes: _Mes, versoes: list[dict], abertos: dict[str, Lido]) -> list[dict]:
         """As versões com os campos em que diferem, para quem vai escolher. Só se calcula quando chega versão nova."""
@@ -534,12 +605,29 @@ class PublicadorPasta:
     def _gerar_dacte(self, mes: _Mes, nota: Item, publicados: Sequence[Publicado], fontes: dict[str, str]) -> Documento | None:
         """O PDF da versão que está na pasta. Nulo: o XML não está ao alcance ou a biblioteca não o desenha."""
         dono = next(p for p in publicados if nota in p.itens)
+        pdf = self._pdf(mes, nota, fontes[dono.origem], dono.origem, dono.servico)
+        return _documento(dono.servico, f"{arquivos.PASTA_PDF}/{nota.id[5:]}.pdf", pdf) if pdf else None
+
+    def _pdf(self, mes: _Mes, nota: Item, caminho: str, origem: str, servico: str) -> bytes | None:
         try:
-            dados = self._original(mes, fontes[dono.origem], dono.origem)
+            dados = self._original(mes, caminho, origem)
         except Pendente:
             return None
-        pdf = pdf_fiscal.gerar(self._reabrir(mes, dados, fontes[dono.origem], dono.servico).xml(nota), "57")
-        return _documento(dono.servico, f"{arquivos.PASTA_PDF}/{nota.id[5:]}.pdf", pdf) if pdf else None
+        return pdf_fiscal.gerar(self._reabrir(mes, dados, caminho, servico).xml(nota), "57")
+
+    def _refazer_pdf(self, mes: _Mes, a: dict) -> bytes | None:
+        """O PDF do CT-e que se perdeu entre a decisão e o envio. Gerado de novo, os bytes são outros, e o banco passa a esperar
+        estes. Nulo: sem o XML não há PDF, e a decisão seguinte o conta como ausente no aviso."""
+        nota = f"nota:{a['itens'][0]['id'][10:]}"
+        dono = next((b for b in mes.no_estado("publicada", "criar") if any(i["id"] == nota for i in b["itens"])), None)
+        pdf = dono and self._pdf(mes, next(Item(**i) for i in dono["itens"] if i["id"] == nota), dono["caminho"], dono["origem"], dono["servico"])
+        novo = {"md5": _md5(pdf), "tamanho": len(pdf), "origem": hashlib.sha256(pdf).hexdigest()} if pdf else {}
+        if pdf:
+            self._separar(mes, novo["md5"], pdf)
+        if not mes.rpc("xml_publicacao_pdf_refeito", p_id=a["id"], p_md5_antigo=a["md5"], p_novo=novo or None):
+            raise Pendente("ocupado")
+        a.update(novo)
+        return pdf or None
 
     def _linha_do_documento(self, mes: _Mes, d: Documento, antigo: dict | None) -> dict:
         md5 = _md5(d.dados)
@@ -662,7 +750,13 @@ class PublicadorPasta:
                 if not mes.rpc("xml_publicacao_confirmar", p_id=a["id"], p_md5=visto["md5"]):
                     raise Pendente("ocupado")
                 return
-            dados = self._bytes(mes, a)
+            try:
+                dados = self._bytes(mes, a)
+            except Pendente:
+                if not a["itens"][0]["id"].startswith("doc:dacte:"):
+                    raise
+                if (dados := self._refazer_pdf(mes, a)) is None:
+                    return
             if visto is None and antigo is None and not usado:
                 self._autorizar(mes, a)
                 visto = self.drive.criar(a["drive_id"], a["nome"], pasta, dados)
