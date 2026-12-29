@@ -42,6 +42,8 @@ AGUARDANDO_DANFE = 'Entrega pendente: o Drive ainda precisa reconciliar o conjun
 LOCAL_MUDOU = 'Entrega pendente: um arquivo salvo foi alterado ou apagado antes do envio. Peça a coleta desta competência de novo.'
 LOCAL_MUDOU_NFSE = 'Entrega pendente: um arquivo da NFS-e de {0} foi alterado ou apagado no servidor antes do envio. Peça a NFS-e de {0} de novo.'
 DESTINO_MUDOU = 'O destino do Drive mudou durante a entrega.'
+SEM_DESTINO = ('Entrega pendente: a pasta do Google Drive ainda não foi configurada pela LotiVisse. Os arquivos já foram coletados e '
+               'seguem assim que ela for configurada.')
 SUPERADO = 'O conjunto de DANFEs desta execução foi substituído. Consulte a entrega mais recente da competência.'
 TIPOS_NFE = {'nfe_saida': 'NF-e Saida', 'nfe_entrada': 'NF-e Entrada'}
 
@@ -137,6 +139,8 @@ class EntregaDrive:
         self.diagnostico = criar_subpasta_validada(self.raiz, '_diagnostico')
         self.fila = criar_subpasta_validada(self.diagnostico, 'entregas-atf')
         self.suspensas = criar_subpasta_validada(self.fila, 'suspensas')
+        # Pedidos feitos sem destino configurado. O robô antigo não olha esta pasta: ele os encerraria com erro.
+        self.sem_destino = criar_subpasta_validada(self.diagnostico, 'entregas-sem-destino')
         # Pedidos já no registro de entrega do banco (PO-78-31). O robô antigo não olha esta pasta.
         self.registradas = criar_subpasta_validada(self.diagnostico, 'entregas-v2')
         self.pasta: PublicadorPasta | None = None  # entrega pela pasta do escritório (Spec 03), criada com o banco
@@ -151,18 +155,32 @@ class EntregaDrive:
         pedido = {'tarefa': {'id': str(UUID(tarefa['id'])), 'tentativa_id': tentativa},
                   'escopo': _escopo_tarefa(tarefa), 'destino': self.destino, 'campos': campos, 'arquivos': arquivos,
                   **({'gravados': gravados} if gravados else {}), **({'nfse': asdict(nfse)} if nfse else {})}
-        gravar_json_atomico(arquivo_validado(self.fila, f'{tentativa}.json'), pedido)
+        gravar_json_atomico(arquivo_validado(self._entrada(self.destino), f'{tentativa}.json'), pedido)
+
+    def _entrada(self, destino: str) -> Path:
+        return self.fila if destino else self.sem_destino
+
+    def _na_entrada(self, nome: str) -> Path:
+        guardado = arquivo_validado(self.sem_destino, nome)
+        return guardado if guardado.exists() else arquivo_validado(self.fila, nome)
+
+    def _ler_pedido(self, caminho: Path) -> dict:
+        """O pedido feito sem destino passa a ter o primeiro que foi configurado, gravado antes de qualquer envio."""
+        pedido = json.loads(caminho.read_text(encoding='utf-8'))
+        if self.destino and pedido['destino'] == '':
+            pedido['destino'] = self.destino
+            gravar_json_atomico(caminho, pedido)
+        return pedido
 
     def retomar(self, tarefa: dict, contexto) -> bool:
         """Vincula os arquivos já coletados à nova reserva da mesma tarefa."""
         tarefa_id = str(UUID(tarefa['id']))
         tentativa = str(UUID(tarefa['tentativa_id']))
-        nova = arquivo_validado(self.fila, f'{tentativa}.json')
-        if nova.exists():
+        if self._na_entrada(f'{tentativa}.json').exists():
             return True
-        nomes = {caminho.name for pasta in (self.fila, self.suspensas) for caminho in pasta.glob('*.json')}
+        nomes = {caminho.name for pasta in (self.fila, self.sem_destino, self.suspensas) for caminho in pasta.glob('*.json')}
         for nome in sorted(nomes):
-            ativa = arquivo_validado(self.fila, nome)
+            ativa = self._na_entrada(nome)
             suspensa = arquivo_validado(self.suspensas, nome)
             for caminho in (ativa, suspensa):
                 try:
@@ -193,11 +211,12 @@ class EntregaDrive:
                                         for rel in lote))
             else:
                 mesmos_dados = escopo == _escopo_tarefa(tarefa)
-            if not mesmos_dados or pedido['destino'] != self.destino:
+            if not mesmos_dados or self.destino and pedido['destino'] not in ('', self.destino):
                 raise ValueError('O pedido anterior pertence a outro contexto de entrega.')
             pedido['tarefa']['tentativa_id'] = tentativa
             pedido['escopo'] = _escopo_tarefa(tarefa)
-            gravar_json_atomico(nova, pedido)
+            pedido['destino'] = pedido['destino'] or self.destino
+            gravar_json_atomico(arquivo_validado(self._entrada(pedido['destino']), f'{tentativa}.json'), pedido)
             ativa.unlink(missing_ok=True)
             suspensa.unlink(missing_ok=True)
             return True
@@ -233,15 +252,18 @@ class EntregaDrive:
         """Uma passada. Com `banco` (registro de entrega), cada pedido local vai primeiro ao banco, o que libera a coleta
         seguinte do escritório, e só depois ao Drive. Banco sem o registro: fluxo anterior."""
         self._motivo = motivo
+        if not self.destino and (destino := destino_configurado()):
+            self.destino = destino
+            self._espera.clear()
         if banco is not None and time.monotonic() >= self._suspensas_em:
             self._recuperar_suspensas()
-        for caminho in sorted(self.fila.glob('*.json')):
+        for caminho in sorted([*self.fila.glob('*.json'), *self.sem_destino.glob('*.json')]):
             try:
                 if banco is not None and self.levar_ao_banco(caminho.name, banco):
                     continue
                 if 'nfse' in json.loads(caminho.read_text(encoding='utf-8')):
                     continue  # só existe com o registro no banco: espera por ele
-                self._processar_pedido(arquivo_validado(self.fila, caminho.name), atualizar)
+                self._processar_pedido(self._na_entrada(caminho.name), atualizar)
             except Exception:
                 log.exception('Falha ao processar a entrega ATF %s.', caminho.name)
         if banco is None:
@@ -252,7 +274,10 @@ class EntregaDrive:
                 continue
             try:
                 caminho = arquivo_validado(self.registradas, caminho.name)
-                pedido = json.loads(caminho.read_text(encoding='utf-8'))
+                pedido = self._ler_pedido(caminho)
+                if not self.destino:
+                    self._adiar(caminho, pedido['tarefa'], SEM_DESTINO, banco)
+                    continue
                 if 'nfse' in pedido:
                     if self._entregar_nfse(caminho, pedido, banco, consulta=False):
                         consultas.append((caminho, pedido))
@@ -271,7 +296,8 @@ class EntregaDrive:
                 self._entregar_nfse(caminho, pedido, banco, consulta=True)
             except Exception:
                 log.exception('Falha ao processar a entrega registrada %s.', caminho.name)
-
+        if not self.destino:
+            return
         try:
             self._pasta(banco).retomar()  # mudança pela metade e versões que a LotiVisse escolheu
         except Exception as erro:
@@ -377,12 +403,12 @@ class EntregaDrive:
     def levar_ao_banco(self, nome: str, banco) -> bool:
         """Registra o pedido no banco e o passa para a fila registrada. False: o pedido segue pelo fluxo anterior.
         Repetir é seguro: se o robô cair entre o banco e a mudança de pasta, o banco devolve o mesmo resultado."""
-        caminho = arquivo_validado(self.fila, nome)
+        caminho = self._na_entrada(nome)
         try:
-            pedido = json.loads(caminho.read_text(encoding='utf-8'))
+            pedido = self._ler_pedido(caminho)
         except FileNotFoundError:
             return True  # outra passada já o levou
-        if pedido['destino'] != self.destino and 'nfse' not in pedido:
+        if self.destino and pedido['destino'] != self.destino and 'nfse' not in pedido:
             return False
         if pedido.get('gravados') and banco.entrega_rota(pedido['tarefa']):
             pedido['arquivos'] = pedido.pop('gravados')
@@ -487,14 +513,13 @@ class EntregaDrive:
         # A cópia periódica e o envio por tarefa não podem criar o mesmo nome simultaneamente.
         try:
             with trava_exclusiva(self.diagnostico / TRAVA_PUBLICACAO):
-                pedido = json.loads(caminho.read_text(encoding='utf-8'))
-                self._enviar(pedido, caminho, atualizar)
+                self._enviar(self._ler_pedido(caminho), caminho, atualizar)
         except (ArmazenamentoOcupado, FileNotFoundError):
             return
 
     def _enviar(self, pedido, caminho, atualizar):
         tarefa, campos, arquivos = pedido['tarefa'], pedido['campos'], pedido['arquivos']
-        if pedido['destino'] != self.destino:
+        if self.destino and pedido['destino'] != self.destino:
             log.warning('Destino da entrega %s mudou. Confira o destino antes de reenviar.', tarefa['id'])
             falha = deepcopy(campos)
             falha.update(status='erro', mensagem=DESTINO_MUDOU)
@@ -506,11 +531,13 @@ class EntregaDrive:
                 self._suspender(caminho)
             return
         pendente = {k: deepcopy(v) for k, v in campos.items() if k != 'status'}
-        pendente['mensagem'] = AGUARDANDO
+        pendente['mensagem'] = AGUARDANDO if self.destino else SEM_DESTINO
         for tipo in arquivos:
-            pendente['detalhes'][tipo].update(situacao='aguardando_drive', mensagem=AGUARDANDO)
+            pendente['detalhes'][tipo].update(situacao='aguardando_drive', mensagem=pendente['mensagem'])
         if not atualizar(tarefa, pendente):
             self._suspender(caminho)
+            return
+        if not self.destino:
             return
         try:
             superados = []
@@ -555,6 +582,8 @@ class EntregaDrive:
             self._suspender(caminho)
 
     def _publicar(self, relativo: str, esperado: str, tipo_nfe: str | None) -> None:
+        if not self.destino:  # o endereço viraria uma pasta do próprio servidor, e a entrega falsa seria confirmada
+            raise ValueError('Envio sem destino configurado.')
         partes = PurePosixPath(relativo).parts
         if (tipo_nfe and drive_pdfs.AGRUPADO_NFE_ATF and len(partes) >= 4 and partes[-1].endswith('.pdf')
                 and partes[-2] == 'PDF'):

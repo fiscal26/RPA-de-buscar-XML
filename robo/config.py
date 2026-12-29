@@ -75,6 +75,9 @@ PADRAO = {
         # Onde os arquivos ficam. Vazio = pasta Documentos deste computador / RPA XML LotiVisse
         # ATF e NFS-e usam Arquivos por empresa v2/<contexto>/<origem>/<documento>/...
         "destino": "",
+        # Verdadeiro só no robô que guarda os arquivos no próprio computador e não tem Google Drive: o pedido termina sem entrega.
+        # Falso, sem a pasta do Drive configurada, o pedido espera (Spec 04).
+        "so_neste_computador": False,
         # Gravador/fluxos ainda não integrados. No ATF, diagnóstico é sempre por contexto e execução.
         "diagnostico": "",
         # Compatibilidade do Monitor Fiscal nesta etapa. ATF e NFS-e usam sempre UUID do escritório.
@@ -363,4 +366,6 @@ def carregar(*, preparar_pastas: bool = True) -> dict:
     if formato not in ("MMAAAA", "AAAA-MM"):
         raise ConfigInvalida(f'"pastas" > "formato_competencia" no config.json aceita MMAAAA ou AAAA-MM (veio: {formato}).')
     cfg["pastas"]["formato_competencia"] = formato
+    if not isinstance(cfg["pastas"].get("so_neste_computador"), bool):
+        raise ConfigInvalida('"pastas" > "so_neste_computador" no config.json aceita true ou false, sem aspas.')
     return cfg

@@ -1451,7 +1451,11 @@ class Robo:
         self.nome = p["nome_robo"] or socket.gethostname()
         self.executor = Executor(cfg, p["segundos_assistido"])
         destino_drive = entrega_drive.destino_configurado()
-        self.entrega_drive = entrega_drive.EntregaDrive(cfg["pastas"]["destino"], destino_drive) if destino_drive else None
+        so_aqui = cfg["pastas"].get("so_neste_computador", False)
+        if so_aqui and destino_drive:
+            sys.exit("Este robô tem uma pasta do Google Drive configurada. Tire 'pastas.so_neste_computador' do config.json.")
+        # sem destino, os pedidos esperam a configuração: só o robô que declara guardar tudo no próprio computador conclui sem entregar
+        self.entrega_drive = None if so_aqui else entrega_drive.EntregaDrive(cfg["pastas"]["destino"], destino_drive)
         self.executor.confirmar_entrega_drive = self.entrega_drive is not None
         self.executor.ao_progresso = self._andamento
         self.executor.ao_mei = self._mei
@@ -1635,7 +1639,7 @@ class Robo:
     def _situacao_do_envio(self) -> dict:
         """Só com o Drive instalado: hora da última lista de suspensos (sem uma recente, nada vai ao Drive) e desde
         quando a rotina de envio não consulta o banco (sem isso, o envio para se o robô desligar, PO-78-30)."""
-        if getattr(self, "entrega_drive", None) is None:
+        if getattr(self, "entrega_drive", None) is None or getattr(self.entrega_drive, "destino", None) == "":
             return {}
         import suspensos
         try:
