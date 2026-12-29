@@ -1,5 +1,6 @@
 """Frente 03. Compara a pasta ATF de um escritório de teste com uma exportação local de xml_entregas e, com --drive, com
-o que já está no Drive (só leitura): sobra o que ninguém entregou."""
+o que já está no Drive (só leitura): sobra o que ninguém entregou. A NFS-e da pasta antiga não tem registro no banco: com --drive, é
+comparada direto com o Drive."""
 import argparse
 import json
 from pathlib import Path
@@ -45,7 +46,14 @@ def observar(raiz: Path, org: str, entregas: list[dict], drive: str | None = Non
                 sem_registro.append(caminho)
         elif registro["estado"] == "cancelada":
             cancelados.append(caminho)
-    return {"total": total, "sem_registro": sorted(sem_registro), "cancelados_em_disco": sorted(cancelados)}
+    saida = {"total": total, "sem_registro": sorted(sem_registro), "cancelados_em_disco": sorted(cancelados)}
+    if drive and (portal / pastas[0] / "nfse_nacional").is_dir():
+        nfse = subpasta_existente_validada(portal, pastas[0], "nfse_nacional")
+        caminho = nfse.relative_to(raiz).as_posix()
+        la = {(i["Path"], i["Hashes"]["md5"]) for i in _listar(f"{drive.rstrip('/')}/{caminho}")}
+        aqui = _listar(str(nfse.resolve()))
+        saida |= {"total_nfse": len(aqui), "nfse_fora_do_drive": sorted(f"{caminho}/{i['Path']}" for i in aqui if (i["Path"], i["Hashes"]["md5"]) not in la)}
+    return saida
 
 
 if __name__ == "__main__":

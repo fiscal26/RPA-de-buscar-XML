@@ -380,3 +380,12 @@ def test_diagnostico_do_corte_mostra_so_o_que_falta_no_drive(tmp_path, monkeypat
     (drive / entregue).write_bytes((raiz / entregue).read_bytes())
     (drive / outro).write_bytes(b"outro conteudo")
     assert observar(raiz, A, [], str(drive)) == {"total": 3, "sem_registro": sorted((falta, outro)), "cancelados_em_disco": []}
+    # a NFS-e não tem registro no banco: vale o que o Drive mostra
+    la, fora, mudou = (_arquivo(raiz, A, "nfse_nacional", n) for n in ("la.xml", "fora.xml", "mudou.xml"))
+    (drive / la).parent.mkdir(parents=True)
+    (drive / la).write_bytes((raiz / la).read_bytes())
+    (drive / mudou).write_bytes(b"outro conteudo")
+    (raiz / la).parent.joinpath("_diagnostico").mkdir()
+    (raiz / la).parent.joinpath("_diagnostico", "entrega.json").write_text("{}")
+    visto = observar(raiz, A, [], str(drive))
+    assert (visto["total_nfse"], visto["nfse_fora_do_drive"]) == (3, sorted((fora, mudou)))

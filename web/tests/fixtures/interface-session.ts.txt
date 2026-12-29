@@ -90,9 +90,10 @@ export async function contexto() {
  }
  const testePastas = h.get("x-interface-pastas");
  if (testePastas) {
-   const casos = cenarioPastas();
+   const casos = testePastas === "nfse" ? cenarioPastasNfse() : cenarioPastas();
    const visiveis = (linhas: any[]) => linhas.filter((x) => admin || x.org_id === perfil.org_id);
    const db = { ...interfaceDb, rpc: (nome: string, p: Record<string, any>) => {
+     if (nome === "xml_pastas_nfse_portal") return testePastas === "falha" ? falhaDeConsulta() : consulta(nome, testePastas === "nfse" ? visiveis(casos.nfse) : []);
      if (nome === "xml_pastas_portal" || nome === "xml_conferencias_portal") {
        if (testePastas === "falha") return falhaDeConsulta();
        const linhas = testePastas === "vazio" ? [] : nome === "xml_pastas_portal"
@@ -310,8 +311,24 @@ function falhaDeConsulta() {
   return q;
 }
 // Spec 03, passo 5: pastas por empresa e notas em mais de uma versão. Dados fictícios.
-function cenarioPastas(): { pastas: any[]; conferencias: any[] } {
-  const g = globalThis as unknown as { __pastas?: { pastas: any[]; conferencias: any[] } };
+type CasosPastas = { pastas: any[]; conferencias: any[]; nfse: any[] };
+/** Os mesmos dados com a NFS-e na entrega nova: empresa só com NFS-e, código que não confere, ligação a desfazer e pasta que passa do CNPJ à IE. */
+function cenarioPastasNfse(): CasosPastas {
+  const g = globalThis as unknown as { __pastasNfse?: CasosPastas };
+  if (g.__pastasNfse) return g.__pastasNfse;
+  const base = structuredClone(cenarioPastas().pastas[0]);
+  const linha = (n: number, empresa: string, resto = {}) => ({ ...base, ie: `16010${String(n).padStart(4, "0")}`, cnpj: cnpj(700 + n), empresa, codigo_cadastro: String(n),
+    codigo: null, apelido: null, nome_pasta: null, renomear_de: "", entregue: false, esperando: 0, codigo_de: null, confirmada_nome: null, confirmada_em: null, ...resto });
+  const feita = (codigo: string, apelido: string, resto = {}) => ({ codigo, apelido, nome_pasta: `${codigo}-${apelido}`, confirmada_nome: "Ana Fictícia", confirmada_em: "2026-12-26T13:00:00Z", entregue: true, ...resto });
+  const nfse = (n: number, resto = {}) => ({ org_id: "org-1", cnpj: cnpj(700 + n), ie: `16010${String(n).padStart(4, "0")}`, ligada: true, problema: "", codigo: String(n), ...resto });
+  return g.__pastasNfse = { conferencias: [], pastas: [
+    linha(1, "Studio Aurora", { ie: cnpj(701), esperando: 1 }), linha(2, "Oficina Dois Irmãos", { ie: cnpj(702), esperando: 2, pode_mudar: false }),
+    linha(3, "Clínica Vale Verde", feita("3", "Clínica")), linha(4, "Gráfica Horizonte", feita("4", "Gráfica", { renomear_de: "4-Antiga" })),
+    linha(5, "Transportes Litoral", { esperando: 1 }), linha(5, "Transportes Litoral", { ie: cnpj(705), ...feita("5", "Litoral") }),
+  ], nfse: [nfse(1, { ie: cnpj(701), ligada: false }), nfse(2, { ie: cnpj(702), ligada: false, problema: "codigo", codigo: "22" }), nfse(3, { codigo: "33" }), nfse(4), nfse(5, { ie: cnpj(705) })] };
+}
+function cenarioPastas(): CasosPastas {
+  const g = globalThis as unknown as { __pastas?: CasosPastas };
   if (g.__pastas) return g.__pastas;
   const pasta = (i: number, resto = {}) => ({ org_id: "org-1", escritorio: orgs[0].nome, ie: empresas[i].ie, cnpj: empresas[i].cnpj, empresa: empresas[i].nome,
     no_cadastro: true, codigo_cadastro: String(i + 1), codigo: null, apelido: null, nome_pasta: null, renomear_de: "", confirmada_nome: null, confirmada_em: null,
@@ -323,6 +340,7 @@ function cenarioPastas(): { pastas: any[]; conferencias: any[] } {
   const nota = (n: number, resto = {}) => ({ pasta_id: "pasta-3", org_id: "org-1", escritorio: orgs[0].nome, ie: empresas[2].ie, empresa: empresas[2].nome,
     competencia: "2026-11-01", item: `nota:${chave(n)}`, na_pasta: null, vale: null, aplicada: false, escolhida_nome: null, escolhida_em: null, criado_em: "2026-12-27T12:00:00Z", ...resto });
   return g.__pastas = {
+    nfse: [],
     pastas: [
       pasta(0, { esperando: 2 }), pasta(1, { codigo_cadastro: "3", codigo_de: "Padaria Central", esperando: 1 }),
       pasta(2, feita("3", "Padaria", { entregue: true })), pasta(3, feita("0004", "Papelaria", { codigo_cadastro: "4", confirmada_nome: "", confirmada_em: null })),
@@ -339,7 +357,7 @@ function cenarioPastas(): { pastas: any[]; conferencias: any[] } {
     ],
   };
 }
-function pastasRpc(casos: { pastas: any[]; conferencias: any[] }, admin: boolean, nome: string, p: Record<string, any>) {
+function pastasRpc(casos: CasosPastas, admin: boolean, nome: string, p: Record<string, any>) {
   const resposta = (data: unknown, error: unknown = null) => Promise.resolve({ data, error });
   const x = casos.pastas.find((e) => e.org_id === p?.p_org && e.ie === p?.p_ie);
   if (nome === "xml_pasta_nomear") {
@@ -352,6 +370,12 @@ function pastasRpc(casos: { pastas: any[]; conferencias: any[] }, admin: boolean
     const antigo = x.nome_pasta;
     Object.assign(x, { codigo: p.p_codigo, apelido: p.p_apelido, nome_pasta: `${p.p_codigo}-${p.p_apelido}`, renomear_de: x.entregue ? antigo : "",
       esperando: 0, codigo_de: null, codigo_de_removida: false, confirmada_nome: "Marina Oliveira", confirmada_em: "2026-12-28T13:00:00Z" });
+    return resposta("ok");
+  }
+  if (nome === "xml_pasta_desligar_nfse") {
+    const i = casos.nfse.findIndex((n) => n.cnpj === p.p_cnpj);
+    if (i < 0) return resposta("sem_ligacao");
+    casos.nfse.splice(i, 1);
     return resposta("ok");
   }
   if (nome === "xml_pasta_renomeada") { const havia = admin && x?.renomear_de === p.p_visto; if (havia) x.renomear_de = ""; return resposta(havia); }

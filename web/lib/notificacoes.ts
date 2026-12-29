@@ -126,7 +126,10 @@ const DIAS_NFSE_REFEITA = 30;
 function avisosNfseRefeita(tarefas: (TarefaComConferencia & { id: string })[]): Notificacao[] {
   const contar = (n: number, um: string, varios: string) => (n === 0 ? [] : [n === 1 ? `${um} 1 nota` : `${varios} ${n} notas`]);
   return tarefas.flatMap((t) => {
-    const lidos = (t.detalhes as { nfse_refeitos?: { meses?: unknown } } | null)?.nfse_refeitos?.meses;
+    const refeitos = (t.detalhes as { nfse_refeitos?: { meses?: unknown; aviso?: unknown } } | null)?.nfse_refeitos;
+    const lidos = refeitos?.meses;
+    // na entrega por empresa, a pasta tem também o aviso das notas da SEFAZ
+    const aviso = typeof refeitos?.aviso === "string" ? refeitos.aviso : "Aviso do Sistema.txt";
     const meses = (Array.isArray(lidos) ? lidos as MesRefeito[] : []).filter((m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(m?.competencia)
       && Number.isSafeInteger(m.sairam) && Number.isSafeInteger(m.entraram));
     const quando = t.concluido_em ?? t.criado_em;
@@ -136,7 +139,7 @@ function avisosNfseRefeita(tarefas: (TarefaComConferencia & { id: string })[]): 
     const resto = meses.length - partes.length;
     if (resto > 0) partes.push(`E mais ${resto === 1 ? "1 mês, listado" : `${resto} meses, listados`} no pedido.`);
     return [{ id: `nfse-refeita:${t.id}`, tipo: "acao" as const, gravidade: "erro" as const, titulo: `NFS-e já entregue mudou em ${t.nome || "Empresa"}`,
-      texto: `${partes.join(" ")} Se você já importou, abra o Aviso do Sistema.txt na pasta ${meses.length === 1 ? "do mês" : "de cada mês"} e confira.`,
+      texto: `${partes.join(" ")} Se você já importou, abra o ${aviso} na pasta ${meses.length === 1 ? "do mês" : "de cada mês"} e confira.`,
       link: `/painel/agendamentos/${encodeURIComponent(t.agendamento_id)}`, quando }];
   });
 }
@@ -171,8 +174,13 @@ function avisosPastas(bloqueadas: PastaEmpresa[], conferencias: ConferenciaResum
   const semPasta = agrupar(bloqueadas.filter((p) => !p.codigo && p.esperando > 0), (p) => p.org_id).map((g): Notificacao => {
     const pedidos = g.reduce((n, p) => n + p.esperando, 0);
     const repetidas = g.filter((p) => p.codigo_de);
+    const semCodigoNfse = g.filter((p) => p.nfse?.problema);
+    const quantas = (n: number) => (n === 1 ? "1 empresa está" : `${n} empresas estão`);
     const oQueFazer = g.length > 1
-      ? `Confirme o código e o apelido de cada pasta, como estão na Domínio.${repetidas.length ? ` ${repetidas.length === 1 ? "1 empresa está" : `${repetidas.length} empresas estão`} com código repetido.` : ""}`
+      ? [g.length > semCodigoNfse.length && "Confirme o código e o apelido de cada pasta, como estão na Domínio.",
+        repetidas.length > 0 && `${quantas(repetidas.length)} com código repetido.`,
+        semCodigoNfse.length > 0 && `${quantas(semCodigoNfse.length)} com o código da NFS-e a corrigir na planilha.`].filter(Boolean).join(" ")
+      : semCodigoNfse.length ? "Corrija a coluna ID da planilha da NFS-e e peça a NFS-e de novo."
       : repetidas.length ? `O código ${g[0].codigo_cadastro} já é da pasta ${g[0].codigo_de}. Confira na Domínio o código de cada empresa.`
         : "Confirme o código e o apelido da pasta, como estão na Domínio.";
     const quais = createHash("sha256").update(g.map((p) => p.ie).sort().join()).digest("hex").slice(0, 16);

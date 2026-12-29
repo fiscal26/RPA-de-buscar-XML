@@ -25,15 +25,16 @@ Module._load = function (pedido, pai, ...resto) {
 };
 const { carregarNotificacoes } = require('../lib/notificacoes.ts');
 const { temPastas, resumirConferencias, carregarBloqueadas } = require('../lib/pastas-dados.ts');
-const { documentoDoItem, rotuloCampo, valorCampo, sugerirApelido, camposDiferentes } = require('../lib/pastas.ts');
+const { documentoDoItem, rotuloCampo, valorCampo, sugerirApelido, camposDiferentes, comNfse, nfseDeOutroCodigo } = require('../lib/pastas.ts');
 
 const cadeia = (data, error = null) => {
   const q = new Proxy({}, { get: (_, nome) => (nome === 'then' ? (ok, erro) => Promise.resolve({ data, error }).then(ok, erro)
     : nome === 'range' ? (de, ate) => cadeia(data && data.slice(de, ate + 1), error) : () => q) });
   return q;
 };
-const cliente = ({ tarefas = [], bloqueadas = [], conferencias = [], falha = null, rota = [{ id: 'o' }] }) => ({
+const cliente = ({ tarefas = [], bloqueadas = [], nfse = [], conferencias = [], falha = null, rota = [{ id: 'o' }] }) => ({
   rpc: (nome) => nome === 'xml_pastas_portal' ? cadeia(falha ? null : bloqueadas, falha)
+    : nome === 'xml_pastas_nfse_portal' ? cadeia(falha ? null : nfse, falha)
     : nome === 'xml_conferencias_portal' ? cadeia(falha ? null : conferencias, falha) : cadeia(null),
   from: (tabela) => cadeia(tabela === 'xml_tarefas' ? tarefas : tabela === 'organizacoes' ? rota : []),
 });
@@ -139,6 +140,30 @@ test('empresas sem pasta: um aviso por escritório, que volta quando a lista mud
   assert.equal(r.texto, '1 pedido está parado. O código 7 já é da pasta 7-Padaria. Confira na Domínio o código de cada empresa.');
   const [v] = titulos(await avisos({ bloqueadas: [e('1', repetido), e('2')] }), '2 empresas');
   assert.equal(v.texto, '2 pedidos estão parados. Confirme o código e o apelido de cada pasta, como estão na Domínio. 1 empresa está com código repetido.');
+});
+
+test('NFS-e com código que não confere: o sino manda corrigir a planilha, e não confirmar a pasta', async () => {
+  const e = (ie) => ({ org_id: 'o', escritorio: 'Escritório', ie, cnpj: ie, empresa: `Loja ${ie}`, codigo: null, esperando: 1 });
+  const nfse = [{ org_id: 'o', cnpj: '1', ie: '1', ligada: false, problema: 'codigo', codigo: '9' }];
+  const texto = async (bloqueadas, inicio) => titulos(await avisos({ bloqueadas, nfse }), inicio)[0].texto;
+  assert.equal(await texto([e('1')], 'Loja 1'), '1 pedido está parado. Corrija a coluna ID da planilha da NFS-e e peça a NFS-e de novo.');
+  assert.equal(await texto([e('1'), e('2')], '2 empresas'), '2 pedidos estão parados. Confirme o código e o apelido de cada pasta, como estão na Domínio. '
+    + '1 empresa está com o código da NFS-e a corrigir na planilha.');
+  assert.equal(await texto([{ ...e('1'), org_id: 'z' }], 'Loja 1'), '1 pedido está parado. Confirme o código e o apelido da pasta, como estão na Domínio.', 'o problema é de outro escritório');
+});
+
+test('a NFS-e de cada pasta: ligação de outro código e pasta que nasceu pelo CNPJ', () => {
+  const p = (ie, cnpj, resto = {}) => ({ org_id: 'o', ie, cnpj, codigo: null, apelido: null, nome_pasta: null, ...resto });
+  const n = (cnpj, ie, resto = {}) => ({ org_id: 'o', cnpj, ie, ligada: true, problema: '', codigo: 'a1', ...resto });
+  const feita = { codigo: 'A1', apelido: 'Loja', nome_pasta: 'A1-Loja' };
+  const outro = (pasta, nfse) => nfseDeOutroCodigo(comNfse([pasta], [nfse])[0]);
+  assert.equal(outro(p('1', 'c', feita), n('c', '1')), false, 'maiúscula não muda o código');
+  assert.equal(outro(p('1', 'c', feita), n('c', '1', { codigo: 'b2' })), true);
+  assert.equal(outro(p('1', 'c', feita), n('c', '1', { codigo: 'b2', ligada: false })), false, 'ainda não entrou');
+  assert.equal(outro(p('1', 'c', feita), n('c', '1', { codigo: '' })), false);
+  assert.equal(outro(p('c', 'c', feita), n('c', 'c', { codigo: 'b2' })), false, 'a pasta é só da NFS-e');
+  const [nova, , alheia] = comNfse([p('1', 'c'), p('c', 'c', feita), p('2', 'd')], [n('c', 'c')]);
+  assert.deepEqual([nova.pasta_da_nfse, alheia.pasta_da_nfse], [{ codigo: 'A1', apelido: 'Loja', nome: 'A1-Loja' }, undefined]);
 });
 
 test('a conferência que reabre tem aviso novo: o sino não a dá por lida', async () => {

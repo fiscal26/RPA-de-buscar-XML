@@ -1,7 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { lerTodosMei as lerTodos } from "@/lib/mei-acompanhamento";
-import type { Conferencia, ConferenciaResumo, PastaEmpresa } from "@/lib/pastas";
+import { comNfse, type Conferencia, type ConferenciaResumo, type NfseDaPasta, type PastaEmpresa } from "@/lib/pastas";
 
 export const LIMITE_CONFERENCIAS_TELA = 50;
 const semFuncao = (codigo?: string) => codigo === "PGRST202" || codigo === "42883";
@@ -10,11 +10,20 @@ function conferir(onde: string, error: { code?: string; message: string } | null
   if (error && !semFuncao(error.code)) throw new Error(`${onde}: ${error.message}`);
 }
 
+/** Em qual pasta entra a NFS-e de cada CNPJ. Vazio enquanto o escritório não tem a entrega nova da NFS-e. */
+async function carregarNfse(supabase: SupabaseClient): Promise<NfseDaPasta[]> {
+  const { data, error } = await lerTodos<NfseDaPasta>(supabase.rpc("xml_pastas_nfse_portal").select("*").order("org_id").order("cnpj"));
+  conferir("NFS-e nas pastas do Drive", error);
+  return data ?? [];
+}
+
 /** Só devolve linhas para escritório com a entrega nova: nos demais, a página e o atalho não aparecem. */
 export async function carregarPastas(supabase: SupabaseClient): Promise<PastaEmpresa[]> {
-  const { data, error } = await lerTodos<PastaEmpresa>(supabase.rpc("xml_pastas_portal").select("*").order("escritorio").order("empresa").order("org_id").order("ie"));
+  const [{ data, error }, nfse] = await Promise.all([
+    lerTodos<PastaEmpresa>(supabase.rpc("xml_pastas_portal").select("*").order("escritorio").order("empresa").order("org_id").order("ie")),
+    carregarNfse(supabase)]);
   conferir("Pastas no Drive", error);
-  return data;
+  return comNfse(data, nfse);
 }
 
 /** Há escritório com a entrega nova entre os que a pessoa vê. Não depende das funções da tela: serve para saber o que dizer
@@ -35,10 +44,11 @@ export async function temPastas(supabase: SupabaseClient): Promise<boolean> {
 
 /** Empresas com pedido parado porque ninguém confirmou a pasta. */
 export async function carregarBloqueadas(supabase: SupabaseClient): Promise<PastaEmpresa[]> {
-  const { data, error } = await lerTodos<PastaEmpresa>(supabase.rpc("xml_pastas_portal").select("*").is("codigo", null).gt("esperando", 0)
-    .order("org_id").order("ie"));
+  const [{ data, error }, nfse] = await Promise.all([
+    lerTodos<PastaEmpresa>(supabase.rpc("xml_pastas_portal").select("*").is("codigo", null).gt("esperando", 0).order("org_id").order("ie")),
+    carregarNfse(supabase)]);
   conferir("Empresas sem pasta", error);
-  return data;
+  return comNfse(data, nfse);
 }
 
 /** As abertas que cabem na tela e as últimas resolvidas. `mais`: há abertas além das mostradas. */

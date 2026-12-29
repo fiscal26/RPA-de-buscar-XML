@@ -8355,21 +8355,22 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
     cross join lateral (select coalesce(e.codigo, x.codigo, '') as codigo) c
     cross join lateral (select exists (select 1 from public.xml_pasta_meses y where y.pasta_id = p.id) as tem) m
     left join esperando t on p.id is null and t.org_id = i.org_id and t.ie = i.ie
-    -- de quem é a pasta que já usa o código do cadastro desta empresa (PO-78-35)
+    -- de quem é a pasta que já usa o código do cadastro desta empresa (PO-78-35). A que nasceu pelo CNPJ dela não é de outra
     left join lateral (select y.nome, not z.tem as removida
                          from public.xml_pastas_entrega y cross join lateral (select public.xml_pasta_no_cadastro(y.org_id, y.ie) as tem) z
-                        where p.id is null and y.org_id = i.org_id and lower(y.codigo) = lower(btrim(c.codigo))
+                        where p.id is null and y.org_id = i.org_id and y.ie is distinct from e.cnpj and lower(y.codigo) = lower(btrim(c.codigo))
                           and (z.tem or public.xml_pasta_pedidos(y.org_id, y.ie) > 0 or exists (select 1 from public.xml_pasta_meses w where w.pasta_id = y.id))) r on true
    order by o.nome, 5, i.ie;
 $$;
 
 -- Em qual pasta entra a NFS-e de cada CNPJ, para a mesma tela. ie: a linha dela (o próprio CNPJ, sem inscrição que sirva). ligada: já
--- houve entrega nessa pasta. problema: 'codigo' quando o código da NFS-e não aponta uma inscrição só; quem corrige é o cadastro.
-create or replace function public.xml_pastas_nfse_portal() returns table (org_id uuid, cnpj text, ie text, ligada boolean, problema text)
+-- houve entrega nessa pasta. problema: 'codigo' quando o código da NFS-e não aponta uma inscrição só. codigo: o do cadastro da NFS-e, que vem da planilha.
+create or replace function public.xml_pastas_nfse_portal() returns table (org_id uuid, cnpj text, ie text, ligada boolean, problema text, codigo text)
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   with quem as (select public.sou_admin() as admin, public.minha_org() as org)
   select c.org_id, c.cnpj, r.ie, exists (select 1 from public.xml_pastas_entrega p where p.id = r.pasta and p.nfse_cnpj = c.cnpj),
-         case when r.motivo = 'nfse_codigo' then 'codigo' else '' end
+         case when r.motivo = 'nfse_codigo' then 'codigo' else '' end,
+         coalesce((select btrim(n.codigo) from public.xml_nfse_empresas n where n.org_id = c.org_id and n.cnpj = c.cnpj), '')
     from (select n.org_id, n.cnpj from public.xml_nfse_empresas n
           union select t.org_id, t.ie from public.xml_tarefas t where t.status = 'entregando' and t.ie ~ '^[0-9]{14}$'
           union select p.org_id, p.nfse_cnpj from public.xml_pastas_entrega p where p.nfse_cnpj is not null) c

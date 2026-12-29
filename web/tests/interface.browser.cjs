@@ -1118,6 +1118,38 @@ async function acessivel(page, seletor = 'main') {
     await p.waitForURL(`${url}/painel/empresas/pastas`);
     await p.context().close();
 
+    // a NFS-e na mesma tela
+    for (const width of [1440, 390]) for (const tema of ['claro', 'escuro']) for (const papel of ['admin', 'usuario']) {
+      p = await abrir(width, { 'x-interface-pastas': 'nfse', 'x-interface-papel': papel }, tema);
+      await p.getByRole('button', { name: /Todas/ }).click();
+      assert.ok(await semSobra(p), `NFS-e ${width} ${papel}`);
+      assert.deepEqual(await alvos(p), [], `alvo de toque pequeno em ${width} ${papel}`);
+      await acessivel(p);
+      await foto(p, `pastas-nfse-${width}-${tema}-${papel}`);
+      assert.equal(await p.getByRole('button', { name: /^Desligar a NFS-e/ }).count(), papel === 'admin' ? 1 : 0);
+      await linha('Clínica Vale Verde').getByText(`As NFS-e entram nesta pasta, mas na planilha da NFS-e o código agora é 33. Se esta não é a pasta certa, ${papel === 'admin' ? 'desligue a NFS-e' : 'fale com a LotiVisse'}.`).waitFor();
+      await p.context().close();
+    }
+    p = await abrir(390, { 'x-interface-pastas': 'nfse' });
+    await linha('Studio Aurora').getByText(/CNPJ\u00a0/).waitFor();
+    const oficina = linha('Oficina Dois Irmãos');
+    await oficina.getByText('O código 22, da planilha da NFS-e, não bate com o de uma inscrição estadual deste CNPJ. Corrija a coluna ID da planilha e peça a NFS-e de novo.').waitFor();
+    assert.equal(await oficina.getByRole('textbox').count(), 0, 'não há o que confirmar aqui');
+    await linha('Clínica Vale Verde').getByText('Conferir NFS-e', { exact: true }).waitFor();
+    await linha('Gráfica Horizonte').getByText('dentro de Empresas e dentro de Consulta NFS-e', { exact: false }).waitFor();
+    const { avisos: daNfse } = await (await p.request.get(`${url}/api/notificacoes`)).json();
+    assert.ok(daNfse.some((a) => a.titulo === '3 empresas estão sem pasta no Drive' && /1 empresa está com o código da NFS-e a corrigir na planilha\./.test(a.texto)));
+    // a pasta que nasceu só para a NFS-e já vem preenchida para a inscrição nova
+    const [nova] = await p.getByRole('listitem', { name: 'Transportes Litoral', exact: true }).all();
+    await nova.getByText('Esta empresa já tem a pasta 5-Litoral, criada para a NFS-e.', { exact: false }).waitFor();
+    assert.deepEqual([await nova.getByLabel('Código na Domínio').inputValue(), await nova.getByLabel('Apelido na Domínio').inputValue()], ['5', 'Litoral']);
+    await linha('Clínica Vale Verde').getByRole('button', { name: /^Desligar a NFS-e/ }).click();
+    await p.getByRole('dialog', { name: 'Desligar a NFS-e da pasta 3-Clínica?' }).getByRole('button', { name: 'Desligar a NFS-e', exact: true }).click();
+    const desligada = p.getByRole('status').filter({ hasText: 'NFS-e desligada da pasta.' });
+    await desligada.waitFor();
+    assert.ok(await desligada.evaluate((el) => el === document.activeElement), 'o foco acompanha a confirmação');
+    await p.context().close();
+
     p = await abrir(390, { 'x-interface-pastas': 'falha' });
     assert.equal(await p.getByRole('main').getByRole('alert').count(), 2);
     assert.ok(!/falha técnica/.test(await p.locator('main').innerText()));

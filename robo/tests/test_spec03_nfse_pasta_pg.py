@@ -109,6 +109,7 @@ def test_percurso_espera_a_pasta_entrega_e_a_cancelada_sai_do_lote(e):
     assert e.sql("select string_agg(nome||':'||motivo, ' ' order by nome) from xml_publicacoes where estado='retirada' and motivo<>'substituida'") == (
         f"{C1}.pdf:cancelada {C1}.xml:cancelada")
     assert AVISO in e.sql(f"select detalhes->'nfse_emitidas'->>'mensagem' from xml_tarefas where id='{t['id']}'")
+    assert e.sql(f"select detalhes->'nfse_refeitos'->>'aviso' from xml_tarefas where id='{t['id']}'") == AVISO, "é o que o sino manda abrir"
     antes = dict(e.drive.f)
     e.pedir("2026-11", [])
     e.passada()
@@ -427,6 +428,7 @@ def test_empresa_sem_inscricao_nasce_pelo_cnpj_e_passa_para_a_inscricao(e):
     e.passada()
     assert e.pasta() == mes("1", (1,)) and e.tarefa(t["id"])[0] == "concluido"
     e.sql(f"insert into xml_empresas(org_id,ie,cnpj,codigo,nome) values('{A}','{IE}','{DONO}','7','Prestadora')")
+    assert e.sql(f"select coalesce(codigo_de,'livre') from xml_pastas_portal() where ie='{IE}'") == "livre", "o código repetido é o dela mesma"
     assert e.confirmar(nome="Prestadora Nova") == "ok"
     assert e.sql("select ie||' '||nome||' '||renomear_de||' '||nfse_cnpj from xml_pastas_entrega") == f"{IE} 7-Prestadora Nova 7-Prestadora {DONO}"
     e.pedir("2026-09", [nota(2, C2, "2")])

@@ -6,7 +6,31 @@ export type PastaEmpresa = {
   org_id: string; escritorio: string; ie: string; cnpj: string; empresa: string; no_cadastro: boolean; codigo_cadastro: string;
   codigo: string | null; apelido: string | null; nome_pasta: string | null; renomear_de: string; confirmada_nome: string | null;
   confirmada_em: string | null; entregue: boolean; esperando: number; codigo_de: string | null; codigo_de_removida: boolean; pode_mudar: boolean;
+  /** A NFS-e que entra nesta pasta, quando o escritório tem a entrega nova da NFS-e. */
+  nfse?: NfseDaPasta;
+  /** A pasta que esta empresa já tem, criada só para a NFS-e: confirmar com o código dela continua a mesma. */
+  pasta_da_nfse?: { codigo: string; apelido: string; nome: string };
 };
+
+/** Linha de xml_pastas_nfse_portal. `ie`: a da pasta em que a NFS-e entra, ou o próprio CNPJ. `codigo`: o da planilha da NFS-e. */
+export type NfseDaPasta = { org_id: string; cnpj: string; ie: string; ligada: boolean; problema: string; codigo: string };
+
+/** Junta as duas consultas da tela. A pasta criada só para a NFS-e tem o CNPJ no lugar da inscrição estadual. */
+export function comNfse(pastas: PastaEmpresa[], nfse: NfseDaPasta[]): PastaEmpresa[] {
+  if (!nfse.length) return pastas;
+  const chave = (org: string, ie: string) => `${org}|${ie}`;
+  const porPasta = new Map(nfse.map((n) => [chave(n.org_id, n.ie), n]));
+  const existentes = new Map(pastas.filter((p) => p.codigo).map((p) => [chave(p.org_id, p.ie), p]));
+  return pastas.map((p) => {
+    const anterior = !p.codigo && p.ie !== p.cnpj ? existentes.get(chave(p.org_id, p.cnpj)) : undefined;
+    return { ...p, nfse: porPasta.get(chave(p.org_id, p.ie)),
+      pasta_da_nfse: anterior && { codigo: anterior.codigo ?? "", apelido: anterior.apelido ?? "", nome: anterior.nome_pasta ?? "" } };
+  });
+}
+
+/** A planilha da NFS-e mudou o código depois que ela já entrou nesta pasta: pode estar na pasta errada. */
+export const nfseDeOutroCodigo = (p: PastaEmpresa) =>
+  Boolean(p.nfse?.ligada && p.ie !== p.nfse.cnpj && p.nfse.codigo && p.codigo && p.nfse.codigo.toLowerCase() !== p.codigo.toLowerCase());
 
 export type VersaoNota = {
   versao: string; servico: string; situacao: string; recebido_em: string; qualidade: number; arquivo: string;
@@ -32,6 +56,12 @@ export const RECUSAS_PASTA: Record<string, string> = {
   codigo_de_removida: "Este código é da pasta de uma empresa que saiu do cadastro. Se é a mesma empresa com inscrição estadual nova, passe a pasta para ela.",
   nome_repetido: "Outra pasta do escritório já tem este nome.",
   aguarda_renomear: "Outra pasta ainda tem este código ou nome no Drive. Ela precisa ser renomeada lá antes.",
+};
+/** O que a tela diz para cada resposta de xml_pasta_desligar_nfse. */
+export const RECUSAS_DESLIGAR: Record<string, string> = {
+  sem_ligacao: "A NFS-e já foi desligada desta pasta. Atualize a página.",
+  mesmo_lugar: "O código da NFS-e ainda aponta para esta pasta. Corrija a coluna ID da planilha antes de desligar.",
+  ocupado: RECUSAS_PASTA.ocupado,
 };
 export const FALHA_AO_SALVAR = "Não foi possível salvar agora. Tente de novo em alguns minutos.";
 

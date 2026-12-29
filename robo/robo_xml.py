@@ -1841,7 +1841,7 @@ class Robo:
             if entregas:
                 detalhes = {tipo: {"situacao": "cancelado", "mensagem": ""} for tipo in t.get("tipos") or []}
                 if refeitos:
-                    detalhes["nfse_refeitos"] = {"meses": _meses_refeitos(refeitos)}
+                    detalhes["nfse_refeitos"] = {"meses": _meses_refeitos(refeitos), "aviso": nfse.AVISO_NA_PASTA_NOVA}
                 self._finalizar(t, Resultado("cancelado", "", detalhes=detalhes, nfse_entregas=entregas))
         except Exception as erro:  # nada se perde: o próximo pedido da empresa leva os mesmos meses
             log.warning("   NFS-e %s: meses prontos não guardados para a liberação: %s", t.get("nome"), erro)
@@ -2332,7 +2332,8 @@ def executar_nfse(cfg: dict, t: dict, privada, sessao_falsa=None, *, confirmar_r
     if r.refeitos:
         meses = _meses_refeitos(r.refeitos)
         aviso = nfse.AVISO_NA_PASTA_NOVA if t.get("pela_pasta") else nfse.AVISO_DO_MES
-        detalhes["nfse_refeitos"] = {"meses": meses}
+        # na pasta nova o ATF também tem aviso: o sino precisa dizer qual abrir
+        detalhes["nfse_refeitos"] = {"meses": meses, **({"aviso": aviso} if t.get("pela_pasta") else {})}
         servico = detalhes[next(tipo for tipo in tipos if tipo in detalhes)]
         servico["mensagem"] = f"{servico['mensagem']}. {_texto_dos_refeitos(meses, aviso)}"
     if r.nao_refeitos:

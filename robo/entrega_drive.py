@@ -35,8 +35,8 @@ CONFLITO = ('Entrega pendente: o Drive já tem um arquivo com o mesmo nome e con
             'está lá para o robô enviar o novo.')
 PAUSADA = 'A entrega no Drive está em pausa. Os arquivos já foram coletados e serão enviados quando ela for retomada.'
 SEM_PASTA = 'Entrega pendente: falta confirmar o código e o apelido desta empresa em Empresas, Pastas no Drive.'
-SEM_CODIGO_NFSE = ('Entrega pendente: o código desta empresa na NFS-e não é o de nenhuma inscrição estadual dela, ou é o de mais de uma. '
-                   'Corrija o código em NFS-e, Empresas.')
+SEM_CODIGO_NFSE = ('Entrega pendente: o código desta empresa na planilha da NFS-e não aponta uma inscrição estadual só. '
+                   'Corrija a coluna ID da planilha e peça a NFS-e de novo.')
 OCUPADA = 'A pasta desta empresa está sendo atualizada no Drive. O robô continua em seguida.'
 AGUARDANDO_DANFE = 'Entrega pendente: o Drive ainda precisa reconciliar o conjunto de DANFEs.'
 LOCAL_MUDOU = 'Entrega pendente: um arquivo salvo foi alterado ou apagado antes do envio. Peça a coleta desta competência de novo.'

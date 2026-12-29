@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { FALHA_AO_SALVAR, RECUSAS_PASTA } from "@/lib/pastas";
+import { FALHA_AO_SALVAR, RECUSAS_DESLIGAR, RECUSAS_PASTA } from "@/lib/pastas";
 import { contexto } from "@/lib/sessao";
 
 export type EstadoPasta = { erro?: string; ok?: string; assumir?: { codigo: string; apelido: string } } | undefined;
@@ -27,6 +27,15 @@ export async function confirmarRenomeada(_: EstadoPasta, form: FormData): Promis
   if (error) return { erro: FALHA_AO_SALVAR };
   atualizar();
   return data ? { ok: "Troca do nome no Drive registrada." } : { erro: RECUSAS_PASTA.mudou };
+}
+
+/** A NFS-e entrou na pasta da inscrição errada: a LotiVisse desfaz, e a próxima entrega segue o código da planilha. */
+export async function desligarNfse(_: EstadoPasta, form: FormData): Promise<EstadoPasta> {
+  const { supabase } = await contexto();
+  const { data, error } = await supabase.rpc("xml_pasta_desligar_nfse", { p_org: campo(form, "org"), p_cnpj: campo(form, "cnpj") });
+  if (error) return { erro: FALHA_AO_SALVAR };
+  atualizar();
+  return data === "ok" ? { ok: "NFS-e desligada da pasta." } : { erro: RECUSAS_DESLIGAR[data as string] ?? FALHA_AO_SALVAR };
 }
 
 /** A LotiVisse escolhe a versão que vale (PO-78-33). Leva as versões e a escolha vistas: se mudaram, o banco recusa. */

@@ -46,6 +46,12 @@ test('diz qual mês mudou, quantas notas e onde conferir', async () => {
   assert.equal(n.gravidade, 'erro');
 });
 
+test('na entrega por empresa a pasta tem dois avisos: o sino diz qual abrir', async () => {
+  const t = tarefa([{ competencia: '2026-09', sairam: 1, entraram: 0 }]);
+  t.detalhes.nfse_refeitos.aviso = 'Aviso do Sistema - NFS-e.txt';
+  assert.match((await refeitas(t))[0].texto, /abra o Aviso do Sistema - NFS-e\.txt na pasta do mês e confira\.$/);
+});
+
 test('vários meses em um aviso só, sem lista sem fim', async () => {
   const mes = (m, sairam = 1) => ({ competencia: `2026-0${m}`, sairam, entraram: 0 });
   const [dois] = await refeitas(tarefa([mes(1), mes(2, 0)]));
