@@ -195,6 +195,12 @@ Siga `servidor/LEIAME.md`. A separação atual por nome (`pastas.por_escritorio`
 ATF/NFS-e usam UUID. Os scripts de instalação/Drive ainda exigem adaptação antes da troca: rode o
 `supabase/schema.sql` de novo para a fila do portal informar o escritório de cada tarefa.
 
+### Antes de liberar a V1: todos os escritórios na entrega confirmada
+
+No Supabase, em **SQL Editor**, rode `select * from xml_rotas_faltando();`. A V1 só pode ser liberada com o resultado vazio.
+Cada linha é um escritório ativo que ainda recebe alguma coisa pela cópia automática, que não confirma a chegada por pedido.
+Enquanto isso, o pedido dele diz "Este pedido não confirma a chegada deles ao Drive".
+
 ## 11. NFS-e pelo Portal Nacional (certificado A1)
 
 As notas de serviço vêm da **API oficial do Portal Nacional da NFS-e** (ADN, `adn.nfse.gov.br`), gratuita, em lote

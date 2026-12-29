@@ -66,6 +66,7 @@ VERSAO = "0.5-atf-contexto"
 FALHA_NO_RETORNO = "O ATF não devolveu os XML. Tente agendar novamente mais tarde."
 PRAZO_SUSPENSOS = (5, 10)  # conexão e leitura: a lista de suspensos vale 3 min e é refeita a cada 30 s
 AVISO_PARADA_SEGUNDOS = 10 * 60  # entre as chamadas do e-mail de entrega parada
+SEM_CONFIRMACAO = "Arquivos salvos. Este pedido não confirma a chegada deles ao Drive."
 SALDOS_SEGUNDOS = 30 * 60  # leitura do saldo das APIs pagas (2Captcha) para o painel do administrador
 
 ERROS_ARMAZENAMENTO = (IdentidadeArmazenamentoInvalida, ArmazenamentoOcupado, OSError)
@@ -2119,6 +2120,16 @@ class Robo:
             except Exception as e:
                 log.warning("   alerta MEI não pedido ao portal: %s", e)
 
+    def _dizer_o_que_nao_se_confirma(self, t: dict, detalhes: dict, prontos: dict) -> None:
+        """Na entrega antiga, a NFS-e e os documentos vão ao Drive pela cópia automática: só "Concluído" pareceria entregue."""
+        servicos = [d for tipo, d in detalhes.items() if d.get("situacao") == "concluido" and tipo not in prontos]
+        try:
+            if servicos and self.portal.entrega_rota(t) == "":
+                for d in servicos:
+                    d["mensagem"] = ". ".join(filter(None, (str(d.get("mensagem") or "").rstrip("."), SEM_CONFIRMACAO)))
+        except Exception as erro:  # informativo: o pedido termina igual
+            log.warning("Rota da entrega da tarefa %s não confirmada: %s", t["id"], erro)
+
     def _tem_rota(self, t: dict) -> bool:
         try:
             return bool(self.portal.entrega_rota(t))
@@ -2146,6 +2157,8 @@ class Robo:
         if publicador and r.nfse_entregas:
             da_nfse = contexto_nfse(t)
             prontos = {publicador_nfse.SERVICO: publicador_nfse.arquivos_do_pedido(publicador.raiz, r.nfse_entregas)}
+        if publicador:
+            self._dizer_o_que_nao_se_confirma(t, detalhes, prontos)
         # sem serviço concluído, só a entrega pela pasta tem o que levar: documentos e o que veio antes de um erro
         if publicador and (prontos or gravados and self._tem_rota(t)):
             try:
