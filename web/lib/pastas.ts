@@ -22,7 +22,7 @@ export function comNfse(pastas: PastaEmpresa[], nfse: NfseDaPasta[]): PastaEmpre
   const porPasta = new Map(nfse.map((n) => [chave(n.org_id, n.ie), n]));
   const existentes = new Map(pastas.filter((p) => p.codigo).map((p) => [chave(p.org_id, p.ie), p]));
   return pastas.map((p) => {
-    const anterior = !p.codigo && p.ie !== p.cnpj ? existentes.get(chave(p.org_id, p.cnpj)) : undefined;
+    const anterior = !p.codigo ? existentes.get(chave(p.org_id, p.cnpj)) : undefined;
     return { ...p, nfse: porPasta.get(chave(p.org_id, p.ie)),
       pasta_da_nfse: anterior && { codigo: anterior.codigo ?? "", apelido: anterior.apelido ?? "", nome: anterior.nome_pasta ?? "" } };
   });

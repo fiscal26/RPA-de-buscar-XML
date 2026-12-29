@@ -19,7 +19,7 @@ const falsos = {
 };
 const carregar = Module._load;
 Module._load = function (pedido, pai, ...resto) {
-  const deProjeto = pai?.filename?.startsWith(path.join(raiz, 'lib'));
+  const deProjeto = ['lib', 'app'].some((d) => pai?.filename?.startsWith(path.join(raiz, d)));
   if (deProjeto && pedido in falsos) return falsos[pedido];
   return carregar.call(this, deProjeto && pedido.startsWith('@/') ? path.join(raiz, pedido.slice(2)) : pedido, pai, ...resto);
 };
@@ -150,6 +150,22 @@ test('NFS-e com código que não confere: o sino manda corrigir a planilha, e n�
   assert.equal(await texto([e('1'), e('2')], '2 empresas'), '2 pedidos estão parados. Confirme o código e o apelido de cada pasta, como estão na Domínio. '
     + '1 empresa está com o código da NFS-e a corrigir na planilha.');
   assert.equal(await texto([{ ...e('1'), org_id: 'z' }], 'Loja 1'), '1 pedido está parado. Confirme o código e o apelido da pasta, como estão na Domínio.', 'o problema é de outro escritório');
+  nfse[0].problema = '';
+  assert.equal(await texto([e('1')], 'Loja 1'), '1 pedido está parado. Confirme o código e o apelido da pasta, como estão na Domínio.', 'com o código certo, falta só a pasta');
+});
+
+test('desligar a NFS-e só diz que desligou quando o banco desligou', async () => {
+  let resposta;
+  falsos['next/cache'] = { revalidatePath: () => {} };
+  falsos['@/lib/sessao'] = { contexto: async () => ({ supabase: { rpc: async (nome) => (assert.equal(nome, 'xml_pasta_desligar_nfse'), resposta) } }) };
+  const { desligarNfse } = require('../app/painel/empresas/pastas/actions.ts');
+  const dizer = async (data, error = null) => { resposta = { data, error }; return desligarNfse(undefined, new FormData()); };
+  assert.deepEqual(await dizer('ok'), { ok: 'NFS-e desligada da pasta.' });
+  for (const [data, inicio] of [['mesmo_lugar', 'O código da NFS-e ainda aponta'], ['ocupado', 'O robô está usando'], ['sem_ligacao', 'A NFS-e já foi desligada'], ['outra', 'Não foi possível']]) {
+    const r = await dizer(data);
+    assert.ok(!r.ok && r.erro.startsWith(inicio), data);
+  }
+  assert.match((await dizer(null, { message: 'permission denied' })).erro, /^Não foi possível salvar/);
 });
 
 test('a NFS-e de cada pasta: ligação de outro código e pasta que nasceu pelo CNPJ', () => {
