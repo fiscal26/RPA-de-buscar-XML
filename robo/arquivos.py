@@ -311,11 +311,11 @@ def _destinos(info: InfoXml, alvos: list[Alvo]) -> list[tuple[str, str]]:
 
 def _evento_de_entrada(info: InfoXml, alvos: list[Alvo]) -> list[tuple[str, str]]:
     """Evento sem a nota, em arquivo que já se sabe ser de uma empresa só: não sendo ela a emitente, é de nota que ela recebeu.
-    A chave só traz o emitente. O destinatário, quando a resposta da SEFAZ o informa, tem de ser ela."""
+    A chave só traz o emitente. O destinatário, quando a resposta da SEFAZ o informa, tem de ser ela. Sem o CNPJ, não há como saber."""
     if len(alvos) != 1 or info.modelo != "55" or "nfe_entrada" not in alvos[0].tipos:
         return []
     alvo = alvos[0]
-    if alvo.cnpj and (info.chave[6:20] == alvo.cnpj or info.cnpj_dest not in ("", alvo.cnpj)):
+    if not alvo.cnpj or info.chave[6:20] == alvo.cnpj or info.cnpj_dest not in ("", alvo.cnpj):
         return []
     return [(alvo.ie, "nfe_entrada")]
 

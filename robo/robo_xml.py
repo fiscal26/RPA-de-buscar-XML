@@ -529,7 +529,7 @@ class Executor:
             chaves = set(identificados)
             if not chaves:
                 return RespostaATF.OUTRA_CONSULTA, set()
-            return RespostaATF.DOCUMENTOS, chaves
+            return RespostaATF.DOCUMENTOS if datas else RespostaATF.SO_EVENTOS, chaves
         # as respostas chegam depois do clique em Consultar (hora do próprio ATF)
         horas = [e.hora for e in envios.values() if e.hora]
         desde = min(horas) if horas else datetime.now() - timedelta(minutes=1)
@@ -625,7 +625,9 @@ class Executor:
         sem_empresa = list(recolha.ignorados)
         brutos = list(recolha.conferencia)
         alvos_por_ie = {alvo.ie: alvo for alvo in alvos}
-        for chave, anexos in recolha.respostas.items():
+        for chave in recolha.respostas.keys() | recolha.eventos.keys():
+            # o cancelamento que veio em outra mensagem conta junto com as notas da consulta
+            anexos = [*recolha.respostas.get(chave, []), *recolha.eventos.get(chave, [])]
             if anexos:
                 ie, tipo = chave
                 alvo = arquivos.Alvo(ie, alvos_por_ie[ie].cnpj, [tipo])
@@ -648,7 +650,7 @@ class Executor:
             for t in trabalhos:
                 for tipo in t.tipos:
                     baixados = por_destino.get((t.ie, tipo))
-                    if baixados and recolha.respostas.get((t.ie, tipo)):
+                    if baixados:
                         if t.confirmar_reserva():
                             self._salvar_originais(t, tipo, baixados)
                         else:
@@ -660,8 +662,8 @@ class Executor:
                    final: bool = True) -> Resultado:
         if not t.confirmar_reserva():
             for tipo in t.tipos:
-                if recolha.respostas.get((t.ie, tipo)):
-                    self._guardar_para_conferencia(t, por_destino.get((t.ie, tipo), []))
+                if por_destino.get((t.ie, tipo)):
+                    self._guardar_para_conferencia(t, por_destino[(t.ie, tipo)])
             return Resultado("erro", "Reserva ATF encerrada. Confira os anexos e a caixa da rodada.")
         detalhes: dict = {}
         conferencias_xml: dict = {}
@@ -715,11 +717,15 @@ class Executor:
                 continue
             resposta = recolha.respostas.get(chave)
             baixados = por_destino.get(chave, []) if resposta else []
+            # Só o cancelamento chegou: fica na pasta da empresa, para valer quando a nota vier. O pedido continua sem as notas.
+            so_eventos = por_destino.get(chave, []) if not resposta and (final or chave not in faltam) else []
             incerta = chave in recolha.incertas
             # Na releitura ainda pode chegar um XML que contradiga uma ausência da caixa.
             sem = envio.ok and (envio.sem_notas or (resposta == [] and (final or not faltam)))
             versoes = recolha.versoes_a_conferir.get(chave, [])
             try:
+                if so_eventos:
+                    self._salvar_originais(t, tipo, so_eventos)
                 r = self._salvar_originais(t, tipo, baixados, versoes_a_conferir=versoes) if baixados or versoes or sem else None
             except entrega_drive.PublicacaoOcupada as erro:
                 # B9-11: a trava da publicação ocupada (C4) é desta empresa e deste tipo; os XMLs dela já foram
@@ -743,7 +749,8 @@ class Executor:
             elif not final:
                 detalhes[tipo].update(situacao="aguardando", mensagem="aguardando o ATF; o robô lê as mensagens de novo no final")
             else:
-                aviso = "o ATF não entregou em Minhas Mensagens"
+                aviso = ("o ATF entregou só cancelamento, sem as notas; o cancelamento ficou guardado" if so_eventos
+                         else "o ATF não entregou em Minhas Mensagens")
                 if ausencia_inconsistente:
                     aviso = ("A caixa informou ausência, mas o HTML mostrou notas. Confira a divergência."
                              if envio.notas_html else "A caixa informou ausência sem identificar a consulta. Confira.")

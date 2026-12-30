@@ -102,6 +102,8 @@ def test_evento_com_outro_destinatario_nao_entra_na_empresa(dest, fica):
     alvo = arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_entrada"])
     por, fora, _ = arquivos.distribuir_por_empresa([("e.xml", _cancelada(1, dest))], [alvo])
     assert bool(por) is fica and bool(fora) is not fica
+    sem_cnpj = arquivos.Alvo(IE_EMPRESA, "", ["nfe_entrada"])
+    assert not arquivos.distribuir_por_empresa([("e.xml", _cancelada(1, dest))], [sem_cnpj])[0], "sem o CNPJ, não há como saber"
 
 
 def test_evento_sozinho_so_vira_entrada_quando_se_sabe_de_quem_e_a_resposta():
@@ -127,15 +129,61 @@ def test_o_pedido_que_traz_a_nota_leva_o_evento_que_ja_estava_guardado(tmp_path,
         assert len(r["guardados"]) == 2 and do_1[0] in r["guardados"] and do_5[0] not in r["guardados"]
 
 
-@pytest.mark.parametrize("texto, guarda", [(f"Tarefa executada. Inscrição Estadual: {IE_EMPRESA}", True), ("Tarefa executada.", False)])
-def test_mensagem_so_com_o_evento_de_entrada(cfg, monkeypatch, texto, guarda):
-    """Pela caixa do ATF: a mensagem que diz a inscrição guarda o evento na empresa. Sem dizer, nada é dado como respondido."""
+COM_IE = f"Tarefa executada. Inscrição Estadual: {IE_EMPRESA}"
+
+
+def _pela_caixa(cfg, monkeypatch, tipo, *leituras):
+    """Roda o pedido com a caixa do ATF simulada: `leituras` são as mensagens que cada leitura encontra a mais."""
     caixa, atualizacoes = CaixaSimulada(cfg), {}
     robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
-    ev = evento(CLIENTE, arquivos.ler_xml(nfe(CLIENTE, DONO, 1, ie_dest=IE_EMPRESA)).chave)
-    caixa.ao_consultar = lambda: caixa.publicar("m1", [("e.xml", ev)], texto=texto)
-    robo.processar([linha("A", ORG_A, tipos=["nfe_entrada"])])
-    robo._repescar(ler=False)
-    portal = Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS / "portal"
-    assert [p.read_bytes() for p in portal.rglob("092026/*.xml")] == ([ev] if guarda else [])
-    assert guarda or atualizacoes["A"]["status"] == "erro", atualizacoes
+    fila = [list(m) for m in leituras]
+    listar, n = caixa.listar_mensagens, iter(range(100))
+
+    def ler(**k):
+        for anexo, texto in (fila.pop(0) if fila and caixa.consultas else []):  # só depois do pedido
+            caixa.publicar(f"m{next(n)}", [anexo], texto=texto)
+        return listar(**k)
+    caixa.listar_mensagens = ler
+    robo.processar([{**linha("A", ORG_A, tipos=[tipo]), "cnpj": DONO}])
+    try:
+        robo._repescar()
+    except SystemExit:
+        pass  # como hoje: faltando resposta do ATF na última leitura, o robô para e a VPS o religa
+    pasta = Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS
+    portal = pasta / "portal"
+    na_empresa = sorted(arquivos.ler_xml(x).evento for p in portal.rglob("092026/*") if p.is_file()
+                        for _, x in arquivos.extrair(p.read_bytes(), p.name))
+    fora = [p.name for area in ("_nao_identificados", "_sem_empresa") for p in (pasta / area).rglob("*") if p.is_file()]
+    return atualizacoes["A"], na_empresa, fora
+
+
+def _mensagens(tipo):
+    a, b = (DONO, CLIENTE) if tipo == "nfe_saida" else (CLIENTE, DONO)
+    ies = {"ie_emit": IE_EMPRESA} if tipo == "nfe_saida" else {"ie_dest": IE_EMPRESA}
+    n1, n2 = nfe(a, b, 1, valor=100, **ies), nfe(a, b, 2, valor=50, **ies)
+    return (("e.xml", evento(a, arquivos.ler_xml(n1).chave)), COM_IE), (("n.zip", z(n1, n2)), COM_IE)
+
+
+@pytest.mark.parametrize("tipo", ["nfe_saida", "nfe_entrada"])
+@pytest.mark.parametrize("ordem", ["evento e depois notas", "mesma leitura, evento primeiro", "mesma leitura, notas primeiro"])
+def test_cancelamento_em_mensagem_propria_nao_encerra_a_consulta(cfg, monkeypatch, tipo, ordem):
+    ev, notas = _mensagens(tipo)
+    leituras = {"evento e depois notas": ([ev], [notas]), "mesma leitura, evento primeiro": ([ev, notas],),
+                "mesma leitura, notas primeiro": ([notas, ev],)}[ordem]
+    tarefa, na_empresa, fora = _pela_caixa(cfg, monkeypatch, tipo, *leituras)
+    assert (tarefa["status"], tarefa["detalhes"][tipo]["notas"], tarefa["detalhes"][tipo]["valor"]) == ("concluido", 1, 50.0), tarefa
+    assert na_empresa == [False, False, True] and not fora
+
+
+@pytest.mark.parametrize("tipo", ["nfe_saida", "nfe_entrada"])
+def test_so_o_cancelamento_fica_guardado_e_o_pedido_diz_que_faltam_as_notas(cfg, monkeypatch, tipo):
+    ev, _ = _mensagens(tipo)
+    tarefa, na_empresa, fora = _pela_caixa(cfg, monkeypatch, tipo, [ev])
+    assert tarefa["status"] == "erro" and "só cancelamento, sem as notas" in tarefa["detalhes"][tipo]["mensagem"], tarefa
+    assert na_empresa == [True] and not fora
+
+
+def test_cancelamento_de_entrada_em_mensagem_que_nao_diz_de_quem_e(cfg, monkeypatch):
+    (anexo, _), _ = _mensagens("nfe_entrada")
+    tarefa, na_empresa, fora = _pela_caixa(cfg, monkeypatch, "nfe_entrada", [(anexo, "Tarefa executada.")])
+    assert tarefa["status"] == "erro" and na_empresa == [] and len(fora) == 1

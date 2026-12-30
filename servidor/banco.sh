@@ -80,6 +80,15 @@ fi
 for parte in pre-data data post-data; do
   pg_restore --use-list="$TMP/lista" --section=$parte --file="$TMP/$parte.sql" "$ARQUIVO" || falha "a cópia está danificada, ou falta espaço em $TMP. Nada foi alterado."
 done
+# Conta apagada depois da cópia: antes de criar as chaves, o mesmo que apagá-la faria. Sem isto, elas não fecham e a volta nunca passaria.
+# As chaves são lidas da própria cópia, que pode ser da versão anterior ou da V1.
+awk '/^ALTER TABLE ONLY public\./ { tabela = $4 }
+     match($0, /FOREIGN KEY \([a-z_0-9]+\) REFERENCES (auth\.users|public\.perfis)\(id\)/) {
+       split(substr($0, RSTART, RLENGTH), p, /[()]/); coluna = p[2]; de = p[3]; sub(/ REFERENCES /, "", de)
+       falta = " where x." coluna " is not null and not exists (select 1 from " de " u where u.id = x." coluna ");"
+       if (/ON DELETE CASCADE/) print "1 delete from " tabela " x" falta; else print "2 update " tabela " x set " coluna " = null" falta
+     }' "$TMP/post-data.sql" | sort -s -k1,1 | cut -d' ' -f2- > "$TMP/contas.sql"
+grep -q '^delete from public.perfis ' "$TMP/contas.sql" || falha "não entendi as chaves da cópia. Nada foi alterado."
 guardar antes-da-volta
 echo "O banco de agora ficou guardado em $GUARDADA"
 {
@@ -89,10 +98,6 @@ echo "O banco de agora ficou guardado em $GUARDADA"
 set client_min_messages = warning;
 create temp table orgs_v1 as select id, nome, ativo from public.organizacoes;
 create temp table perfis_v1 as select id, email, papel::text as papel, ativo from public.perfis;
-create temp table contas_v1 as
-  select c.conrelid::regclass::text as tabela, a.attname as coluna, c.confdeltype = 'c' as apaga, c.confrelid::regclass::text as de
-    from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
-   where c.contype = 'f' and c.connamespace = 'public'::regnamespace and c.confrelid in ('auth.users'::regclass, 'public.perfis'::regclass);
 do $$
 declare r record;
 begin
@@ -124,20 +129,7 @@ begin
 end $$;
 SQL
   cat "$TMP/pre-data.sql" "$TMP/data.sql"
-  cat <<'SQL'
--- Conta apagada depois da cópia: o mesmo que apagá-la faria. Sem isto, as chaves não fecham e a volta nunca passaria.
-do $$
-declare r record; v_ref text;
-begin
-  for r in select t.* from pg_temp.contas_v1 t join pg_attribute a on a.attrelid = to_regclass('public.' || replace(t.tabela, 'public.', '')) and a.attname = t.coluna
-            order by t.apaga desc loop
-    v_ref := case when r.de = 'auth.users' then r.de else 'public.' || replace(r.de, 'public.', '') end;
-    execute format(case when r.apaga then 'delete from public.%1$s x where x.%2$I is not null and not exists (select 1 from %3$s u where u.id = x.%2$I)'
-                        else 'update public.%1$s x set %2$I = null where x.%2$I is not null and not exists (select 1 from %3$s u where u.id = x.%2$I)' end,
-                   replace(r.tabela, 'public.', ''), r.coluna, v_ref);
-  end loop;
-end $$;
-SQL
+  cat "$TMP/contas.sql"
   cat "$TMP/post-data.sql"
   cat <<'SQL'
 \o

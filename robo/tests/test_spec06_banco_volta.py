@@ -120,6 +120,22 @@ def test_contas_e_suspensoes_mudadas_depois_da_copia(banco):
     assert banco.sql("select bool_and(convalidated) from pg_constraint where confrelid='auth.users'::regclass") == "t"
 
 
+def test_a_v1_volta_pela_copia_de_seguranca_mesmo_com_conta_apagada_no_intervalo(banco):
+    """As chaves da V1 para as contas não existem no banco da versão anterior: elas são lidas da cópia."""
+    dono = "00000000-0000-4000-8000-0000000000c1"
+    copia = banco.copiar()
+    banco.sql(f"""insert into auth.users(id) values('{dono}'); insert into perfis(id,org_id,email) values('{dono}','{A}','dono@x');
+      create table so_da_v1(id int, pedida_por uuid references perfis(id) on delete set null); insert into so_da_v1 values(1,'{dono}');""")
+    v1 = banco.tudo()
+    assert banco.rodar("voltar", copia)[0] == 0 and banco.sql("select to_regclass('so_da_v1') is null") == "t"
+    banco.sql(f"delete from auth.users where id='{dono}'")
+    [seguranca] = banco.pasta.glob("antes-da-volta-*.copia")
+    codigo, saida = banco.rodar("voltar", seguranca)
+    assert codigo == 0 and "já é da V1" in saida, saida
+    assert banco.sql("select id || coalesce(pedida_por::text, ' sem dono') from so_da_v1") == "1 sem dono"
+    assert [li for li in v1 if dono not in li] == [li for li in banco.tudo() if li != "1\t\\N"]
+
+
 def test_gatilho_de_evento_do_supabase_continua(banco):
     banco.dono("""create function public.ligar_rls() returns event_trigger language plpgsql as 'begin end';
       create event trigger ensure_rls on ddl_command_end execute function public.ligar_rls();""")

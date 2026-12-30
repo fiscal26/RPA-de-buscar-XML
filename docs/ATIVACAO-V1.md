@@ -73,7 +73,7 @@ Reserve uma hora, longe das 4h da manhã (a VPS religa os robôs nesse horário)
 
    O comando só volta quando o envio termina. Se voltar com erro, veja `tail -n 30 /home/lotivisse/xml/drive.log`, resolva e repita.
    Se este passo for pulado ou feito fora da ordem, o que o robô antigo refez por último fica com a versão velha no Drive para sempre.
-6. **Banco.** Primeiro a cópia, com o robô e o envio já parados. **Sem a mensagem "Cópia guardada", não continue.** O programa vem da V1, sem trocar o código em uso. Troque `COMMIT_DA_V1` pelo último commit do pull request que vai ser publicado:
+6. **Banco.** Primeiro a cópia, com o robô e o envio já parados. **Sem a mensagem "Cópia guardada", não continue:** o banco ainda não mudou, então basta religar tudo como estava, como até o passo 5. O programa vem da V1, sem trocar o código em uso. Troque `COMMIT_DA_V1` pelo último commit do pull request que vai ser publicado:
 
    ```bash
    sudo -u lotivisse git -C /home/lotivisse/xml/app fetch -q origin && sudo -u lotivisse git -C /home/lotivisse/xml/app show COMMIT_DA_V1:servidor/banco.sh | sudo tee /home/lotivisse/xml/banco/banco.sh > /dev/null
@@ -124,7 +124,7 @@ Reserve uma hora, longe das 4h da manhã (a VPS religa os robôs nesse horário)
 11. **Confira.** No portal, "Robô ligado" e um pedido de uma empresa de teste até o fim. Acompanhe com `lotivisse log xml`. Nenhum escritório mudou de entrega ainda, então é normal o pedido dizer "este pedido não acompanha a chegada".
 
 **Se um passo falhar, pare e chame a engenharia.** Com o robô parado, os pedidos esperam na fila e nada se perde. Até o passo 5, basta religar o robô e o envio antigos
-(`sudo systemctl start lotivisse-robo@xml lotivisse-xml-drive.timer`). **Do passo 6 em diante, não religue o robô antigo**, a não ser pelo roteiro de volta, abaixo.
+(`sudo systemctl start lotivisse-robo@xml lotivisse-xml-drive.timer`). **Depois de rodar o `schema.sql` (passo 6), não religue o robô antigo**, a não ser pelo roteiro de volta, abaixo.
 
 **Daqui em diante, o banco só recebe migração nova**, em ordem, com a última aplicada anotada. O `schema.sql` inteiro se recusa a rodar enquanto houver escritório na entrega nova. Se usar `psql`, passe `-v ON_ERROR_STOP=1`:
 sem isso, ele ignora a recusa. Nunca rode sozinha uma migração antiga: ela traz de volta funções antigas.
@@ -218,23 +218,24 @@ Os arquivos já baixados continuam no servidor e no Drive. Antes de apagar, o pr
 9. **Olhe o Monitor Fiscal no dia seguinte.** O banco voltou a um ponto da fila da SEFAZ que o robô já tinha passado. Se o registro (`lotivisse log xml`) repetir "NSU local X, NSU da SEFAZ Y" para uma empresa, sem avançar, chame a engenharia.
    As notas desse intervalo já estão no servidor, mas não aparecem no portal.
 
-**Para subir à V1 de novo,** faça antes, nesta ordem:
+**Para subir à V1 de novo,** repita a Parte 1 inteira, com uma cópia nova e três diferenças. Não as antecipe: até o robô antigo parar, elas fariam a V1 rodar no banco antigo, ou o envio antigo mandar o que está bloqueado.
 
-1. Tire o bloqueio do envio. Com ele, a V1 deixa de enviar arquivo sem avisar:
+- **No passo 7,** em vez de publicar, desfaça o *rollback* na Vercel. Sem isso, os próximos merges também não vão ao ar.
+- **Logo antes do passo 8,** volte o código ao ramo principal:
 
-   ```bash
-   sudo rm /etc/systemd/system/lotivisse-xml-drive.service.d/volta.conf && sudo systemctl daemon-reload
-   ```
+  ```bash
+  sudo -u lotivisse git -C /home/lotivisse/xml/app checkout -q main
+  ```
 
-2. Volte o código ao ramo principal:
+- **Logo antes do passo 9,** tire o bloqueio do envio. Com ele, a V1 deixaria de enviar arquivo sem avisar:
 
-   ```bash
-   sudo -u lotivisse git -C /home/lotivisse/xml/app checkout -q main
-   ```
+  ```bash
+  sudo rm -f /etc/systemd/system/lotivisse-xml-drive.service.d/volta.conf && sudo systemctl daemon-reload
+  ```
 
-   O robô antigo continua com o código que já tinha carregado. Siga direto para o próximo item, sem religá-lo.
-3. Na Vercel, desfaça o *rollback*. Sem isso, os próximos merges não vão ao ar.
-4. Repita a Parte 1 inteira, com uma cópia nova. O monitor de NFC-e começa do zero e pode gastar de novo consultas pagas já feitas.
+O monitor de NFC-e começa do zero e pode gastar de novo consultas pagas já feitas.
+
+**Se a volta foi engano,** a engenharia pode devolver também o banco da V1, com a cópia `antes-da-volta-...` e o mesmo programa.
 
 ## Parte 2. Ligar a entrega nova em um escritório
 

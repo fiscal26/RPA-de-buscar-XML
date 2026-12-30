@@ -358,6 +358,8 @@ class Recolha:
     # Respostas individualmente atribuídas à mesma consulta, mas incompatíveis entre si.
     # Servem só para apontar divergência de chave, nunca como resposta conclusiva.
     versoes_a_conferir: dict[ConsultaATF, list[tuple[str, bytes]]] = field(default_factory=dict)
+    # Mensagem só com cancelamento, sem nota nenhuma: não responde a consulta, que continua à espera das notas.
+    eventos: dict[ConsultaATF, list[tuple[str, bytes]]] = field(default_factory=dict)
 
     def pendentes(self, consultas: dict[str, set[ConsultaATF]]) -> set[ConsultaATF]:
         return {chave for chaves in consultas.values() for chave in chaves if chave not in self.respostas}
@@ -369,6 +371,7 @@ MENSAGEM_INDICA_ANEXO = re.compile(r"abra\s+o\s+arquivo\s+em\s+anexo|arquivo\s+d
 
 class RespostaATF(Enum):
     DOCUMENTOS = "documentos"
+    SO_EVENTOS = "so_eventos"
     SEM_DADOS = "sem_dados"
     AUSENCIA_AMBIGUA = "ausencia_ambigua"
     CONFERENCIA = "conferencia"
@@ -1630,6 +1633,7 @@ class AtfPB:
         codigos = {codigo for codigo, chaves in consultas.items() if chaves & pendentes_iniciais}
         respostas_anteriores = recolha.respostas.copy()
         versoes_anteriores = recolha.versoes_a_conferir.copy()
+        eventos_anteriores = {chave: list(anexos) for chave, anexos in recolha.eventos.items()}
         capt = CapturadorArquivos(self.contexto, self.cfg["chrome"]["pasta_downloads"], log=self.aviso)
         limite = time.time() + minutos * 60
         lidas = 0
@@ -1660,6 +1664,10 @@ class AtfPB:
                     classe, chaves = relevante(codigo, anexos, textos, recebida_em)
                     if classe is RespostaATF.OUTRA_CONSULTA:
                         recolha.ignorados.extend(anexos)
+                        continue
+                    if classe is RespostaATF.SO_EVENTOS and len(chaves) == 1 and not faltou_anexo:
+                        recolha.eventos.setdefault(*chaves, []).extend(anexos)
+                        self._log("Mensagem só com cancelamento: a consulta continua à espera das notas")
                         continue
                     if classe is RespostaATF.AUSENCIA_AMBIGUA and not faltou_anexo:
                         recolha.ausencias_ambiguas.update(chaves)
@@ -1717,6 +1725,9 @@ class AtfPB:
                 for chave, anexos in recolha.respostas.items():
                     if respostas_anteriores.get(chave) is not anexos:
                         recolha.conferencia.extend(anexos)
+                for chave, anexos in recolha.eventos.items():
+                    recolha.conferencia.extend(anexos[len(eventos_anteriores.get(chave, [])):])
+                recolha.eventos = eventos_anteriores
                 recolha.respostas = respostas_anteriores
                 recolha.versoes_a_conferir = versoes_anteriores
                 recolha.incertas.update(pendentes_iniciais)
