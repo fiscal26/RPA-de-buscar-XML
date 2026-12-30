@@ -524,7 +524,8 @@ class Executor:
                     return RespostaATF.OUTRA_CONSULTA, set()
                 return RespostaATF.CONFERENCIA, candidatas
             alvos_mensagem = [arquivos.Alvo(ie, por_ie[ie].cnpj, [tipo]) for ie, tipo in candidatas]
-            identificados, _ = arquivos.distribuir(xmls, alvos_mensagem)
+            # a mensagem que diz a inscrição e só serve a uma consulta é da empresa, mesmo que traga só o evento
+            identificados, _ = arquivos.distribuir(xmls, alvos_mensagem, da_empresa=bool(documento) and len(candidatas) == 1)
             chaves = set(identificados)
             if not chaves:
                 return RespostaATF.OUTRA_CONSULTA, set()

@@ -221,6 +221,7 @@ def ler_xml(dados: bytes) -> InfoXml | None:
             retorno = _filho(nomes["retEvento"], "infEvento")
             if _texto(retorno, "chNFe") == info.chave and _texto(retorno, "tpEvento") == info.tipo_evento:
                 info.retorno_evento = _texto(retorno, "cStat")
+                info.cnpj_dest = _texto(retorno, "CNPJDest") or _texto(retorno, "CPFDest")
             else:
                 info.retorno_evento = ""
         info.cnpj_emit = _texto(inf, "CNPJ") or _texto(inf, "CPF")
@@ -308,10 +309,23 @@ def _destinos(info: InfoXml, alvos: list[Alvo]) -> list[tuple[str, str]]:
     return saida
 
 
-def distribuir(arquivos: list[tuple[str, bytes]], alvos: list[Alvo]):
+def _evento_de_entrada(info: InfoXml, alvos: list[Alvo]) -> list[tuple[str, str]]:
+    """Evento sem a nota, em arquivo que já se sabe ser de uma empresa só: não sendo ela a emitente, é de nota que ela recebeu.
+    A chave só traz o emitente. O destinatário, quando a resposta da SEFAZ o informa, tem de ser ela."""
+    if len(alvos) != 1 or info.modelo != "55" or "nfe_entrada" not in alvos[0].tipos:
+        return []
+    alvo = alvos[0]
+    if alvo.cnpj and (info.chave[6:20] == alvo.cnpj or info.cnpj_dest not in ("", alvo.cnpj)):
+        return []
+    return [(alvo.ie, "nfe_entrada")]
+
+
+def distribuir(arquivos: list[tuple[str, bytes]], alvos: list[Alvo], da_empresa: bool = False):
     """Separa os XML recebidos por (IE, tipo). Uma nota entre duas empresas da rodada vai para as
     duas (saída de uma, entrada da outra). Eventos seguem a nota da mesma chave. Devolve
-    ({(ie, tipo): [(nome, dados)]}, sobras): sobras são XML de nenhuma empresa da rodada."""
+    ({(ie, tipo): [(nome, dados)]}, sobras): sobras são XML de nenhuma empresa da rodada.
+    `da_empresa`: os arquivos são a resposta de uma consulta da empresa, ou o acervo dela. O evento de nota recebida que chega
+    antes da nota fica com ela: perdido, a nota cancelada entraria depois como válida."""
     por_destino: dict[tuple[str, str], list[tuple[str, bytes]]] = {}
     sobras: list[tuple[str, bytes]] = []
     destinos_da_chave: dict[str, list[tuple[str, str]]] = {}
@@ -338,6 +352,7 @@ def distribuir(arquivos: list[tuple[str, bytes]], alvos: list[Alvo]):
             destinos = [(a.ie, "nfce" if info.modelo == "65" else "nfe_saida") for a in alvos
                         if a.cnpj and a.cnpj == info.chave[6:20]
                         and ("nfce" if info.modelo == "65" else "nfe_saida") in a.tipos]
+            destinos = destinos or (_evento_de_entrada(info, alvos) if da_empresa else [])
         for d in destinos:
             por_destino.setdefault(d, []).append((nome, dados))
         if not destinos:
@@ -810,13 +825,21 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
         guardados.append(str(arquivo))
         novos += 1
     todos, ilegiveis = [], []
+    notas_do_pedido, eventos_de = set(), {}
     for a in _originais_do_tipo(pasta_mes, nome_tipo, competencia):
         lidos, incompleto = inspecionar_anexo(a.read_bytes(), a.name)
         if incompleto and not lidos:  # ZIP/GZ truncado ou danificado: fica onde está, para conferência
             ilegiveis.append(a.name)
             continue
         todos.extend(lidos)
-    todos = distribuir(todos, [alvo])[0].get((alvo.ie, tipo), [])
+        infos = [info for _, xml in lidos if (info := ler_xml(xml))]
+        if str(a) in guardados:
+            notas_do_pedido.update(info.chave for info in infos if not info.evento)
+        else:
+            eventos_de[str(a)] = {info.chave for info in infos if info.evento}
+    # o evento que chegou antes, sozinho, segue com a nota: a pasta da entrega nova só recebe os arquivos do pedido
+    guardados += [a for a, chaves in eventos_de.items() if chaves & notas_do_pedido]
+    todos = distribuir(todos, [alvo], da_empresa=True)[0].get((alvo.ie, tipo), [])
     if periodo:
         inicio, fim = (dia.isoformat() for dia in periodo)
         # Um arquivo já deslocado pelo migrador antigo pode ter nome canônico
@@ -828,7 +851,7 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
     for nome, dados in versoes_a_conferir:
         lidos, _ = inspecionar_anexo(dados, nome)
         suspeitos.extend(lidos)
-    suspeitos = distribuir(suspeitos, [alvo])[0].get((alvo.ie, tipo), []) if suspeitos else []
+    suspeitos = distribuir(suspeitos, [alvo], da_empresa=True)[0].get((alvo.ie, tipo), []) if suspeitos else []
     canceladas: set[str] = set()
     legado = _versoes_legadas(pasta_mes, nome_tipo, alvo, tipo, competencia)
     # As respostas conflitantes confirmam chaves em conferência. Suas outras notas
@@ -1583,7 +1606,7 @@ def inspecionar_anexo(dados: bytes, nome: str) -> tuple[list[tuple[str, bytes]],
 
 
 def distribuir_por_empresa(brutos: list[tuple[str, bytes]], alvos: list[Alvo]):
-    """Separa XMLs de ZIPs mistos e conserva o original na área de conferência."""
+    """Separa XMLs de ZIPs mistos e conserva o original na área de conferência. Os arquivos são a resposta de uma consulta de `alvos`."""
     por_destino, sem_empresa, conferir = {}, [], []
     # Eventos em anexos separados ainda seguem a nota da mesma chave.
     todos = []
@@ -1596,7 +1619,7 @@ def distribuir_por_empresa(brutos: list[tuple[str, bytes]], alvos: list[Alvo]):
             grupos.append((nome, dados, xmls, inicio, incompleto))
         else:
             conferir.append((nome, dados))
-    por_xml, _ = distribuir(todos, alvos)
+    por_xml, _ = distribuir(todos, alvos, da_empresa=True)
     destinos_por_indice = {}
     for destino, itens in por_xml.items():
         for indice, _ in itens:

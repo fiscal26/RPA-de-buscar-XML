@@ -575,7 +575,8 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
 
 def descobrir_series(cliente: ClienteSvrs, series: list[EstadoSerie], historico: int, tolerancia: int) -> None:
     """Primeiro as notas novas de todas as séries; depois as reconsultas; por último a busca para trás, começando pela
-    série menos adiantada (uma série com muitos números não gasta sozinha a cota das outras)."""
+    série menos adiantada (uma série com muitos números não gasta sozinha a cota das outras). Na primeira busca da empresa, "novas" já
+    percorre os números anteriores à nota de referência, série por série: uma série pequena pode levar algumas rodadas para aparecer."""
     for etapa in ("novas", "vagos", "ampliar"):
         ordem = series if etapa != "ampliar" else sorted(
             series, key=lambda s: int(s.referencia[25:34]) - (s.menor_consultado or 0))
