@@ -144,10 +144,11 @@ class ResultadoEmitidas:
     mensagem: str = ""
     espera_minutos: int = 0
     reconsultado: bool = False
+    buscas: list[dict] = field(default_factory=list)  # as que não acharam a nota
 
     def para_portal(self) -> dict:
         return {"series": [s.para_portal() for s in self.series], "notas": [n.para_portal() for n in self.notas.values()],
-                "status": self.status, "mensagem": self.mensagem[:500], "espera_minutos": self.espera_minutos,
+                "buscas": self.buscas, "status": self.status, "mensagem": self.mensagem[:500], "espera_minutos": self.espera_minutos,
                 "reconsultado": self.reconsultado}
 
 
@@ -181,7 +182,12 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
             # a autorizada também conta como conferida: sem isso volta sempre na frente da fila. O banco não rebaixa a situação
             res.notas.setdefault(chave, NotaEmitida(chave, situacao="pendente" if pendente else "autorizada")).situacao_consultada = True
 
+    procuradas: list[str] = []
     try:
+        for chave in nfce.procurar_pedidas(cliente, res.series, empresa.get("buscas") or [], res.buscas, int(opcoes.get("tolerancia", 5))):
+            procuradas.append(chave)
+            res.notas.setdefault(chave, NotaEmitida(chave))
+            consultar_situacao(chave, pendente=True)
         for chave, pendente in pedidas.items():
             if pendente:
                 consultar_situacao(chave, pendente=True)
@@ -192,7 +198,7 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
                 for numero, chave in s.achadas.items():
                     res.notas.setdefault(chave, NotaEmitida(chave)).reaproveitada |= numero in s.reaproveitadas
         for chave in dict.fromkeys([c for s in res.series for c in s.achadas.values()] + list(pedidas)):
-            if not pedidas.get(chave):
+            if not pedidas.get(chave) and chave not in procuradas:
                 consultar_situacao(chave, pendente=chave in res.notas)
         confirmar_fim(cliente)
         if empresa.get("reconsultar"):
@@ -207,8 +213,8 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
     except ErroNfce as e:
         partes.append(str(e))
         res.status, res.espera_minutos = "erro", 61
-    nfce.marcar_fora_da_sequencia(list(res.notas.values()))
-    partes.insert(0, f"{sum(len(s.achadas) for s in res.series)} NF-e nova(s)")
+    nfce.marcar_fora_da_sequencia(list(res.notas.values()), res.series)
+    partes.insert(0, f"{len({c for s in res.series for c in s.achadas.values()} | set(procuradas))} NF-e nova(s)")
 
     # XML: primeiro os que o portal já tem (enviados pelo escritório) e falta salvar; depois baixar do portal da SVRS
     if res.status == "ok":

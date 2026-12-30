@@ -1388,6 +1388,15 @@ class Portal:
         """NF-e recebidas: os NSU que não abriram em rodadas anteriores. None: reserva perdida."""
         return self._r("POST", "/rest/v1/rpc/xml_nfe_lacunas", json={"p_id": m["id"], "p_tentativa": m["tentativa_id"]}).json()
 
+    def buscas_monitor(self, origem: str, m: dict) -> list[dict]:
+        """As notas que o escritório mandou procurar e que ainda não estão no acervo (PO-78-47)."""
+        return self._r("POST", "/rest/v1/rpc/xml_monitor_buscas_abertas",
+                       json={"p_origem": origem, "p_id": m["id"], "p_tentativa": m["tentativa_id"]}).json() or []
+
+    def responder_buscas(self, origem: str, m: dict, respostas: list[dict]) -> None:
+        self._r("POST", "/rest/v1/rpc/xml_monitor_buscas_responder",
+                json={"p_origem": origem, "p_id": m["id"], "p_tentativa": m["tentativa_id"], "p_respostas": respostas})
+
     def concluir_monitor(self, mid: str, r: dict, tentativa: str | None = None) -> int:
         return self._r("POST", "/rest/v1/rpc/xml_nfe_concluir", json={
             "p_id": mid, "p_ultimo_nsu": r.get("ultimo_nsu") or 0, "p_max_nsu": r.get("max_nsu") or 0,
@@ -1984,6 +1993,7 @@ class Robo:
                     m["lacunas"] = self.portal.lacunas_monitor(m)
                 except Exception as e:  # banco sem o registro: o documento que não abre segura o cursor, como antes
                     log.warning("   Monitor Fiscal de %s: documentos sem leitura não consultados no portal: %s", m["nome"], e)
+                self._ler_buscas("nfe_recebidas", m)
                 r = executar_monitor(self.cfg, m, self.privada, confirmar_reserva=confirmar_reserva)
             finally:
                 trava.release()
@@ -2006,12 +2016,29 @@ class Robo:
             r = {"status": "erro", "mensagem": "Falha inesperada na consulta; o robô tenta de novo em 1 hora.",
                  "ultimo_nsu": m.get("ultimo_nsu") or 0, "notas": [], "espera_minutos": 61}
         try:
+            self._responder_buscas("nfe_recebidas", m, r)
             novas = self.portal.concluir_monitor(m["id"], r, m.get("tentativa_id"))
         except Exception as e:  # os arquivos já estão salvos; a próxima consulta continua do NSU antigo
             log.warning("   Monitor Fiscal de %s não gravado no portal: %s", m["nome"], e)
             novas = 0
         log.info("   Monitor Fiscal %s -> %s: %s%s", m["nome"], r["status"], r.get("mensagem", ""),
                  f" ({novas} nova(s))" if novas else "")
+
+    def _ler_buscas(self, origem: str, m: dict) -> None:
+        try:
+            m["buscas"] = self.portal.buscas_monitor(origem, m)
+        except Exception as e:  # banco sem a busca, ou falha: a consulta de sempre continua, e a busca fica para a próxima
+            log.warning("   Monitor de %s: notas a procurar não lidas no portal: %s", m["nome"], e)
+            m["buscas"] = []
+
+    def _responder_buscas(self, origem: str, m: dict, r: dict) -> None:
+        """Antes de concluir, que encerra a tentativa. O que não for gravado é procurado de novo na próxima consulta."""
+        if not r.get("buscas"):
+            return
+        try:
+            self.portal.responder_buscas(origem, m, r["buscas"])
+        except Exception as e:
+            log.warning("   Monitor de %s: resposta das notas procuradas não gravada no portal: %s", m["nome"], e)
 
     def _um_nfce(self, m: dict):
         from nfce import ReservaNfcePerdida
@@ -2026,6 +2053,7 @@ class Robo:
 
         try:
             confirmar_reserva()
+            self._ler_buscas("nfce_monitor", m)
             r = executar_nfce(self.cfg, m, self.privada, confirmar_reserva=confirmar_reserva)
         except ReservaNfcePerdida:
             log.info("   Monitor NFC-e de %s perdeu a reserva.", m["nome"])
@@ -2035,6 +2063,7 @@ class Robo:
             r = {"status": "erro", "mensagem": "Falha inesperada na consulta; o robô tenta de novo em 1 hora.",
                  "series": [], "notas": [], "espera_minutos": 61}
         try:
+            self._responder_buscas("nfce_monitor", m, r)
             novas = self.portal.concluir_nfce(m, r)
         except Exception as e:
             log.warning("   Monitor NFC-e de %s não gravado no portal: %s", m["nome"], e)
@@ -2060,6 +2089,7 @@ class Robo:
         uso = meudanfe.Uso()
         try:
             confirmar_reserva()
+            self._ler_buscas("nfe_emitidas", m)
             r = executar_nfe_emitidas(self.cfg, m, self.privada, confirmar_reserva=confirmar_reserva, uso_meudanfe=uso)
         except ReservaNfcePerdida:
             log.info("   Monitor NF-e emitidas de %s perdeu a reserva.", m["nome"])
@@ -2073,6 +2103,7 @@ class Robo:
         except Exception as e:  # o painel de saldos não pode impedir a gravação das notas
             log.warning("   Uso do Meu Danfe não gravado no portal: %s", e)
         try:
+            self._responder_buscas("nfe_emitidas", m, r)
             novas = self.portal.concluir_nfe_emitidas(m, r)
         except Exception as e:
             log.warning("   Monitor NF-e emitidas de %s não gravado no portal: %s", m["nome"], e)
@@ -2505,7 +2536,7 @@ def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None, *, confirma
             r = nfe.monitorar(cliente, int(m.get("ultimo_nsu") or 0), cfg["pastas"]["destino"], contexto_recebidas(m),
                               ciencia=bool(m.get("ciencia", True)), pendentes=m.get("pendentes") or [],
                               pdf=bool(opc.get("pdf", True)), confirmar_reserva=confirmar_reserva,
-                              lacunas=m.get("lacunas"))
+                              lacunas=m.get("lacunas"), buscas=m.get("buscas"))
     except (nfse.ErroADN, nfe.ErroSefaz) as e:
         texto = str(e)
         if "certificado" in texto.lower():
@@ -2521,7 +2552,7 @@ def executar_monitor(cfg: dict, m: dict, privada, sessao_falsa=None, *, confirma
     if r.aviso:
         partes.append(r.aviso)
     return {"status": "erro" if r.parcial else "ok", "mensagem": ", ".join(partes), "ultimo_nsu": r.ult_nsu, "max_nsu": r.max_nsu,
-            "lacunas": r.lacunas,
+            "lacunas": r.lacunas, "buscas": r.buscas,
             "notas": [n.para_portal() for n in r.notas.values()], "espera_minutos": r.espera_minutos}
 
 

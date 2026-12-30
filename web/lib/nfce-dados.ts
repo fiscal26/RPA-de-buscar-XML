@@ -85,21 +85,32 @@ export async function carregarSaltos(supabase: SupabaseClient, monitorId?: strin
   return (data ?? []) as SaltoNumeracao[];
 }
 
+/** As notas sem as que o escritório mandou procurar pelo número e que estão fora da numeração que o robô acompanha. */
+export function semAvulsas<T extends { serie: string; numero: number }>(notas: T[], avulsas: { serie: string; numero: number }[]): T[] {
+  const fora = new Set(avulsas.map((a) => `${a.serie}:${a.numero}`));
+  return fora.size ? notas.filter((n) => !fora.has(`${n.serie}:${n.numero}`)) : notas;
+}
+
 export type AvisoSerie = { semNotas: [number, number] | null; naoProcurado: [number, number] | null };
 
-/** Por série, o que a busca deixou sem procurar na competência que começa em `de` (AAAA-MM-DD, Brasília). */
+/** Por série, o que a busca deixou sem procurar na competência que começa em `de` (AAAA-MM-DD, Brasília). As `avulsas`, que o escritório
+ *  mandou procurar pelo número, não dizem até onde o robô foi. */
 export async function avisosDaNumeracao(supabase: SupabaseClient, tabela: "xml_nfce_notas" | "xml_nfe_emit_notas",
   empresa: { org_id: string; cnpj: string }, de: string, series: { serie: string; menor_consultado: number | null; vagos: number[] }[],
-  notas: { serie: string; numero: number; reaproveitada: boolean }[]): Promise<Record<string, AvisoSerie>> {
+  notas: { serie: string; numero: number; reaproveitada: boolean }[], avulsas: { serie: string; numero: number }[] = []): Promise<Record<string, AvisoSerie>> {
   const inicio = new Date(`${de}T00:00:00-03:00`).toISOString();
-  const daSerie = (serie: string) => supabase.from(tabela).select("numero, emissao").eq("org_id", empresa.org_id).eq("cnpj", empresa.cnpj).eq("serie", serie);
+  const daSerie = (serie: string) => {
+    const fora = avulsas.filter((a) => a.serie === serie).map((a) => a.numero);
+    const q = supabase.from(tabela).select("numero, emissao").eq("org_id", empresa.org_id).eq("cnpj", empresa.cnpj).eq("serie", serie);
+    return fora.length ? q.not("numero", "in", `(${fora.join(",")})`) : q;
+  };
   const ler = async (serie: string, consulta: PromiseLike<{ data: unknown[] | null; error: { code?: string; message: string } | null }>) => {
     const { data, error } = await consulta;
     if (error && !semTabela(error.code ?? "")) throw new Error(`Numeração da série ${serie}: ${error.message}`);
     return ((data ?? []) as { numero: number }[]).map((n) => n.numero);
   };
   const pares = await Promise.all(series.map(async (s): Promise<[string, AvisoSerie]> => {
-    const doMes = notas.filter((n) => Number(n.serie) === Number(s.serie));
+    const doMes = semAvulsas(notas, avulsas).filter((n) => Number(n.serie) === Number(s.serie));
     // a fora da sequência foi procurada como as outras; só não diz onde a numeração do mês começa
     const emOrdem = doMes.filter((n) => !n.reaproveitada).map((n) => n.numero);
     if (!emOrdem.length) return [s.serie, { semNotas: null, naoProcurado: null }];

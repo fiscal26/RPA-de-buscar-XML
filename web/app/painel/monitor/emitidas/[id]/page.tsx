@@ -5,6 +5,9 @@ import Icone from "@/components/Icones";
 import { carregarEntrega } from "@/lib/pastas-dados";
 import MensagemRobo from "@/components/ui/MensagemRobo";
 import EntregaPasta from "../../EntregaPasta";
+import BuscaNota from "../../BuscaNota";
+import { carregarBusca } from "@/lib/busca-dados";
+import { lerNumero } from "@/lib/busca-nota";
 import BotaoRemover from "../../../empresas/BotaoRemover";
 import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
@@ -12,7 +15,7 @@ import { competenciaBR, limitesMes, mesAnterior, mesDe, reais } from "@/lib/nfce
 import { SITUACAO_EMPRESA_EMITIDAS, resumirEmitidas } from "@/lib/nfe-emitidas";
 import { carregarEmpresaEmitidas, carregarEmpresasEmitidas, carregarNotasEmitidas, carregarSeriesEmitidas } from "@/lib/nfe-emitidas-dados";
 import { consultarAgoraEmitidas, reconsultarEmitidas, removerEmitidas } from "../actions";
-import { avisosDaNumeracao, carregarSaltos } from "@/lib/nfce-dados";
+import { avisosDaNumeracao, carregarSaltos, semAvulsas } from "@/lib/nfce-dados";
 import { hojeBR } from "@/lib/vagos";
 import SeriesEmitidas from "./SeriesEmitidas";
 import TabelaNotasEmitidas from "./TabelaNotasEmitidas";
@@ -43,8 +46,11 @@ export default async function NotasEmitidas({ params, searchParams }: {
     carregarEmpresasEmitidas(supabase), carregarNotasEmitidas(supabase, de, ate, empresa), carregarSeriesEmitidas(supabase, empresa.id),
     carregarSaltos(supabase, empresa.id), carregarEntrega(supabase, empresa.org_id, "nfe_emitidas", empresa.cnpj),
   ]);
+  const alvo = lerNumero(termo, serie, series.map((x) => x.serie), empresa.cnpj, "55");
+  const acervo = await carregarBusca(supabase, empresa, "nfe_emitidas", alvo);
+  const avulsas = acervo && acervo !== "falha" ? acervo.avulsas : [];
   const mesmoMes = de.slice(0, 7) === ate.slice(0, 7);
-  const avisos = mesmoMes ? await avisosDaNumeracao(supabase, "xml_nfe_emit_notas", empresa, de, series, todas) : {};
+  const avisos = mesmoMes ? await avisosDaNumeracao(supabase, "xml_nfe_emit_notas", empresa, de, series, todas, avulsas) : {};
   todas.sort((a, b) => (b.emissao ?? "").localeCompare(a.emissao ?? "") || b.numero - a.numero);
   const digitos = termo.replace(/\D/g, "");
   const minusculo = termo.toLowerCase();
@@ -121,7 +127,7 @@ export default async function NotasEmitidas({ params, searchParams }: {
       )}
 
       <SeriesEmitidas empresaId={empresa.id} series={series} gerencia={gerencia} ie={empresa.ie} hoje={hojeBR()}
-        numerosPorSerie={mesmoMes ? Object.fromEntries(series.map((x) => [x.serie, todas.filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero)])) : {}}
+        numerosPorSerie={mesmoMes ? Object.fromEntries(series.map((x) => [x.serie, semAvulsas(todas, avulsas).filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero)])) : {}}
         avisos={avisos} saltos={saltos} />
 
       {entrega && <EntregaPasta entrega={entrega} orgId={empresa.org_id} origem="nfe_emitidas" cnpj={empresa.cnpj} mes={mesDoFiltro} />}
@@ -176,6 +182,8 @@ export default async function NotasEmitidas({ params, searchParams }: {
           <Link href={`${base}?de=${limitesMes(anterior)[0]}&ate=${limitesMes(anterior)[1]}`}>{competenciaBR(anterior)}</Link>
         </span>
       </form>
+
+      <BuscaNota acervo={acervo} alvo={alvo} naTela={notas.map((n) => n.chave)} empresa={empresa} origem="nfe_emitidas" entrega={entrega} />
 
       <section className={notas.length ? "cartao cartao-notas cartao-solto" : "cartao cartao-notas"}>
         <TabelaNotasEmitidas notas={notas} empresaId={empresa.id} />

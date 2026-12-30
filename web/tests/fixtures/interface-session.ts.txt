@@ -312,8 +312,31 @@ export const interfaceDb={from:consulta,async rpc(nome:string,p:Record<string,an
  }
  if (nome === 'xml_pastas_monitor_portal' || nome === 'xml_monitor_pendencias_portal') return consulta(nome, []);
  if (nome === 'xml_monitor_entrega') return { data: null, error: null }; // sem a rota ligada
+ if (nome === 'xml_monitor_procurar' || nome === 'xml_monitor_buscar') return buscaRpc(nome, p);
  throw new Error('Escrita fictícia não prevista neste teste');
 }};
+
+// PO-78-47: procurar na SEFAZ a nota que não consta no acervo. A nota 77 devolve falha técnica; a 78, o limite do dia.
+function buscaRpc(nome: string, p: Record<string, any>) {
+  const g = globalThis as unknown as { __buscas?: Record<string, any[]> };
+  const tabela = ({ nfe_recebidas: "xml_nfe_notas", nfe_emitidas: "xml_nfe_emit_notas", nfce_monitor: "xml_nfce_notas" } as Record<string, string>)[p.p_origem];
+  const recebida = p.p_origem === "nfe_recebidas", hora = (h: number) => new Date(Date.now() - h * 3600e3).toISOString();
+  const b = (id: string, numero: number, resultado: string, resto = {}) => ({ id, serie: "001", numero, chave: null, pedida_em: hora(5), pedida_nome: "Ana Fictícia", tentativas: 0,
+    encerrada_em: resultado ? hora(4) : null, resultado, nota: null, emissao: null, na_lista: true, ...resto });
+  const nota = dados.xml_nfce_notas[0];
+  g.__buscas ??= { [`nfce_monitor:${nota.cnpj}`]: [
+    b("b1", 9001, "", { tentativas: 1 }), b("b2", 9002, "", { pedida_em: hora(30) }), b("b3", nota.numero, "achada", { nota: nota.chave, emissao: nota.emissao }),
+    b("b4", 9004, "nao_existe"), b("b5", 9005, "sem_chave"), b("b6", 9006, "recusada"), b("b7", 9007, "sem_resposta"), b("b8", 9008, "parou")] };
+  const buscas = g.__buscas[`${p.p_origem}:${p.p_cnpj}`] ??= [];
+  const notas = dados[tabela].filter((n) => n.cnpj === p.p_cnpj && (p.p_chave ? n.chave === p.p_chave : p.p_numero && n.numero === p.p_numero && (!p.p_serie || n.serie === p.p_serie)));
+  if (nome === "xml_monitor_procurar") return { data: { notas: notas.map((n) => ({ chave: n.chave, serie: n.serie, numero: String(n.numero), emissao: n.emissao, situacao: n.situacao, na_lista: true })),
+    outras: recebida && p.p_chave ? ["Mercado Sol Filial"] : [], avulsas: recebida ? [] : buscas.filter((x) => x.id === "b3").map((x) => ({ serie: x.serie, numero: x.numero })), buscas }, error: null };
+  if (p.p_numero === 77) return { data: null, error: { code: "08006", message: "falha técnica" } };
+  if (p.p_numero === 78) return { data: "limite", error: null };
+  if (notas.length) return { data: "ja_consta", error: null };
+  buscas.unshift(b(`n${buscas.length}`, p.p_numero ?? null, "", { serie: p.p_serie ?? null, chave: p.p_chave ?? null, pedida_em: new Date().toISOString(), pedida_nome: "Marina Oliveira" }));
+  return { data: "ok", error: null };
+}
 
 function falhaDeConsulta() {
   const q = consulta("falha", []);

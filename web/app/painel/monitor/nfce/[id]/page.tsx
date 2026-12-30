@@ -5,7 +5,7 @@ import Icone from "@/components/Icones";
 import BotaoRemover from "../../../empresas/BotaoRemover";
 import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
-import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce, avisosDaNumeracao, carregarSaltos } from "@/lib/nfce-dados";
+import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce, avisosDaNumeracao, carregarSaltos, semAvulsas } from "@/lib/nfce-dados";
 import { SITUACAO_EMPRESA_NFCE, competenciaBR, limitesMes, mesAnterior, mesDe, reais, resumir } from "@/lib/nfce";
 import { classificarVagos, hojeBR, parcialAteNumero, rotuloVagos, vagosQueExistem, vagosSemResposta } from "@/lib/vagos";
 import { consultarAgoraNfce, reconsultarNfce, removerNfce } from "../actions";
@@ -16,6 +16,9 @@ import TabelaNotasNfce from "./TabelaNotasNfce";
 import { carregarEntrega } from "@/lib/pastas-dados";
 import MensagemRobo from "@/components/ui/MensagemRobo";
 import EntregaPasta from "../../EntregaPasta";
+import BuscaNota from "../../BuscaNota";
+import { carregarBusca } from "@/lib/busca-dados";
+import { lerNumero } from "@/lib/busca-nota";
 
 const dia = /^\d{4}-\d{2}-\d{2}$/;
 const numero = (n: number) => n.toLocaleString("pt-BR");
@@ -43,8 +46,11 @@ export default async function NotasNfce({ params, searchParams }: {
     carregarEmpresasNfce(supabase), carregarNotasNfce(supabase, de, ate, empresa), carregarSeriesNfce(supabase, empresa.id),
     carregarSaltos(supabase, empresa.id), carregarEntrega(supabase, empresa.org_id, "nfce_monitor", empresa.cnpj),
   ]);
+  const alvo = lerNumero(termo, serie, series.map((x) => x.serie), empresa.cnpj, "65");
+  const acervo = await carregarBusca(supabase, empresa, "nfce_monitor", alvo);
+  const avulsas = acervo && acervo !== "falha" ? acervo.avulsas : [];
   const mesmoMes = de.slice(0, 7) === ate.slice(0, 7);
-  const avisos = mesmoMes ? await avisosDaNumeracao(supabase, "xml_nfce_notas", empresa, de, series, todas) : {};
+  const avisos = mesmoMes ? await avisosDaNumeracao(supabase, "xml_nfce_notas", empresa, de, series, todas, avulsas) : {};
   todas.sort((a, b) => (b.emissao ?? "").localeCompare(a.emissao ?? "") || b.numero - a.numero);
   const digitos = termo.replace(/\D/g, "");
   const notas = todas.filter((n) => (!status || n.situacao === status) && (!serie || Number(n.serie) === Number(serie))
@@ -150,7 +156,7 @@ export default async function NotasNfce({ params, searchParams }: {
             <IntervalosSerie aviso={avisos[x.serie]} />
             <SaltosSerie saltos={saltos} serie={x.serie} />
             {mesmoMes && (() => {
-              const numeros = todas.filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero);
+              const numeros = semAvulsas(todas, avulsas).filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero);
               const ate_ = parcialAteNumero(x.menor_consultado, numeros);
               return ate_ ? <span className="status st-alerta" title="A leitura da numeração ainda não chegou ao começo da competência. Só avisa: o robô continua de onde parou.">
                 competência parcial até o nº {ate_}</span> : null;
@@ -208,6 +214,8 @@ export default async function NotasNfce({ params, searchParams }: {
           <Link href={`/painel/monitor/nfce/${empresa.id}?de=${limitesMes(anterior)[0]}&ate=${limitesMes(anterior)[1]}`}>{competenciaBR(anterior)}</Link>
         </span>
       </form>
+
+      <BuscaNota acervo={acervo} alvo={alvo} naTela={notas.map((n) => n.chave)} empresa={empresa} origem="nfce_monitor" entrega={entrega} />
 
       <section className={notas.length ? "cartao cartao-notas cartao-solto" : "cartao cartao-notas"}>
         <TabelaNotasNfce notas={notas} empresaId={empresa.id} />

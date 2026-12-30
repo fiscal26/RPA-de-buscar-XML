@@ -653,15 +653,25 @@ button.empresa-mais { padding: 0; width: 34px; height: 34px; font-size: 0.85rem;
 .entrega-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem; margin: 0 0 1rem; }
 .entrega-form label { margin: 0 0 0.3rem; font-size: 0.85rem; }
 .entrega-form input { margin: 0; max-width: 12rem; }
-.entrega-pasta :is(button, summary) { min-block-size: 44px; }
-.entrega-pasta { margin-block-end: 1.25rem; }
+:is(.entrega-pasta, .busca-painel) :is(button, summary) { min-block-size: 44px; }
+:is(.entrega-pasta, .busca-painel) { margin-block-end: 1.25rem; }
 .entrega-pasta code { overflow-wrap: anywhere; }
 .entrega-pedidos, .pendencia-linhas { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; gap: 0.7rem; }
 .entrega-pedidos p, .pendencia-linhas p { margin: 0.2rem 0 0; max-width: 70ch; }
-.pendencia-linhas, .entrega-pasta .empresas-painel-corpo { font-size: 0.9rem; }
+.pendencia-linhas, :is(.entrega-pasta, .busca-painel) .empresas-painel-corpo { font-size: 0.9rem; }
 .pendencia-linhas .pasta-form { margin-block-start: 0.7rem; }
+.busca-nota .chave-nfe { overflow-wrap: anywhere; }
+.busca-oferta { display: flex; align-items: center; flex-wrap: wrap; gap: 0.75rem 1.25rem; }
+.busca-oferta > div:first-of-type { flex: 1 1 20rem; }
+.busca-oferta p { margin: 0; max-width: 70ch; }
+.busca-oferta p + p { margin-block-start: 0.3rem; }
+.busca-oferta :is(button, input) { min-block-size: 44px; }
+.busca-serie { display: flex; align-items: center; gap: 0.5rem; }
+.busca-serie :is(label, input) { margin: 0; }
+.busca-serie input { inline-size: 5rem; }
 .entrega-ajuda summary { padding-inline: 0; }
 .entrega-ajuda ul { margin: 0; padding-left: 1.2rem; max-width: 70ch; }
+.busca-painel .entrega-ajuda ul { padding-left: 0; }
 .entrega-ajuda li + li { margin-block-start: 0.4rem; }
 .pendencia-linhas { margin: 0; }
 .pendencia-linhas > li + li { border-block-start: 1px solid var(--linha); padding-block-start: 0.7rem; }

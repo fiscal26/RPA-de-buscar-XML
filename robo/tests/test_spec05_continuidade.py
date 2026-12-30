@@ -98,7 +98,7 @@ def test_lacunas_vao_na_mesma_gravacao_das_notas_e_do_cursor(monkeypatch, do_ban
     robo = object.__new__(robo_xml.Robo)
     robo.portal, robo.cfg, robo.privada, robo.parar = object.__new__(robo_xml.Portal), {}, None, False
     robo._um_monitor({"id": "m", "tentativa_id": "t", "org_id": ORG, "cnpj": "11222333000181", "nome": "Padaria", "ultimo_nsu": 4})
-    assert [n for n, _ in chamadas] == ["xml_nfe_confirmar", "xml_nfe_lacunas", "xml_nfe_concluir"]
+    assert [n for n, _ in chamadas] == ["xml_nfe_confirmar", "xml_nfe_lacunas", "xml_monitor_buscas_abertas", "xml_nfe_concluir"]
     assert chamadas[-1][1]["p_ultimo_nsu"] == 9
     assert ("p_lacunas" in chamadas[-1][1]) is enviado and (not enviado or chamadas[-1][1]["p_lacunas"] == amb)
 

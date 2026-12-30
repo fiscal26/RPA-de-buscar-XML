@@ -1,5 +1,6 @@
 import Tabela from "@/components/ui/Tabela";
 import Link from "next/link";
+import Icone from "@/components/Icones";
 import { notFound } from "next/navigation";
 import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
@@ -9,6 +10,9 @@ import { carregarEntrega } from "@/lib/pastas-dados";
 import { mesDe } from "@/lib/nfce";
 import MensagemRobo from "@/components/ui/MensagemRobo";
 import EntregaPasta from "../EntregaPasta";
+import BuscaNota from "../BuscaNota";
+import { carregarBusca } from "@/lib/busca-dados";
+import { lerChaveRecebida } from "@/lib/busca-nota";
 
 type Nota = {
   chave: string; numero: string; serie: string; emitente_cnpj: string; emitente_nome: string; emitente_uf: string;
@@ -19,10 +23,10 @@ type Nota = {
 const competencia = (iso: string | null) => (iso ? `${iso.slice(5, 7)}${iso.slice(0, 4)}` : "");
 
 export default async function HistoricoMonitor({ params, searchParams }: {
-  params: Promise<{ id: string }>; searchParams: Promise<{ mes?: string }>;
+  params: Promise<{ id: string }>; searchParams: Promise<{ mes?: string; chave?: string }>;
 }) {
   const { id } = await params;
-  const { mes } = await searchParams;
+  const { mes, chave: digitada = "" } = await searchParams;
   const { supabase, perfil, admin } = await contexto();
   const podeMudar = admin || perfil.papel === "gestor";
   const { data: m } = await supabase.from("xml_nfe_monitor")
@@ -37,6 +41,8 @@ export default async function HistoricoMonitor({ params, searchParams }: {
     consulta = consulta.gte("emissao", new Date(Date.UTC(a, b - 1, 1, 3)).toISOString()).lt("emissao", new Date(Date.UTC(a, b, 1, 3)).toISOString());
   }
   const notas = ((await consulta).data ?? []) as Nota[];
+  const { chave, erro: erroChave } = digitada.trim() ? lerChaveRecebida(digitada, m.cnpj) : {};
+  const acervo = await carregarBusca(supabase, m, "nfe_recebidas", chave ? { chave } : null);
   const validas = notas.filter((x) => x.situacao === "autorizada");
   const total = validas.reduce((s, x) => s + Number(x.valor ?? 0), 0);
   const s = SITUACAO_MONITOR[m.status] ?? SITUACAO_MONITOR.fila;
@@ -63,6 +69,16 @@ export default async function HistoricoMonitor({ params, searchParams }: {
       </div>
 
       {entrega && <EntregaPasta entrega={entrega} orgId={m.org_id} origem="nfe_recebidas" cnpj={m.cnpj} mes={mes && /^\d{4}-\d{2}$/.test(mes) ? mes : mesDe()} />}
+
+      {acervo && <form className="filtros-nfce" role="search" aria-label="Procurar nota pela chave">
+        <label htmlFor="chave">Procurar nota pela chave de acesso</label>
+        <input id="chave" name="chave" type="search" inputMode="numeric" placeholder="44 números" defaultValue={digitada.slice(0, 60)} className="campo-busca"
+          aria-invalid={erroChave ? true : undefined} aria-describedby={erroChave ? "erro-chave" : undefined} />
+        <button type="submit" className="secundario"><Icone nome="busca" tamanho={18} /> Procurar</button>
+        {digitada && <Link href={`/painel/monitor/${id}`} className="botao secundario"><Icone nome="fechar" tamanho={18} /> Limpar</Link>}
+        {erroChave && <p id="erro-chave" className="erro-campo" role="alert">{erroChave}</p>}
+      </form>}
+      <BuscaNota acervo={acervo} alvo={chave ? { chave } : null} naTela={[]} empresa={m} origem="nfe_recebidas" entrega={entrega} />
 
       <section className={notas.length ? "cartao cartao-solto" : "cartao"}>
         <div className="cartao-topo">

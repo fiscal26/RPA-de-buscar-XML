@@ -273,6 +273,9 @@ da consulta pública da SEFAZ (captcha pelo 2Captcha). Hoje atende o RN. Detalhe
 (6) por último, `20261231170000_monitores_abrir.sql`, que destrava as três rotas sem ligar nenhuma. Antes do passo 6, confira no servidor que o robô em execução é o do passo 2: `grep -c xml_monitor_pedido_fechar <pasta do programa>/robo/publicador_monitor.py`
 precisa mostrar 1 ou mais (0 é robô antigo, que não atenderia "Entregar este mês"), e o último reinício do serviço precisa ser depois da atualização.
 
+**Busca de nota que não consta no acervo, uma atualização por vez:** (1) `20261231180000_monitores_busca.sql`, que funciona com o robô anterior; (2) robô (`sudo lotivisse atualizar xml`); (3) portal. Com o portal novo e o robô antigo, a busca fica
+"Na fila" e, depois de 25 horas, a tela diz que o robô não respondeu. Não apague linhas de `xml_monitor_buscas`: são elas que impedem uma nota procurada fora da numeração de mudar o ponto de onde o robô continua.
+
 **Ligar os monitores de um escritório, um escritório por vez:** a rota do ATF (`sefaz_pb`) já precisa estar em `nova`. Ponha a rota do monitor em `preparando`; em Empresas, Pastas no Drive, confirme as pastas que apareceram, inclusive as de empresa que só está no monitor;
 ponha a rota em `nova`; depois da primeira passada do robô, resolva em "Notas do Monitor Fiscal que não entraram na pasta" as inscrições a indicar e confira um mês na pasta. **Não tem volta de versão:** ligada a rota de um monitor em qualquer escritório, o robô não pode voltar a uma versão
 anterior a esta: ele não conhece a rota e para o envio de **todos** os escritórios. Para parar só um escritório, use `pausada`.

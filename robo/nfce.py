@@ -365,6 +365,14 @@ def competencia_mais_antiga(hoje: date) -> str:
     return f"{meses // 12 % 100:02d}{meses % 12 + 1:02d}"
 
 
+def reabrir_vizinhos(s: EstadoSerie, numero: int, tolerancia: int, hoje: date) -> None:
+    """Nota achada dentro de um salto: as vizinhas podem ter chegado depois da consulta única delas. O registro fica para a
+    rodada seguinte, se esta for interrompida."""
+    for n in range(numero - tolerancia, numero + tolerancia + 1):
+        if s.vagos_estado.get(str(n), {}).get("salto"):
+            s.vagos_estado[str(n)] = {"visto": hoje.isoformat(), "novo": True}
+
+
 def intervalo_abaixo_da_referencia(s: EstadoSerie, minimo: int) -> list[int]:
     """Números entre a referência e a nota conhecida mais antiga que nunca foram olhados (não são nota nem vago): sobram
     quando a referência é trocada depois de um salto da numeração. Devolve o próximo intervalo, de cima para baixo, com no
@@ -435,13 +443,6 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             s.menor_consultado = menor_seguro[0]
         provisorios.clear()
 
-    def reabrir_vizinhos(numero: int):
-        """Nota achada dentro de um salto: as vizinhas podem ter chegado depois da consulta única delas. O registro fica
-        para a rodada seguinte, se esta for interrompida."""
-        for n in range(numero - tolerancia, numero + tolerancia + 1):
-            if estado.get(str(n), {}).get("salto"):
-                estado[str(n)] = {"visto": hoje.isoformat(), "novo": True}
-
     def provar(numero: int) -> bool:
         r = cliente.achar(s.referencia, s.serie, numero)
         consultados.add(numero)
@@ -452,7 +453,7 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             s.achadas[numero] = r.chave
             s.conhecidos.add(numero)
             vagos.discard(numero)
-            reabrir_vizinhos(numero)
+            reabrir_vizinhos(s, numero, tolerancia, hoje)
             nunca_consultado = (estado.pop(str(numero), None) or {}).get("novo")
             if nunca_consultado and r.chave[2:6] < competencia_mais_antiga(hoje):
                 estado[str(numero)] = {"antiga": True}  # daqui para baixo a busca do intervalo não continua
@@ -500,7 +501,7 @@ def descobrir(cliente: ClienteSvrs, s: EstadoSerie, historico: int = 300, tolera
             s.conhecidos.add(ref)
             vagos.discard(ref)
             estado.pop(str(ref), None)
-            reabrir_vizinhos(ref)
+            reabrir_vizinhos(s, ref, tolerancia, hoje)
 
         def para_tras(inicio: int, fim: int):
             for numero in range(inicio, fim - 1, -1):
@@ -582,6 +583,36 @@ def descobrir_series(cliente: ClienteSvrs, series: list[EstadoSerie], historico:
             descobrir(cliente, s, historico, tolerancia, etapas=(etapa,))
 
 
+def procurar_pedidas(cliente: ClienteSvrs, series: list[EstadoSerie], buscas: list[dict], respostas: list[dict], tolerancia: int = 5):
+    """As notas que o escritório mandou procurar pelo número (PO-78-47). Devolve, uma a uma, as chaves achadas; o que não achou vai para
+    `respostas`. A nota fora da faixa já percorrida da série não entra em `s`: ela não diz onde a numeração começa nem onde termina."""
+    por_serie = {s.serie: s for s in series}
+    for b in buscas:
+        serie, numero = b["serie"], int(b["numero"])
+        s = por_serie.get(serie)
+        r = cliente.achar((s or series[0]).referencia, serie, numero)
+        try:
+            inconclusiva = exigir_conclusiva(r, f"se o número {numero} da série {serie} existe", cliente)
+        except Inconclusiva:  # o serviço caiu: não conta como tentativa sem resposta destas notas
+            respostas[:] = [x for x in respostas if x["desfecho"] != "inconclusiva"]
+            raise
+        if r.chave:
+            if s and s.maior_numero and (s.menor_consultado or int(s.referencia[25:34])) <= numero <= s.maior_numero:
+                s.achadas[numero] = r.chave
+                s.conhecidos.add(numero)
+                if numero in s.vagos and not s.vagos_estado.get(str(numero), {}).get("novo"):
+                    s.reaproveitadas.add(numero)
+                s.vagos = [n for n in s.vagos if n != numero]
+                s.vagos_estado.pop(str(numero), None)
+                reabrir_vizinhos(s, numero, tolerancia, hoje_fortaleza())
+            yield r.chave
+        elif inconclusiva:
+            respostas.append({"id": b["id"], "desfecho": "inconclusiva", "motivo": f"{r.cstat} {r.motivo}".strip()})
+        else:
+            desfecho = "sem_chave" if r.cstat in EXISTE_COM_OUTRA_CHAVE else "nao_existe" if r.cstat in SEM_NOTA else "recusada"
+            respostas.append({"id": b["id"], "desfecho": desfecho, "motivo": f"{r.cstat} {r.motivo}".strip()})
+
+
 # ====================================================================== resultado
 @dataclass
 class NotaNfce:
@@ -631,11 +662,13 @@ def _data_iso(texto: str) -> str:
     return f"{a}-{mes}-{d}T{h}:{mi}:{s or '00'}-03:00"
 
 
-def marcar_fora_da_sequencia(notas: list[NotaNfce]) -> None:
-    """Número menor autorizado depois de um maior, na mesma série, nesta rodada: emitido fora da sequência."""
+def marcar_fora_da_sequencia(notas: list[NotaNfce], series: list[EstadoSerie] = ()) -> None:
+    """Número menor autorizado depois de um maior, na mesma série, nesta rodada: emitido fora da sequência. A nota procurada pelo número
+    que está fora da faixa da série não serve de comparação."""
+    conhecidos = {s.serie: s.conhecidos for s in series}
     por_serie: dict[str, list[NotaNfce]] = {}
     for n in notas:
-        if n.autorizacao:
+        if n.autorizacao and n.numero in conhecidos.get(n.serie, (n.numero,)):
             por_serie.setdefault(n.serie, []).append(n)
     for lista in por_serie.values():
         lista.sort(key=lambda n: (n.autorizacao, n.numero))
@@ -704,9 +737,11 @@ class ResultadoNfce:
     mensagem: str = ""
     espera_minutos: int = 0
     reconsultado: bool = False
+    buscas: list[dict] = field(default_factory=list)  # as que não acharam a nota
 
     def para_portal(self) -> dict:
         return {"series": [s.para_portal() for s in self.series], "notas": [n.para_portal() for n in self.notas.values()],
+                "buscas": self.buscas,
                 "status": self.status, "mensagem": self.mensagem[:500], "espera_minutos": self.espera_minutos,
                 "reconsultado": self.reconsultado}
 
@@ -744,7 +779,12 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
             # a autorizada também conta como conferida: sem isso volta sempre na frente da fila. O banco não rebaixa a situação
             res.notas.setdefault(chave, NotaNfce(chave, situacao="pendente" if pendente else "autorizada")).situacao_consultada = True
 
+    procuradas: list[str] = []
     try:
+        for chave in procurar_pedidas(cliente, res.series, empresa.get("buscas") or [], res.buscas, int(opcoes.get("tolerancia", 5))):
+            procuradas.append(chave)
+            res.notas.setdefault(chave, NotaNfce(chave))
+            consultar_situacao(chave, pendente=True)
         # Finaliza primeiro as descobertas que ficaram pendentes antes de consumir a cota com novas buscas.
         for chave, pendente in pedidas.items():
             if pendente:
@@ -757,7 +797,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
                 for numero, chave in s.achadas.items():
                     res.notas.setdefault(chave, NotaNfce(chave)).reaproveitada |= numero in s.reaproveitadas
         for chave in dict.fromkeys([c for s in res.series for c in s.achadas.values()] + list(pedidas)):
-            if not pedidas.get(chave):
+            if not pedidas.get(chave) and chave not in procuradas:
                 consultar_situacao(chave, pendente=chave in res.notas)
         confirmar_fim(cliente)
         if empresa.get("reconsultar"):
@@ -772,8 +812,8 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
     except ErroNfce as e:
         partes.append(str(e))
         res.status, res.espera_minutos = "erro", 61
-    marcar_fora_da_sequencia(list(res.notas.values()))
-    partes.insert(0, f"{sum(len(s.achadas) for s in res.series)} NFC-e nova(s)")
+    marcar_fora_da_sequencia(list(res.notas.values()), res.series)
+    partes.insert(0, f"{len({c for s in res.series for c in s.achadas.values()} | set(procuradas))} NFC-e nova(s)")
 
     # documentos: as novas autorizadas e as que esperam (PDF ainda não baixado ou leitura pedida)
     if empresa.get("danfe", True) and res.status == "ok":

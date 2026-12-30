@@ -622,6 +622,7 @@ class ResultadoMonitor:
     espera_minutos: int = 0
     aviso: str = ""
     parcial: bool = False
+    buscas: list[dict] = field(default_factory=list)  # as notas pedidas pela chave que não vieram
     lacunas: dict[str, dict] | None = None  # NSU que não abriu -> {"desde", "ultima", "tentativas"}; None: portal sem o registro
 
     def nota(self, chave: str) -> Nota:
@@ -653,7 +654,7 @@ def _confirmador(confirmar_reserva, relogio=time.monotonic):
 def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArmazenamento, ciencia: bool = True,
               pendentes: list[dict] | None = None, pdf: bool = True, max_consultas: int = 60,
               max_por_chave: int = LIMITE_CONSULTAS_PONTUAIS, confirmar_reserva=None,
-              lacunas: dict | None = None, hoje: date | None = None) -> ResultadoMonitor:
+              lacunas: dict | None = None, hoje: date | None = None, buscas: list[dict] | None = None) -> ResultadoMonitor:
     """Uma rodada do Monitor Fiscal para uma empresa: baixa tudo o que é novo desde ult_nsu, manifesta a ciência
     nas notas que vieram só em resumo e busca o XML completo delas (as que ficaram para depois chegam na próxima).
     Os arquivos vão para a pasta do escritório (contexto org_id + CNPJ). confirmar_reserva() -> bool é chamado antes
@@ -730,6 +731,7 @@ def monitorar(cliente: ClienteNfe, ult_nsu: int, destino, contexto: ContextoArma
         if r.cstat == "137" or res.ult_nsu >= res.max_nsu:
             break
     pontuais = _reler_lacunas(cliente, res, resumos, destino, contexto, pdf, confirmar, hoje)
+    pontuais += _procurar_pedidas(cliente, buscas or [], pontuais, res, resumos, destino, contexto, pdf, confirmar)
     # notas que só vieram em resumo (nesta rodada ou antes): ciência e XML completo pela chave
     a_manifestar = [c for c, n in resumos.items() if n.situacao == "autorizada"]
     ja_manifestadas = dict.fromkeys(p["chave"] for p in pendentes if p.get("manifestada"))
@@ -859,6 +861,38 @@ def _reler_lacunas(cliente: ClienteNfe, res: ResultadoMonitor, resumos, destino,
                       + ("O robô tenta de novo uma vez por dia" if no_prazo & atras.keys()
                          else "O prazo da SEFAZ para baixar acabou; confira com o fornecedor"))
     return feitas
+
+
+# o que cada resposta da SEFAZ diz da nota pedida pela chave; as outras são recusa
+BUSCA_PELA_CHAVE = {"137": "nao_existe", "217": "nao_existe", XML_FORA_PRAZO: "prazo", "640": "sem_acesso", "653": "cancelada", "654": "denegada"}
+BUSCAS_POR_RODADA = 10
+
+
+def _procurar_pedidas(cliente: ClienteNfe, buscas: list[dict], feitas: int, res: ResultadoMonitor, resumos, destino, contexto, pdf, confirmar) -> int:
+    """As notas que o escritório mandou procurar pela chave (PO-78-47). Só entra no acervo a que veio em documento: a recusada não vira
+    nota. Devolve quantas consultas fez, porque a cota por hora é a mesma das outras consultas pela chave."""
+    consultas = 0
+    for b in [] if res.espera_minutos else buscas[:max(0, min(BUSCAS_POR_RODADA, LIMITE_CONSULTAS_PONTUAIS - feitas))]:
+        chave = b["chave"]
+        if chave in res.notas:
+            continue  # chegou pela distribuição nesta mesma rodada
+        consultas += 1
+        try:
+            r = cliente.por_chave(chave)
+        except ErroSefaz as e:
+            _avisar(res, f"nota pedida pela chave não consultada: {e}")
+            res.espera_minutos = ESPERA_SEFAZ_MINUTOS
+            break
+        if r.cstat == "656":
+            _avisar_bloqueio(res, r)
+            return LIMITE_CONSULTAS_PONTUAIS  # nenhuma outra consulta nesta rodada
+        for doc in r.documentos:
+            _guardar_documento(doc, res, resumos, destino, contexto, pdf, confirmar)
+        if chave not in res.notas:
+            sem_resposta = r.cstat == "138" or r.cstat in ("", "108", "109", "999")  # 138: o documento veio, mas não abriu ou não foi gravado
+            res.buscas.append({"id": b["id"], "desfecho": "inconclusiva" if sem_resposta else BUSCA_PELA_CHAVE.get(r.cstat, "recusada"),
+                               "motivo": f"{r.cstat} {r.motivo}".strip()})
+    return consultas
 
 
 def _avisar_bloqueio(res: ResultadoMonitor, retorno: Retorno) -> None:
