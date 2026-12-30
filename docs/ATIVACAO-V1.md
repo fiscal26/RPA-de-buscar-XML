@@ -23,7 +23,7 @@ Reserve uma hora, longe das 4h da manhã (a VPS religa os robôs nesse horário)
    sudo -u lotivisse /home/lotivisse/xml/venv/bin/pip freeze | sudo tee /home/lotivisse/xml/banco/bibliotecas-anteriores.txt
    ```
 
-   Na Vercel, anote qual é a publicação atual de produção. No SQL Editor, `show server_version;` diz a versão do PostgreSQL. Instale o programa de cópia da **mesma** versão (no exemplo, 17):
+   Na Vercel, anote qual é a publicação atual de produção e confira que a variável `NEXT_PUBLIC_SITE_URL` tem o endereço do portal. Sem ela, o link dos e-mails de senha usa o endereço que veio no pedido. No SQL Editor, `show server_version;` diz a versão do PostgreSQL. Instale o programa de cópia da **mesma** versão (no exemplo, 17):
 
    ```bash
    sudo apt-get install -y postgresql-common && sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && sudo apt-get install -y postgresql-client-17
