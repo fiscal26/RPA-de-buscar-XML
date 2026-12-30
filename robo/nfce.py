@@ -95,12 +95,12 @@ def resposta_boa(r) -> bool:
 def _recusa_geral(cliente, cstat: str) -> bool:
     """A recusa de código desconhecido vem também para chaves que a SVRS sabe responder? Uma que já respondeu nesta rodada decide sozinha; sem
     nenhuma, até três notas conhecidas da empresa, porque a de referência pode ser antiga ou recusada pelo mesmo motivo."""
-    seguidas = cliente.recusas_seguidas[1] + 1 if cliente.recusas_seguidas[0] == cstat else 1
+    recusas = cliente.recusas_seguidas | {cstat: cliente.recusas_seguidas.get(cstat, 0) + 1}
     provas = [cliente.ultima_boa] if cliente.ultima_boa else list(dict.fromkeys(filter(None, (cliente.referencia, *cliente.conhecidas))))[:3]
     geral = False
-    if seguidas & (seguidas + 1) == 0:  # na 1ª, 3ª, 7ª, 15ª... em seguida: a SVRS limita quantas vezes a mesma chave é consultada
+    if recusas[cstat] & (recusas[cstat] + 1) == 0:  # na 1ª, 3ª, 7ª, 15ª... em seguida: a SVRS limita quantas vezes a mesma chave é consultada
         geral = bool(provas) and not any(resposta_boa(p) or p.cstat in RECUSA_DA_CHAVE for p in map(cliente.situacao, provas))
-    cliente.recusas_seguidas = cstat, seguidas  # a resposta da prova não encerra a sequência
+    cliente.recusas_seguidas = recusas  # a resposta da prova não encerra a sequência
     return geral
 
 
@@ -200,7 +200,7 @@ class ClienteSvrs:
         self.ultima_respondida = ""
         self.ultima_boa = ""  # a última chave com `resposta_boa`
         self.conhecidas: Collection[str] = ()  # outras notas da empresa, para a prova de _recusa_geral
-        self.recusas_seguidas = ("", 0)  # código e quantas vezes veio sem uma `resposta_boa` no meio
+        self.recusas_seguidas: dict[str, int] = {}  # quantas vezes cada código veio sem uma `resposta_boa` no meio
 
     def consultar(self, chave: str) -> Resposta:
         if self.consultas >= self.limite:
@@ -225,7 +225,7 @@ class ClienteSvrs:
         if resposta.chave or resposta.cstat not in TRANSITORIAS:
             self.ultima_respondida = chave
         if resposta_boa(resposta):
-            self.ultima_boa, self.recusas_seguidas = chave, ("", 0)
+            self.ultima_boa, self.recusas_seguidas = chave, {}
         return resposta
 
     def achar(self, base: str, serie: str, numero: int) -> Resposta:

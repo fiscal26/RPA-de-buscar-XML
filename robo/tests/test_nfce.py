@@ -305,13 +305,14 @@ def test_recusa_que_vira_geral_na_busca_nao_da_numero_por_vago(tmp_path):
     assert r.status == "erro" and r.series[0].vagos and not respondidos, "ficam como nunca consultados"
 
 
-def test_recusa_seguida_de_muitas_chaves_consulta_pouco_a_mesma(tmp_path):
+@pytest.mark.parametrize("codigos", [("619",), ("619", "598")])
+def test_recusa_seguida_de_muitas_chaves_consulta_pouco_a_mesma(tmp_path, codigos):
     """A SVRS bloqueia por uma hora quem repete a mesma chave muitas vezes."""
     notas = {n: {"chave": chave(n)} for n in range(2480, 2582)}
-    svrs = SvrsPorChave(notas, {chave(n): "619" for n in range(2481, 2581)})
+    svrs = SvrsPorChave(notas, {chave(n): codigos[n % len(codigos)] for n in range(2481, 2581)})
     empresa = _reconsulta({n["chave"]: False for n in notas.values()}) | {"reconsultar": True, "danfe": False}
     r = nfce.monitorar(_cliente(svrs, limite=1000), empresa, tmp_path, {"historico": 0, "tolerancia": 0})
-    assert r.reconsultado and max(svrs.pedidos.count(c) for c in set(svrs.pedidos)) <= 8
+    assert r.reconsultado and max(svrs.pedidos.count(c) for c in set(svrs.pedidos)) <= 1 + 6 * len(codigos)
 
 
 @pytest.mark.parametrize(("quantas", "fecha", "espera"), [(499, True, 0), (500, False, 15)])
