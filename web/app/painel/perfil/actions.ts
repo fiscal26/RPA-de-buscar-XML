@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { contexto } from "@/lib/sessao";
 import { clienteAdmin } from "@/lib/supabase/admin";
 import { corrigirNome } from "@/lib/nomes";
+import { falhaDaSenha } from "@/lib/senha";
 
 export type EstadoPerfil = { ok?: string; erro?: string } | undefined;
 
@@ -28,7 +29,7 @@ export async function trocarMinhaSenha(_: EstadoPerfil, form: FormData): Promise
   const { error: erroAtual } = await supabase.auth.signInWithPassword({ email: perfil.email, password: atual });
   if (erroAtual) return { erro: "A senha atual não confere." };
   const { error } = await supabase.auth.updateUser({ password: nova });
-  if (error) return { erro: `Não consegui trocar a senha: ${error.message}.` };
+  if (error) return { erro: falhaDaSenha(error) };
   return { ok: "Senha trocada. Use a nova no próximo acesso." };
 }
 

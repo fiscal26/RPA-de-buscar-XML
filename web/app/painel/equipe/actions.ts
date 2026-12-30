@@ -6,6 +6,7 @@ import { clienteAdmin } from "@/lib/supabase/admin";
 import { corrigirNome } from "@/lib/nomes";
 import { emailConfigurado, enderecoSite, enviarEmail, linkCriarSenha } from "@/lib/email";
 import { repetirSeCruzar } from "@/lib/pedido";
+import { falhaDaSenha } from "@/lib/senha";
 import { ativoPedido, FALHA_ALTERAR_ESCRITORIO } from "@/lib/suspensao";
 
 export type EstadoEquipe = { ok?: string; erro?: string } | undefined;
@@ -35,15 +36,17 @@ async function criarAcesso(dados: ReturnType<typeof campos>, orgId: string, pape
   const senha = dados.senha || Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(36)).join("");
   const { data, error } = await db.auth.admin.createUser({ email: dados.email, password: senha, email_confirm: true });
   if (error || !data.user) {
-    return /already|registered|exists/i.test(error?.message ?? "")
-      ? `Já existe um acesso com o e-mail ${dados.email}.`
-      : `Não consegui criar o acesso: ${error?.message ?? "erro desconhecido"}.`;
+    if (/already|registered|exists/i.test(error?.message ?? "")) return `Já existe um acesso com o e-mail ${dados.email}.`;
+    if (error?.code === "weak_password") return falhaDaSenha(error);
+    console.error("criar acesso:", error?.code, error?.message);
+    return "Não consegui criar o acesso agora. Tente de novo em alguns minutos.";
   }
   const { error: erroPerfil } = await db.from("perfis")
     .insert({ id: data.user.id, org_id: orgId, nome: dados.nome, email: dados.email, papel, ativo: true });
   if (erroPerfil) {
     await db.auth.admin.deleteUser(data.user.id);
-    return `Não consegui salvar o perfil: ${erroPerfil.message}.`;
+    console.error("criar perfil:", erroPerfil.message);
+    return "Não consegui criar o acesso agora. Tente de novo em alguns minutos.";
   }
   return null;
 }
@@ -128,7 +131,7 @@ export async function trocarSenha(_: EstadoEquipe, form: FormData): Promise<Esta
   const senha = String(form.get("senha") ?? "");
   if (senha.length < 8) return { erro: "A senha provisória precisa de pelo menos 8 caracteres." };
   const { error } = await clienteAdmin().auth.admin.updateUserById(alvo.id, { password: senha });
-  if (error) return { erro: `Não consegui trocar a senha: ${error.message}.` };
+  if (error) return { erro: falhaDaSenha(error) };
   return { ok: `Senha provisória de ${alvo.nome} definida.` };
 }
 
