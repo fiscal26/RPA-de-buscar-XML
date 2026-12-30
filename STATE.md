@@ -5,7 +5,7 @@
 | Referência | Estado observado |
 |---|---|
 | Integração | [PR #78](https://github.com/fiscal26/RPA-de-buscar-XML/pull/78) · `release/v1.0.0-stabilization` → `homologacao` |
-| Base desta revisão | Sem mudança de terceiros até 30/12. Suíte completa em `ca42009` sem falhas; [pareceres](docs/engineering/V1.0.0-ESTABILIZACAO-PARECERES.md), "etapa 7c-e". Confira a ponta antes de continuar. |
+| Base desta revisão | Sem mudança de terceiros até 30/12. Suíte completa em `20c7013` sem falhas; [pareceres](docs/engineering/V1.0.0-ESTABILIZACAO-PARECERES.md), "etapa 7c-e". Confira a ponta antes de continuar. |
 | Trabalho anterior | `38af47a` do [#80](https://github.com/fiscal26/RPA-de-buscar-XML/pull/80) já entrou no #78 em `2ce8643`. Decisões posteriores mudaram parte dele. |
 | Objetivo | Resolver os impeditivos para os primeiros clientes reais. [Critérios](docs/engineering/RELEASE-CRITERIA.md) |
 | Em curso | **Spec 04** (entrega, avisos e retenção) · Claude. Programada; revisão C e validação B com as condições atendidas; suíte completa em `852f1b0` sem falhas (dados fictícios, PostgreSQL real, Drive simulado). Limites da entrega antecipada aceitos (PO-78-48; [desenho](docs/engineering/V1.0.0-SPEC04-DESENHO.md), seção 5). Falta a PO decidir a limpeza de 60 dias com os números reais; por enquanto só há a lista. **Próximo:** busca de nota por número (PO-78-47). |
