@@ -46,14 +46,14 @@ def _configuracao(caminho: Path) -> tuple[str, str]:
     return url, chave
 
 
-def _pedidor(url: str, chave: str):
+def _pedidor(url: str, chave: str, tabela: str = "organizacoes"):
     abrir = urllib.request.build_opener(_SemRedirecionamento()).open
     cabecalhos = {"apikey": chave, "Prefer": "count=exact"}
     if not chave.startswith("sb_"):  # chave antiga (JWT), como em Portal
         cabecalhos["Authorization"] = f"Bearer {chave}"
 
     def pedir(params: dict[str, str]):
-        pedido = urllib.request.Request(f"{url}/rest/v1/organizacoes?{urllib.parse.urlencode(params)}", headers=cabecalhos)
+        pedido = urllib.request.Request(f"{url}/rest/v1/{tabela}?{urllib.parse.urlencode(params)}", headers=cabecalhos)
         with abrir(pedido, timeout=PRAZO_CONEXAO) as resposta:
             return json.loads(resposta.read()), resposta.headers.get("Content-Range", "")
 

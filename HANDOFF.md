@@ -14,7 +14,7 @@ o trabalho (pessoa ou nova sessão do Claude).
 | **Portal** | `web/` (Next.js 15 + Supabase), publicado pela Vercel em `xml.lotivisse.com.br` | Escritórios contábeis agendam competências, cadastram certificados A1, acompanham o Monitor Fiscal, o Monitoramento MEI e as notificações |
 | **Robô** | `robo/` (Python + Playwright, Chrome via CDP) | Atende as filas do portal: ATF da SEFAZ-PB, NFS-e do Portal Nacional (ADN) e NF-e destinadas do Ambiente Nacional |
 | **Servidor** | `servidor/` | Instala o robô na VPS (Hostinger, Ubuntu 24.04, 4 GB, 48 GB), junto do robô de certidões (repositório `consulta-de-CND`). `drive.sh` envia os arquivos ao Google Drive (rclone) |
-| **Banco** | `web/supabase/schema.sql` | Tabelas, regras de acesso por escritório (RLS) e as funções das filas. Pode ser rodado de novo sem perder dados |
+| **Banco** | `web/supabase/schema.sql` | Tabelas, regras de acesso por escritório (RLS) e as funções das filas. Depois que um escritório é ligado na entrega nova, ele se recusa a rodar: aplique só as migrações novas ([ativação da V1](docs/ATIVACAO-V1.md)) |
 
 ### Serviços do robô
 1. **SEFAZ-PB (ATF, login do contador):**
@@ -58,7 +58,7 @@ o trabalho (pessoa ou nova sessão do Claude).
 |---|---|
 | Após a liberação operacional de uma versão do robô | Siga o [procedimento da VPS](servidor/LEIAME.md) para atualizar a instalação |
 | Depois de merge com biblioteca nova em `robo/requirements.txt` | `sudo -u lotivisse /home/lotivisse/xml/venv/bin/pip install -q -r /home/lotivisse/xml/app/servidor/requirements.txt` e `sudo systemctl restart lotivisse-robo@xml` |
-| Depois de merge que mexe em `web/supabase/schema.sql` | Colar o arquivo inteiro no SQL Editor do Supabase do portal de XML e clicar em Run. Depois, se precisar: `notify pgrst, 'reload schema';` |
+| Depois de merge que mexe em `web/supabase/schema.sql` | Rodar no SQL Editor do Supabase do portal de XML, em ordem, as migrações novas de `web/supabase/migrations`. Depois, se precisar: `notify pgrst, 'reload schema';` |
 | Merge só de `web/` | Nada: a Vercel publica sozinha |
 
 Comandos úteis na VPS:

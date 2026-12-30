@@ -173,7 +173,7 @@ def destino_da_tarefa(cfg: dict, tarefa: dict) -> str:
     pastas = cfg["pastas"]
     escritorio = tarefa.get("org_nome") or ""
     if pastas.get("por_escritorio") and not escritorio:
-        log.warning("O portal não informou o escritório da tarefa (rode o schema.sql de novo no Supabase); "
+        log.warning("O portal não informou o escritório da tarefa (falta aplicar uma migração no Supabase); "
                     "os arquivos vão para a pasta principal.")
     return arquivos.destino_do_escritorio(pastas["destino"], escritorio, bool(pastas.get("por_escritorio")))
 

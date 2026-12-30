@@ -63,8 +63,7 @@ tela (sem mostrar) ou lê de uma variável de ambiente.
 
 ## 4. Banco (Supabase)
 
-Rodar no SQL Editor, nesta ordem, as migrações que ainda não foram aplicadas (ou o `web/supabase/schema.sql` inteiro,
-que pode ser rodado de novo sem perder dados):
+Para a V1, siga [ATIVACAO-V1.md](ATIVACAO-V1.md): ela traz todas as migrações de uma vez. As dos monitores, nesta ordem:
 
 1. `20261202120000_monitor_nfce.sql`: Monitor NFC-e.
 2. `20261206120000_monitor_nfe_emitidas.sql`: tabelas `xml_nfe_emit_*` e funções da fila das NF-e emitidas.

@@ -56,7 +56,7 @@ export default async function MonitoramentoMei({ searchParams }: { searchParams:
 
       {erros.length > 0 && (
         <div className="faixa erro">
-          Parte dos dados não pôde ser lida. {admin ? `Rode de novo o schema.sql no Supabase (${erros[0]}).` : "Avise a LotiVisse."}
+          Parte dos dados não pôde ser lida. {admin ? `Confira se falta aplicar uma migração no Supabase (${erros[0]}).` : "Avise a LotiVisse."}
         </div>
       )}
 

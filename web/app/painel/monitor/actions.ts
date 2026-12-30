@@ -75,7 +75,7 @@ export async function salvarHorario(_: EstadoMonitor, form: FormData): Promise<E
   const { error } = await db.from("organizacoes").update({ monitor_hora: hora }).in("id", orgs);
   if (error) {
     return { erro: /monitor_hora/.test(error.message)
-      ? "O banco ainda não tem o campo do horário: rode o schema.sql de novo no Supabase."
+      ? "O horário ainda não pode ser alterado: falta uma atualização do sistema. Avise a LotiVisse."
       : `Não consegui salvar: ${error.message}` };
   }
   for (const id of orgs) await db.rpc("xml_nfe_reagendar", { p_org: id });

@@ -19,7 +19,8 @@ No portal, a página inicial (`/`) é a apresentação, aberta a todos; o login 
 Projeto **próprio** do Supabase (separado do portal de CND; só o domínio e a marca são os mesmos).
 
 1. Crie o projeto no Supabase (região São Paulo).
-2. **SQL Editor** > cole todo o `web/supabase/schema.sql` > **Run**. Pode rodar de novo sem perder dados.
+2. **SQL Editor** > cole todo o `web/supabase/schema.sql` > **Run**. É só na instalação. Depois, aplique só as
+   migrações novas ([ativação da V1](../docs/ATIVACAO-V1.md)).
 3. **Só o seu acesso de administrador** é criado aqui: em **Authentication > Users > Add user** (marque
    *Auto Confirm User*) e depois, no **SQL Editor**:
    ```sql
@@ -133,7 +134,7 @@ em Meu perfil). Os documentos não vão por e-mail: chegam ao cliente pela pasta
    - `EMAIL_REMETENTE` = `avisos@lotivisse.com.br`; `EMAIL_REMETENTE_NOME` = `LotiVisse` (opcional);
    - `CRON_SECRET` = uma senha longa qualquer (protege o alerta diário);
    - `NEXT_PUBLIC_SITE_URL` = `https://xml.lotivisse.com.br` (endereço dos links dos e-mails).
-5. **Supabase:** rode de novo o `schema.sql` (tabela `xml_mei_alertas` e a opção `alertas_mei` das pessoas). Em
+5. **Supabase:** o banco da V1 já traz o necessário (tabela `xml_mei_alertas` e a opção `alertas_mei` das pessoas). Em
    *Authentication > Providers > Email*, aumente *Email OTP Expiration* para `86400` (o link de criar senha vale 24 h).
 6. **Teste:**
    - em Equipe, crie um colaborador **sem** senha provisória: chega o e-mail "Seu acesso à LotiVisse";
@@ -159,7 +160,7 @@ a criação de acesso exige a senha provisória.
 1. **Supabase > Authentication > Sign In / Providers > Email:** desligue **"Allow new users to sign up"**. As contas
    são criadas só pela tela Equipe; com o cadastro aberto, qualquer pessoa conseguiria criar um login (não veria
    nenhum dado, mas ocuparia a base). Em *Password*, deixe o mínimo de 8 caracteres.
-2. **Rode de novo o `schema.sql`:** ele traz as regras novas (escritório suspenso não enxerga nada nem pela API, o
+2. **Banco na V1:** ele traz as regras novas (escritório suspenso não enxerga nada nem pela API, o
    estado do robô só para o administrador, freio de tentativas de login e de "esqueci minha senha", índices).
 3. **Chaves:** `SUPABASE_SERVICE_ROLE_KEY`, `BREVO_API_KEY` e `CRON_SECRET` ficam só na Vercel; nunca em código,
    chat ou e-mail. Se alguma vazar, gere outra e troque na Vercel.
@@ -192,15 +193,8 @@ compartilhamento e os dados estruturados (o que é o site). A área logada e as 
 
 ## Robô de XML na VPS
 Siga `servidor/LEIAME.md`. A separação atual por nome (`pastas.por_escritorio`) ainda é usada pelo Monitor Fiscal;
-ATF/NFS-e usam UUID. Os scripts de instalação/Drive ainda exigem adaptação antes da troca: rode o
-`supabase/schema.sql` de novo para a fila do portal informar o escritório de cada tarefa.
-
-### Antes de liberar a V1: todos os escritórios na entrega confirmada
-
-No Supabase, em **SQL Editor**, rode `select * from xml_rotas_faltando();`. A V1 só pode ser liberada com o resultado vazio.
-Cada linha é um escritório ativo que ainda recebe alguma coisa pela cópia automática, que não confirma a chegada por pedido.
-Enquanto isso, o pedido dele diz "este pedido não acompanha a chegada". Cada monitor ativo tem a própria linha: `nfe_recebidas`, `nfe_emitidas` e `nfce_monitor`.
-Antes da migração `20261231170000_monitores_abrir.sql`, os três aparecem numa linha só, `monitores`, que não some.
+ATF/NFS-e usam UUID. Os scripts de instalação/Drive ainda exigem adaptação antes da troca: siga a
+[ativação da V1](../docs/ATIVACAO-V1.md).
 
 ### Limpeza de 60 dias: por enquanto, só a lista
 
@@ -212,7 +206,7 @@ Ele não apaga nada. Mande o resultado para a decisão sobre a limpeza.
 As notas de serviço vêm da **API oficial do Portal Nacional da NFS-e** (ADN, `adn.nfse.gov.br`), gratuita, em lote
 e sem captcha. O acesso é o **certificado digital A1 (e-CNPJ)** da empresa; o da matriz serve às filiais.
 
-1. **Banco:** rode o `supabase/schema.sql` de novo no *SQL Editor* (cria os certificados, as empresas da NFS-e e a
+1. **Banco:** já está no banco da V1 (os certificados, as empresas da NFS-e e a
    fila própria; não apaga nada).
 2. **Portal:** nada novo na Vercel. O certificado e a senha são cifrados com a mesma `XML_CHAVE_PUBLICA` das senhas
    do ATF: só o robô, com a chave privada, abre.
@@ -230,7 +224,7 @@ e sem captcha. O acesso é o **certificado digital A1 (e-CNPJ)** da empresa; o d
 
 **Procuração (desde 01/11/2026):** em Certificados, marque "Certificado do escritório (procuração)" ao enviar o
 e-CNPJ do escritório ou o e-CPF do contador. Ele vale para todas as empresas que deram procuração eletrônica ao
-escritório no e-CAC; as empresas com certificado próprio continuam usando o delas. Rode o `supabase/schema.sql` de novo.
+escritório no e-CAC; as empresas com certificado próprio continuam usando o delas.
 
 O robô guarda as notas já recebidas em
 `<destino>/Arquivos por empresa v2/_cache/nfse/<portal|local>/<uuid>/<cnpj>`:
@@ -241,8 +235,7 @@ a próxima busca traz só o que for novo. O diretório anterior `robo/nfse_cache
 O robô descobre as NFC-e de cada série pela numeração, na SVRS, com o certificado A1 da empresa, e baixa o DANFE
 da consulta pública da SEFAZ (captcha pelo 2Captcha). Hoje atende o RN. Detalhes: `robo/NFCE.md`.
 
-1. **Banco:** rode `supabase/migrations/20261202120000_monitor_nfce.sql` no *SQL Editor* (ou o `schema.sql`
-   inteiro de novo). Cria as tabelas `xml_nfce_*` e as funções da fila; não apaga nada.
+1. **Banco:** rode `supabase/migrations/20261202120000_monitor_nfce.sql` no *SQL Editor*. Cria as tabelas `xml_nfce_*` e as funções da fila; não apaga nada.
 2. **Portal:** nada novo na Vercel.
 3. **Robô:** `git pull` e `pip install -r requirements.txt` (entra a biblioteca `pypdf`). No `config.json`, em
    `monitor_nfce`, ponha a chave da API do 2Captcha em `doiscaptcha_chave`. Sem ela, o robô entrega só as chaves,
@@ -268,20 +261,7 @@ da consulta pública da SEFAZ (captcha pelo 2Captcha). Hoje atende o RN. Detalhe
   atualizam sozinhos. Nenhum site consegue obrigar uma IA a recomendá-lo; o que mais ajuda é estar indexado no Google e
   no Bing e ser citado em outros sites (diretórios de software, artigos, vídeos, clientes).
 
-**Ordem das atualizações dos monitores, uma por vez:** (1) `20261231140000_monitores_pasta.sql`, que não muda nada sozinha e funciona com o robô anterior; (2) robô (`sudo lotivisse atualizar xml`);
-(3) `20261231150000_reconsulta_termina.sql`; (4) `20261231160000_monitores_portal.sql`; (5) portal, com as telas "Entrega na pasta da Domínio" e "Notas do Monitor Fiscal que não entraram na pasta";
-(6) por último, `20261231170000_monitores_abrir.sql`, que destrava as três rotas sem ligar nenhuma. Antes do passo 6, confira no servidor que o robô em execução é o do passo 2: `grep -c xml_monitor_pedido_fechar <pasta do programa>/robo/publicador_monitor.py`
-precisa mostrar 1 ou mais (0 é robô antigo, que não atenderia "Entregar este mês"), e o último reinício do serviço precisa ser depois da atualização.
-
-**Busca de nota que não consta no acervo, uma atualização por vez:** (1) `20261231180000_monitores_busca.sql`, que funciona com o robô anterior; (2) robô (`sudo lotivisse atualizar xml`); (3) portal. Com o portal novo e o robô antigo, a busca fica
-"Na fila" e, depois de 25 horas, a tela diz que o robô não respondeu. Não apague linhas de `xml_monitor_buscas`: são elas que impedem uma nota procurada fora da numeração de mudar o ponto de onde o robô continua.
-
-**Ligar os monitores de um escritório, um escritório por vez:** a rota do ATF (`sefaz_pb`) já precisa estar em `nova`. Ponha a rota do monitor em `preparando`; em Empresas, Pastas no Drive, confirme as pastas que apareceram, inclusive as de empresa que só está no monitor;
-ponha a rota em `nova`; depois da primeira passada do robô, resolva em "Notas do Monitor Fiscal que não entraram na pasta" as inscrições a indicar e confira um mês na pasta. **Não tem volta de versão:** ligada a rota de um monitor em qualquer escritório, o robô não pode voltar a uma versão
-anterior a esta: ele não conhece a rota e para o envio de **todos** os escritórios. Para parar só um escritório, use `pausada`.
-
-**Atualização `20261231150000_reconsulta_termina.sql` (NFC-e e NF-e emitidas):** atualize o robô primeiro (`sudo lotivisse atualizar xml`) e só depois
-rode a migração no *SQL Editor*, logo em seguida: até lá, em escritório com 500 notas ou mais, "Consultar de novo" se repete a cada 15 minutos. Na ordem contrária, o robô antigo baixa de novo, e paga de novo, o documento de cada nota que o banco mandar conferir.
+Atualizar para a V1 e ligar a entrega nova, inclusive a dos monitores: [docs/ATIVACAO-V1.md](../docs/ATIVACAO-V1.md).
 
 ## 13. Monitor Fiscal · NF-e (55) emitidas (notas de saída)
 
@@ -290,7 +270,7 @@ e baixa o XML pela chave na API do Meu Danfe (R$ 0,03 na primeira busca de cada 
 atende o RN. Detalhes: `robo/NFE_EMITIDAS.md`; serviços e chaves: `docs/APIS-E-REQUISITOS.md`.
 
 1. **Banco:** rode no *SQL Editor* `supabase/migrations/20261206120000_monitor_nfe_emitidas.sql` e depois
-   `supabase/migrations/20261207120000_nfe_emitidas_xml_qualquer_data.sql` (ou o `schema.sql` inteiro de novo). Cria
+   `supabase/migrations/20261207120000_nfe_emitidas_xml_qualquer_data.sql`. Cria
    as tabelas `xml_nfe_emit_*` e as funções da fila; não apaga nada.
 2. **Portal:** nada novo na Vercel.
 3. **Robô:** `git pull`. No `config.json`, em `portal`, ponha `"monitor_nfe_emitidas": true`, e em

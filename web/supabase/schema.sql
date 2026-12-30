@@ -3,7 +3,8 @@
 --
 -- Projeto próprio do Supabase (separado do portal de CND; só o domínio e a marca são os mesmos).
 -- Como usar: no painel do Supabase, abra "SQL Editor", cole TODO este arquivo e clique em "Run".
--- Pode rodar de novo sem perder dados.
+-- Pode rodar de novo sem perder dados até o primeiro escritório ser ligado na entrega nova. Depois disso, o arquivo se recusa a rodar: aplique só
+-- as migrações novas de supabase/migrations, em ordem (docs/ATIVACAO-V1.md).
 --
 -- Senhas do ATF: chegam aqui já cifradas pelo portal com a chave pública do robô
 -- (coluna senha_cifrada, formato "v1:..."). Só o robô, no seu PC, tem a chave que abre.
@@ -14,6 +15,24 @@
 --   gestor  -> responsável pelo escritório cliente
 --   usuario -> usa o portal do escritório
 -- =====================================================================================
+
+-- Num banco em uso, este arquivo pararia no meio e deixaria a entrega de todos os escritórios com funções antigas. Precisa ser o primeiro comando.
+do $$
+declare v_ha boolean;
+begin
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'organizacoes' and column_name = 'drive_rotas') then
+    execute 'select exists (select 1 from public.organizacoes where drive_rotas is not null)' into v_ha;
+    if v_ha then
+      raise exception 'Há escritório com a entrega nova em preparo ou ligada. Não rode o schema.sql inteiro: aplique só as migrações novas, em ordem. Nada foi alterado.';
+    end if;
+  end if;
+  if to_regclass('public.xml_tarefas') is not null then
+    execute 'select exists (select 1 from public.xml_tarefas where status = ''entregando'')' into v_ha;
+    if v_ha then
+      raise exception 'Há pedido em entrega ao Drive. Espere terminar, ou aplique só as migrações novas, em ordem. Nada foi alterado.';
+    end if;
+  end if;
+end $$;
 
 create extension if not exists pgcrypto;
 
