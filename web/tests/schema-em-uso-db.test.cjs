@@ -20,18 +20,24 @@ const funcoes = async () => (await db.query("select md5(string_agg(oid::regproce
 const deNovo = async () => { try { await db.exec(SCHEMA); return ""; } catch (e) { await db.exec("rollback").catch(() => {}); return e.message; } };
 const rotas = async (...passos) => { for (const p of passos) await db.query("update organizacoes set drive_rotas=$1", [JSON.stringify(p)]); };
 
-for (const [nome, passos] of [
+const suspender = () => db.exec("update organizacoes set ativo=false");
+
+for (const [nome, passos, suspenso] of [
   ["ATF em preparo", [{ sefaz_pb: "preparando" }]],
   ["NFS-e", [{ sefaz_pb: "preparando" }, { sefaz_pb: "nova", nfse_nacional: "preparando" }]],
   ["monitor", [{ sefaz_pb: "preparando" }, { sefaz_pb: "nova", nfce_monitor: "preparando" }]],
+  ["só a NFS-e, sem ATF", [{ nfse_nacional: "preparando" }]],
+  ["escritório suspenso", [{ sefaz_pb: "preparando" }, { sefaz_pb: "nova", nfse_nacional: "preparando" }], true],
 ]) test(`com rota ligada (${nome}), o schema inteiro é recusado e nada muda`, async () => {
   await rotas(...passos);
+  if (suspenso) await suspender();
   const antes = await funcoes();
   assert.match(await deNovo(), /entrega nova.*só as migrações novas.*Nada foi alterado/s);
   assert.equal(await funcoes(), antes);
 });
 
-test("com pedido em entrega, o schema inteiro é recusado e nada muda", async () => {
+for (const suspenso of [false, true]) test(`com pedido em entrega${suspenso ? " de escritório suspenso" : ""}, o schema inteiro é recusado e nada muda`, async () => {
+  if (suspenso) await suspender();
   await db.exec(`with a as (insert into xml_agendamentos(org_id,competencia) values('${A}','2026-11-01') returning id)
     insert into xml_tarefas(agendamento_id,org_id,ie,tipos,status) select id,'${A}','160100003',array['nfe_entrada'],'entregando' from a`);
   const antes = await funcoes();

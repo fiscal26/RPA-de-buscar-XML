@@ -25,7 +25,6 @@ from suspensos import EXCLUSOES_COPIA
 JANELA = timedelta(days=35)  # a cópia periódica não leva arquivo mais velho (--max-age em servidor/drive.sh)
 ORIGENS = (rotas_drive.ORIGEM, *rotas_drive.OUTRAS)
 AMBIENTE_DRIVE = Path("/etc/lotivisse/xml-drive.env")
-MOSTRAR = 20
 
 
 @dataclass
@@ -40,8 +39,7 @@ class Conferencia:
 
 
 def _lista(titulo: str, itens: list[str]) -> str:
-    resto = f"\n    e mais {len(itens) - MOSTRAR}" if len(itens) > MOSTRAR else ""
-    return f"{titulo} ({len(itens)}):" + "".join(f"\n    {i}" for i in itens[:MOSTRAR]) + resto
+    return f"{titulo} ({len(itens)}):" + "".join(f"\n    {i}" for i in itens)  # todos: o operador anota o que pode ter de pedir
 
 
 def _fila_antiga(raiz: Path, org: str) -> list[str]:

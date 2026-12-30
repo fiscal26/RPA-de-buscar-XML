@@ -5,15 +5,17 @@ import hashlib
 import io
 import json
 import os
+import threading
 import urllib.error
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 import conferir_rota
 import rotas_drive
 import suspensos_banco
-from armazenamento import registrar_versao_anterior
+from armazenamento import PASTA_CONTEXTOS, registrar_versao_anterior
 from conferir_rota import comando, conferir, texto
 from entrega_drive import trava_publicacao
 from test_spec01_s6_c import precisa
@@ -152,6 +154,9 @@ def test_velho_e_alterado_pelo_escritorio_avisam_e_nao_seguram(lab):  # noqa: F8
     assert velho in r.avisos[0] and "35 dias" in r.avisos[0] and mudou in r.avisos[1] and "reconheça" in r.avisos[1]
     _envelhecer(lab.raiz / velho, 34.9)
     assert velho in _conferir(lab).faltas[0], "a cópia ainda leva"
+    muitos = [_arquivo(lab.raiz, A, "sefaz_pb", f"antigo-{i:02}.xml", dias=40) for i in range(30)]
+    aviso = _conferir(lab).avisos[0]
+    assert all(m in aviso for m in muitos), "nenhum fica sem nome"
 
 
 def test_versao_anterior_do_proprio_robo_no_drive_segura_ate_ser_atualizada(lab):  # noqa: F811
@@ -190,6 +195,17 @@ def test_arquivo_so_de_pedido_cancelado_avisa(lab):  # noqa: F811
     assert r.pode and "cancelado" in r.avisos[0] and nota in r.avisos[0]
     lab.sql(f"update xml_entregas set estado='pendente' where caminho='{nota}'")
     assert _conferir(lab).avisos == []
+    (lab.raiz / nota).write_bytes(b"mudou depois do registro")
+    _envelhecer(lab.raiz / nota)
+    assert nota in _conferir(lab).faltas[0], "o registro vale para aquele conteúdo"
+
+
+def test_duas_pastas_do_mesmo_escritorio_nao_sao_conferidas(lab):  # noqa: F811
+    _arquivo(lab.raiz, A, "sefaz_pb", "nota.xml")
+    pasta = next((lab.raiz / PASTA_CONTEXTOS / "portal").glob(f"org_{A}*"))
+    pasta.with_name(f"org_{A}--Outro Nome").mkdir()
+    with pytest.raises(ValueError, match="mais de uma pasta"):
+        _conferir(lab)
 
 
 @pytest.mark.parametrize(("mes", "dias"), [("112026", 36), ("2026-11", 1)])
@@ -207,7 +223,9 @@ def test_monitor_nota_velha_ou_em_pasta_antiga_tambem_avisa(lab, mes, dias):  # 
 @pytest.mark.parametrize("origem", MONITORES)
 def test_monitor_mes_antigo_so_no_servidor_avisa_o_que_pedir_e_nao_segura(lab, origem):  # noqa: F811
     assert "sefaz_pb" in _conferir(lab, origem).faltas[0]
-    _ligar_atf(lab)
+    _rotas(lab, sefaz_pb="preparando")
+    assert "sefaz_pb" in _conferir(lab, origem).faltas[0], "em preparo ainda não basta"
+    _rotas(lab, sefaz_pb="nova")
     _arquivo(lab.raiz, A, origem, "nota.xml")  # competência 11/2026
     dezembro, janeiro = (datetime(a, m, 15, tzinfo=timezone.utc) for a, m in ((2026, 12), (2027, 1)))
     assert _conferir(lab, origem, agora=dezembro).avisos == [], "o mês anterior a entrega nova leva sozinha"
@@ -239,7 +257,10 @@ def test_comando_so_muda_a_origem_pedida_e_so_no_estado_conferido(lab):  # noqa:
 def test_pausada_ensina_a_retomar(lab):  # noqa: F811
     _ligar_atf(lab)
     _rotas(lab, sefaz_pb="pausada")
-    saida = texto(_conferir(lab), A, "sefaz_pb")
+    _arquivo(lab.raiz, A, "sefaz_pb", "nota.xml")
+    r = _conferir(lab)
+    assert r.pode and r.avisos == [], "já ligada: não há o que conferir"
+    saida = texto(r, A, "sefaz_pb")
     assert "pausada" in saida and comando(A, "sefaz_pb", "pausada", "nova") in saida
 
 
@@ -254,6 +275,35 @@ def test_leitura_do_banco_completa_ou_erro(monkeypatch):
     total = 2501
     with pytest.raises(ValueError, match="incompleta"):
         conferir_rota.leitor("u", "c")("xml_entregas", {})
+
+
+def test_leitura_pede_a_tabela_certa_ao_banco():
+    """O pedido HTTP de verdade, contra um servidor local."""
+    pedidos, faixa = [], ["0-0/1"]
+
+    class Banco(BaseHTTPRequestHandler):
+        def do_GET(self):
+            pedidos.append((self.path, self.headers["apikey"]))
+            self.send_response(200)
+            if faixa[0]:
+                self.send_header("Content-Range", faixa[0])
+            self.end_headers()
+            self.wfile.write(b'[{"caminho": "x"}]')
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Banco) as servidor:
+        threading.Thread(target=servidor.serve_forever, daemon=True).start()
+        try:
+            ler = conferir_rota.leitor(f"http://127.0.0.1:{servidor.server_port}", "chave")
+            assert ler("xml_entregas", {"org_id": f"eq.{A}"}) == [{"caminho": "x"}]
+            assert pedidos[0][0].startswith("/rest/v1/xml_entregas?") and f"org_id=eq.{A}" in pedidos[0][0] and pedidos[0][1] == "chave"
+            faixa[0] = ""  # sem o total, não dá para saber se veio tudo
+            with pytest.raises(ValueError, match="inesperada"):
+                ler("xml_entregas", {})
+        finally:
+            servidor.shutdown()
 
 
 def test_linha_de_comando(lab, tmp_path, monkeypatch, capsys):  # noqa: F811
@@ -276,6 +326,12 @@ def test_linha_de_comando(lab, tmp_path, monkeypatch, capsys):  # noqa: F811
     monkeypatch.setattr(conferir_rota, "leitor", lambda *a: recusa)
     codigo, saida = rodar(A, "sefaz_pb")
     assert codigo == 2 and "HTTP 401" in saida and "segredo" not in saida
+
+    def cai(*_):
+        raise urllib.error.URLError("https://banco.exemplo segredo")
+    monkeypatch.setattr(conferir_rota, "leitor", lambda *a: cai)
+    codigo, saida = rodar(A, "sefaz_pb")
+    assert codigo == 2 and "URLError" in saida and "segredo" not in saida and "banco.exemplo" not in saida
     dono = os.geteuid()
     monkeypatch.setattr(os, "geteuid", lambda: dono + 1)
     codigo, saida = rodar(A, "sefaz_pb")
