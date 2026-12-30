@@ -475,6 +475,7 @@ def test_nota_que_o_atf_entregou_na_outra_inscricao_sai_e_o_aviso_diz_para_onde(
            where p.ie='{IE_2}' and a.nome='{ch(1)}.xml'""")
     m.passar()
     assert m.lab.notas() == Counter("2") and f"chave {ch(1)}: pasta 8-Filial" in m.aviso() and list(m.consulta()) == [f"{ch(2)}.pdf"]
+    assert "Se já importou nesta empresa, exclua daqui." in m.aviso()
     quieto(m)
 
 

@@ -42,7 +42,7 @@ def texto(empresa: str, competencia: str, conferencias: Mapping[str, bool], avis
           "como válidas. Nas recebidas, exclua o lançamento da entrada e o crédito do imposto. Nas emitidas, corrija o lançamento: a nota fica como "
           f"cancelada, sem valores. {onde}",
           (f"{_cancelada(c)}, {'emitida' if c['propria'] else 'recebida'} por esta empresa" for c in canceladas if c["no_zip"]))
-    bloco("NOTAS QUE ESTÃO NA PASTA DE OUTRA INSCRIÇÃO", "São de outra inscrição estadual do mesmo CNPJ e saíram desta pasta.",
+    bloco("NOTAS QUE ESTÃO NA PASTA DE OUTRA INSCRIÇÃO", "São de outra inscrição estadual do mesmo CNPJ e saíram desta pasta. Se já importou nesta empresa, exclua daqui.",
           (f"chave {chave}: pasta {pasta}" for chave, pasta in (outra or {}).items()))
     bloco("NFC-e QUE MUDARAM DE VALOR", "O valor destas notas foi corrigido depois que o XML entrou nesta pasta. O arquivo que está aqui já é o novo. Se já "
           "importou o anterior, exclua o lançamento e importe de novo.",

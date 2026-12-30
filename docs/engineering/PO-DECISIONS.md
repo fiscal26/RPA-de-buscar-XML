@@ -66,6 +66,7 @@ pergunta prévia; **PENDENTE** = pergunta feita, sem resposta.
 | PO-78-51 | 30/12/2026 | PDF da NFC-e. Recomendação: deixar só no portal e mandar ao Drive apenas o XML, porque 10.000 cupons no mês levariam cerca de 3h20 só com os XMLs e o triplo com os PDFs. | "Estou de acordo com os dois pontos que levantou" | CONFIRMADA | Os PDFs da NFC-e não vão ao Drive. |
 | PO-78-52 | 30/12/2026 | Conferência mensal das notas canceladas depois das 48 horas, uma vez por nota do mês anterior, a partir do dia 3, sem limite por empresa. Recomendação: aceitar. Empresa com 10.000 notas leva um a dois dias por mês. | "Aprovo as duas" | CONFIRMADA | Fica como foi programada. |
 | PO-78-53 | 30/12/2026 | NFC-e lida de novo com valor diferente do que já foi para a pasta: trocar com aviso (recomendado, porque o escritório pode ter importado o valor antigo) ou em silêncio. | "Aprovo as duas" | CONFIRMADA | Troca o XML e o "Aviso do Sistema.txt" diz a nota, o valor que foi à pasta primeiro e o de agora. |
+| PO-78-54 | 30/12/2026 | Texto do aviso quando a nota sai da pasta porque é de outra inscrição do mesmo CNPJ. Recomendação: acrescentar "Se já importou nesta empresa, exclua daqui." | "Aprovo os dois" | CONFIRMADA | O aviso ganha a frase. |
 
 ## Perguntas pendentes
 
