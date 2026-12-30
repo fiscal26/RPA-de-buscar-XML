@@ -9,12 +9,32 @@ Os comandos `sudo` são do terminal da VPS. Os comandos SQL são do **SQL Editor
 
 Reserve uma hora, longe das 4h da manhã (a VPS religa os robôs nesse horário). O portal continua no ar. Pedidos feitos durante a troca esperam na fila.
 
-1. **Cópia do banco.** Em Supabase, *Database › Backups*, confirme que há uma cópia de hoje ou faça uma. A volta para a versão anterior ainda não foi ensaiada: sem cópia, não comece.
+1. **Prepare a volta.** Se a V1 der errado, estas anotações são o caminho de volta. Guarde o commit e as bibliotecas de hoje:
+
+   ```bash
+   sudo mkdir -p /home/lotivisse/xml/banco
+   ```
+
+   ```bash
+   sudo -u lotivisse git -C /home/lotivisse/xml/app rev-parse HEAD | sudo tee /home/lotivisse/xml/banco/commit-anterior.txt
+   ```
+
+   ```bash
+   sudo -u lotivisse /home/lotivisse/xml/venv/bin/pip freeze | sudo tee /home/lotivisse/xml/banco/bibliotecas-anteriores.txt
+   ```
+
+   Na Vercel, anote qual é a publicação atual de produção. No SQL Editor, `show server_version;` diz a versão do PostgreSQL. Instale o programa de cópia da **mesma** versão (no exemplo, 17):
+
+   ```bash
+   sudo apt-get install -y postgresql-common && sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && sudo apt-get install -y postgresql-client-17
+   ```
+
+   Tenha em mãos a senha do banco (Supabase › *Connect*). Trocar essa senha não afeta o portal nem o robô.
 2. **Fila vazia.** Espere esta consulta dar 0: `select count(*) from public.xml_tarefas where status in ('processando', 'entregando');`
 3. **Biblioteca nova.** Instale antes, para o robô novo já ligar com ela:
 
    ```bash
-   sudo -u lotivisse /home/lotivisse/xml/venv/bin/pip install -q pypdf
+   sudo -u lotivisse /home/lotivisse/xml/venv/bin/pip install -q pypdf==7.4.2
    ```
 
 4. **Pare o robô:**
@@ -53,7 +73,17 @@ Reserve uma hora, longe das 4h da manhã (a VPS religa os robôs nesse horário)
 
    O comando só volta quando o envio termina. Se voltar com erro, veja `tail -n 30 /home/lotivisse/xml/drive.log`, resolva e repita.
    Se este passo for pulado ou feito fora da ordem, o que o robô antigo refez por último fica com a versão velha no Drive para sempre.
-6. **Banco.** Cole o `web/supabase/schema.sql` da V1, inteiro, no SQL Editor e clique em **Run**. Ele leva o banco à V1 a partir de qualquer versão anterior e não apaga dados. Se parar no meio (o portal pode estar usando uma tabela), rode de novo inteiro.
+6. **Banco.** Primeiro a cópia, com o robô e o envio já parados. **Sem a mensagem "Cópia guardada", não continue.** O programa vem da V1, sem trocar o código em uso. Troque `COMMIT_DA_V1` pelo commit que vai ser publicado:
+
+   ```bash
+   sudo -u lotivisse git -C /home/lotivisse/xml/app fetch -q origin && sudo -u lotivisse git -C /home/lotivisse/xml/app show COMMIT_DA_V1:servidor/banco.sh | sudo tee /home/lotivisse/xml/banco/banco.sh > /dev/null
+   ```
+
+   ```bash
+   sudo bash /home/lotivisse/xml/banco/banco.sh copiar
+   ```
+
+   Anote o nome da cópia. Ela tem dados fiscais e senhas cifradas: não a tire do servidor. Depois, cole o `web/supabase/schema.sql` da V1, inteiro, no SQL Editor e clique em **Run**. Ele leva o banco à V1 a partir de qualquer versão anterior e não apaga dados. Se parar no meio (o portal pode estar usando uma tabela), rode de novo inteiro.
    Se ele se recusar porque já há escritório na entrega nova (só pode acontecer no ambiente de teste), aplique apenas as migrações que faltam, em ordem.
    Confira com `select public.xml_monitor_na_pasta();`, que precisa dar `true`. Anote a última migração incluída, `20261231180000_monitores_busca.sql`.
 7. **Portal.** Publique a versão da V1 na Vercel (é o merge autorizado na `main`) e espere o *deploy* terminar. As variáveis estão em `web/IMPLANTACAO.md`, seção 8.
@@ -93,13 +123,71 @@ Reserve uma hora, longe das 4h da manhã (a VPS religa os robôs nesse horário)
 
 11. **Confira.** No portal, "Robô ligado" e um pedido de uma empresa de teste até o fim. Acompanhe com `lotivisse log xml`. Nenhum escritório mudou de entrega ainda, então é normal o pedido dizer "este pedido não acompanha a chegada".
 
-**Se um passo falhar, pare e chame a engenharia.** Com o robô parado, os pedidos esperam na fila e nada se perde. O portal atual continua funcionando com o banco novo. Até o passo 5, basta religar o robô e o envio antigos
-(`sudo systemctl start lotivisse-robo@xml lotivisse-xml-drive.timer`). **Do passo 6 em diante, não religue o robô antigo.**
+**Se um passo falhar, pare e chame a engenharia.** Com o robô parado, os pedidos esperam na fila e nada se perde. Até o passo 5, basta religar o robô e o envio antigos
+(`sudo systemctl start lotivisse-robo@xml lotivisse-xml-drive.timer`). **Do passo 6 em diante, não religue o robô antigo**, a não ser pelo roteiro de volta, abaixo.
 
 **Daqui em diante, o banco só recebe migração nova**, em ordem, com a última aplicada anotada. O `schema.sql` inteiro se recusa a rodar enquanto houver escritório na entrega nova. Se usar `psql`, passe `-v ON_ERROR_STOP=1`:
 sem isso, ele ignora a recusa. Nunca rode sozinha uma migração antiga: ela traz de volta funções antigas.
 
 Na primeira passada da NFS-e de cada empresa, cancelamentos antigos podem ser corrigidos de uma vez, com vários avisos no mesmo dia. É esperado.
+
+### Voltar para a versão anterior
+
+**Só dá para voltar antes de ligar a entrega nova no primeiro escritório** (Parte 2), e quanto antes, melhor. Depois disso, pause o escritório e chame a engenharia: a correção é para a frente.
+
+A volta devolve o banco ao momento da cópia. **Perde-se o que foi feito no portal depois dela:** pedidos (o programa lista quais), empresas, certificados e usuários cadastrados. Os arquivos já baixados continuam no servidor e no Drive.
+
+1. **Avise** os escritórios para não usarem o portal.
+2. **Pare tudo:**
+
+   ```bash
+   sudo systemctl stop lotivisse-robo@xml lotivisse-mei-cadastros lotivisse-xml-drive.timer
+   ```
+
+   Repita até responder `inactive` ou `failed`:
+
+   ```bash
+   systemctl is-active lotivisse-xml-drive.service
+   ```
+
+3. **Portal.** Na Vercel, volte à publicação anotada no passo 1 (*Instant Rollback*). Não faça merge na `main` enquanto durar a volta.
+4. **Banco.** Use o nome da cópia:
+
+   ```bash
+   sudo bash /home/lotivisse/xml/banco/banco.sh voltar /home/lotivisse/xml/banco/NOME-DA-COPIA.copia
+   ```
+
+   Guarde a lista de pedidos que ele mostrar. Se ele responder com erro, o banco não mudou: pare e chame a engenharia.
+5. **Código e bibliotecas.** Não use `lotivisse atualizar xml` durante a volta: ele traria a V1 de novo.
+
+   ```bash
+   sudo -u lotivisse git -C /home/lotivisse/xml/app checkout -q "$(sudo cat /home/lotivisse/xml/banco/commit-anterior.txt)"
+   ```
+
+   ```bash
+   sudo cat /home/lotivisse/xml/banco/bibliotecas-anteriores.txt | sudo -u lotivisse /home/lotivisse/xml/venv/bin/pip install -q -r /dev/stdin
+   ```
+
+6. **Envio.** O envio antigo manda tudo o que está no servidor. Este arquivo o impede de enviar o que a V1 segurou, como as notas de escritório suspenso:
+
+   ```bash
+   sudo mkdir -p /etc/systemd/system/lotivisse-xml-drive.service.d && sudo cp /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt /etc/lotivisse/volta-exclusoes.txt && printf '%s\n' '/Arquivos por empresa v2/_*/**' '.v2-*' | sudo tee -a /etc/lotivisse/volta-exclusoes.txt > /dev/null && printf '[Service]\nEnvironment=RCLONE_EXCLUDE_FROM=/etc/lotivisse/volta-exclusoes.txt\n' | sudo tee /etc/systemd/system/lotivisse-xml-drive.service.d/volta.conf
+   ```
+
+   ```bash
+   sudo bash /home/lotivisse/xml/app/servidor/drive.sh
+   ```
+
+7. **Religue o robô** e refaça os pedidos da lista:
+
+   ```bash
+   sudo systemctl start lotivisse-robo@xml
+   ```
+
+   Se a verificação de MEI estava ligada antes, religue-a também: `sudo systemctl start lotivisse-mei-cadastros`.
+8. **Avise os escritórios.** Na versão anterior, os arquivos da SEFAZ (ATF) voltam a sair em `Arquivos baixados`. Um mês que a V1 já tinha entregue fica também em `Arquivos por empresa v2`: importe só um dos dois.
+
+**Para subir à V1 de novo,** repita a Parte 1 inteira, com uma cópia nova, e apague `/etc/systemd/system/lotivisse-xml-drive.service.d/volta.conf`. Na Vercel, desfaça o *rollback*, senão os próximos merges não vão ao ar.
 
 ## Parte 2. Ligar a entrega nova em um escritório
 
