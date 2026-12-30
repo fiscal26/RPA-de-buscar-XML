@@ -1266,7 +1266,7 @@ async function acessivel(page, seletor = 'main') {
     await pedir('2026-01', '01/2026');
     await q.getByRole('alert').getByText('Não foi possível salvar agora. Tente de novo em alguns minutos.').waitFor();
     await pedir('2026-02', '02/2026');
-    await q.getByText('Nenhuma nota faltava na pasta.', { exact: false }).waitFor();
+    await q.getByText('Não havia nota nova nem apagada para entregar.', { exact: false }).waitFor();
     await p.reload();
     assert.ok(await q.evaluate((d) => d.open), 'o quadro fica aberto quando o resultado acaba de chegar');
     await pedir('2026-11', '11/2026');

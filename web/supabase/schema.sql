@@ -10148,6 +10148,11 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
          case when x.motivo = 'monitor_inscricao' then coalesce((select jsonb_agg(jsonb_build_object('ie', e.ie, 'pasta', p.nome, 'indicada', p.monitor_cnpj is not distinct from x.cnpj) order by e.ie)
            from public.xml_empresas e left join public.xml_pastas_entrega p on p.org_id = e.org_id and p.ie = e.ie where e.org_id = x.org_id and e.cnpj = x.cnpj), '[]'::jsonb) else '[]'::jsonb end
     from quem q join public.xml_monitor_pendencias x on q.admin or x.org_id = q.org join public.organizacoes o on o.id = x.org_id
+   -- "tenta de novo sozinho" só vale para o mês que o robô ainda olha: o antigo, cujo pedido foi interrompido, espera outro pedido
+   where x.motivo not in ('falhou', 'recusada') or x.origem = 'retirada'
+      or x.competencia >= date_trunc('month', (o.drive_rotas_desde->>x.origem)::timestamptz at time zone 'America/Fortaleza')::date - interval '1 month'
+      or coalesce((select bool_or(k.desfecho <> 'parou') from public.xml_monitor_pedidos k
+            where k.org_id = x.org_id and k.origem = x.origem and k.cnpj = x.cnpj and k.competencia = x.competencia), true)
    order by x.origem <> 'retirada', x.desde, x.org_id, x.cnpj, x.competencia, x.origem, x.motivo;
 $$;
 

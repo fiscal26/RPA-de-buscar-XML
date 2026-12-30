@@ -30,7 +30,7 @@ export function resultadoPedido(p: PedidoEntrega): string[] {
   if (!p.desfecho) return ["Em andamento. O robô entrega em alguns minutos; um mês grande leva mais."];
   if (p.desfecho === "parou") return ["Interrompido, porque a entrega foi pausada ou o escritório foi suspenso. Peça de novo quando voltar."];
   return [
-    p.entregues ? `${n(p.entregues, "nota entregue", "notas entregues")}.` : p.pendentes || p.no_atf || p.nao_voltaram ? "Nenhuma nota entregue." : p.incompleto ? "Nenhuma nota entregue." : "Nenhuma nota faltava na pasta. Se faltava DANFE ou carta de correção, já voltou.",
+    p.entregues ? `${n(p.entregues, "nota entregue", "notas entregues")}.` : p.pendentes || p.no_atf || p.nao_voltaram ? "Nenhuma nota entregue." : p.incompleto ? "Nenhuma nota entregue." : "Não havia nota nova nem apagada para entregar. Se faltava DANFE ou carta de correção, já voltou.",
     ...(p.pendentes ? [`${n(p.pendentes, "nota não entrou", "notas não entraram")}. O motivo está em Pastas no Drive.`] : []),
     ...(p.no_atf ? [`${n(p.no_atf, "nota apagada veio", "notas apagadas vieram")} da coleta do ATF. Para ${p.no_atf === 1 ? "ela voltar" : "elas voltarem"}, peça a coleta de ${competenciaBR(p.competencia)}.`] : []),
     ...(p.nao_voltaram ? [`${n(p.nao_voltaram, "arquivo não pôde voltar", "arquivos não puderam voltar")}. Fale com a LotiVisse.`] : []),

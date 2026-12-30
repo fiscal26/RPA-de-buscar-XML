@@ -184,6 +184,19 @@ test("as pendências: cada escritório vê as suas, a cancelada ainda na pasta v
   assert.equal((await como(ANA, "select inscricoes from xml_monitor_pendencias_portal() where motivo='monitor_inscricao'"))[0].inscricoes[0].indicada, true);
 });
 
+test("pedido de mês antigo interrompido: a falha que ninguém mais tenta sai da tela, e a do mês corrente continua", async () => {
+  const vistas = async () => (await como(ANA, "select competencia::text c, motivo from xml_monitor_pendencias_portal() order by 1, 2")).map((x) => `${x.c.slice(0, 7)} ${x.motivo}`);
+  for (const mes of ["2026-01-01", MES]) for (const motivo of ["falhou", "sem_pasta"])
+    await db.query("insert into xml_monitor_pendencias(org_id,origem,cnpj,competencia,motivo,quantidade,exemplos) values($1,$2,$3,$4,$5,1,'{}')", [A, ORIGEM, COM_IE, mes, motivo]);
+  const todas = ["2026-01 falhou", "2026-01 sem_pasta", "2026-11 falhou", "2026-11 sem_pasta"];
+  for (const mes of ["2026-01-01", MES]) assert.equal(await pedir(ANA, { mes }), "ok");
+  assert.deepEqual(await vistas(), todas);
+  await db.exec("update xml_monitor_pedidos set encerrado_em=now(), desfecho='parou'");
+  assert.deepEqual(await vistas(), todas.slice(1), "o que falta fazer continua dito");
+  assert.equal(await pedir(ANA, { mes: "2026-01-01" }), "ok");
+  assert.deepEqual(await vistas(), todas, "pedido de novo, o robô volta a tentar");
+});
+
 test("nota cancelada que veio em duas versões deixa de ser pedida à LotiVisse", async () => {
   const versao = (v) => ({ versao: v.repeat(64), servico: "nfce", situacao: "100", recebido_em: "", qualidade: 2, conteudo: v, caminho: `a/${v}.zip`, origem: v.repeat(64) });
   await db.query("insert into xml_pasta_meses(pasta_id,competencia) select id,$1 from xml_pastas_entrega", [MES]);
