@@ -1,6 +1,7 @@
 """Ativação da V1: a conferência antes de ligar a entrega nova. Unidade real do timer, PostgreSQL real e Drive numa pasta local. Dados fictícios."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -148,7 +149,7 @@ def test_velho_e_alterado_pelo_escritorio_avisam_e_nao_seguram(lab):  # noqa: F8
     velho = _arquivo(lab.raiz, A, "sefaz_pb", "velho.xml", dias=35.1)
     r = _conferir(lab)
     assert r.pode and len(r.avisos) == 2
-    assert velho in r.avisos[0] and "35 dias" in r.avisos[0] and mudou in r.avisos[1] and "alterou" in r.avisos[1]
+    assert velho in r.avisos[0] and "35 dias" in r.avisos[0] and mudou in r.avisos[1] and "reconheça" in r.avisos[1]
     _envelhecer(lab.raiz / velho, 34.9)
     assert velho in _conferir(lab).faltas[0], "a cópia ainda leva"
 
@@ -176,7 +177,31 @@ def test_nfse_mes_ja_registrado_no_pedido_vai_inteiro(lab):  # noqa: F811
     assert not _conferir(lab, "nfse_nacional").pode, "pedido cancelado não leva o mês"
     lab.sql("delete from xml_entregas")
     lab.sql(registro % "pendente")
-    assert _conferir(lab, "nfse_nacional").pode
+    r = _conferir(lab, "nfse_nacional")
+    assert r.pode and "Não o cancele" in r.avisos[0] and "/".join(mes.split("/")[4:6]) in r.avisos[0]
+
+
+def test_arquivo_so_de_pedido_cancelado_avisa(lab):  # noqa: F811
+    nota = _arquivo(lab.raiz, A, "sefaz_pb", "nota.xml")
+    md5 = hashlib.md5((lab.raiz / nota).read_bytes()).hexdigest()
+    registro = f"insert into xml_entregas(org_id,ie,competencia,servico,caminho,md5,estado) values('{A}','161234567','2026-11-03','nfe_dest','{nota}','{md5}','%s')"
+    lab.sql(registro % "cancelada")
+    r = _conferir(lab)
+    assert r.pode and "cancelado" in r.avisos[0] and nota in r.avisos[0]
+    lab.sql(f"update xml_entregas set estado='pendente' where caminho='{nota}'")
+    assert _conferir(lab).avisos == []
+
+
+@pytest.mark.parametrize(("mes", "dias"), [("112026", 36), ("2026-11", 1)])
+def test_monitor_nota_velha_ou_em_pasta_antiga_tambem_avisa(lab, mes, dias):  # noqa: F811
+    _ligar_atf(lab)
+    nota = lab.raiz / _arquivo(lab.raiz, A, "nfe_emitidas", "nota.xml")
+    pasta = next(p for p in nota.parents if p.name == "112026")
+    pasta.rename(pasta.with_name(mes))
+    nota = next(pasta.with_name(mes).rglob("nota.xml"))
+    _envelhecer(nota, dias)
+    r = _conferir(lab, "nfe_emitidas", agora=datetime.now(timezone.utc) + timedelta(days=40))
+    assert r.pode and "2026-11" in r.avisos[0]
 
 
 @pytest.mark.parametrize("origem", MONITORES)

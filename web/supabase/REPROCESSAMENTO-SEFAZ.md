@@ -1,5 +1,7 @@
 # Reprocessamento de erros SEFAZ
 
+> **Na V1, este banco já está pronto.** Não rode a migração citada aqui: sozinha, ela traz de volta funções antigas. Veja [Ativação da V1](../../docs/ATIVACAO-V1.md).
+
 Aplicar `migrations/20261115002947_sefaz_reprocessar_erros.sql` no Supabase (ou o `schema.sql` completo atualizado) e publicar a versão correspondente do portal. O robô usa sua fila atual; não há alteração de Python para esta funcionalidade. Ele precisa estar ligado e com acesso ao ATF no horário marcado.
 
 Depois de todas as empresas do agendamento terminarem, 15 ou mais empresas cadastradas com serviços em erro geram uma tentativa automática às próximas 22h de Brasília. Se já forem 22h ou mais tarde, fica para o dia seguinte. Serviços concluídos, sem movimento e cancelados não são incluídos. CT-e remetente e destinatário são avaliados separadamente.

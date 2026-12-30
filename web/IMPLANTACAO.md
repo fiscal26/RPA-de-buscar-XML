@@ -235,7 +235,7 @@ a próxima busca traz só o que for novo. O diretório anterior `robo/nfse_cache
 O robô descobre as NFC-e de cada série pela numeração, na SVRS, com o certificado A1 da empresa, e baixa o DANFE
 da consulta pública da SEFAZ (captcha pelo 2Captcha). Hoje atende o RN. Detalhes: `robo/NFCE.md`.
 
-1. **Banco:** rode `supabase/migrations/20261202120000_monitor_nfce.sql` no *SQL Editor*. Cria as tabelas `xml_nfce_*` e as funções da fila; não apaga nada.
+1. **Banco:** já está na V1. Não rode a migração antiga sozinha: ela traz de volta funções antigas.
 2. **Portal:** nada novo na Vercel.
 3. **Robô:** `git pull` e `pip install -r requirements.txt` (entra a biblioteca `pypdf`). No `config.json`, em
    `monitor_nfce`, ponha a chave da API do 2Captcha em `doiscaptcha_chave`. Sem ela, o robô entrega só as chaves,
@@ -269,9 +269,7 @@ O robô descobre as NF-e que a empresa emite pela numeração de cada série, na
 e baixa o XML pela chave na API do Meu Danfe (R$ 0,03 na primeira busca de cada nota). O DANFE sai do XML. Hoje
 atende o RN. Detalhes: `robo/NFE_EMITIDAS.md`; serviços e chaves: `docs/APIS-E-REQUISITOS.md`.
 
-1. **Banco:** rode no *SQL Editor* `supabase/migrations/20261206120000_monitor_nfe_emitidas.sql` e depois
-   `supabase/migrations/20261207120000_nfe_emitidas_xml_qualquer_data.sql`. Cria
-   as tabelas `xml_nfe_emit_*` e as funções da fila; não apaga nada.
+1. **Banco:** já está na V1. Não rode as migrações antigas sozinhas: elas trazem de volta funções antigas.
 2. **Portal:** nada novo na Vercel.
 3. **Robô:** `git pull`. No `config.json`, em `portal`, ponha `"monitor_nfe_emitidas": true`, e em
    `monitor_nfe_emitidas` ponha `"meudanfe_chave": "<API Key do Meu Danfe>"` (Área do Cliente › API / Integração).

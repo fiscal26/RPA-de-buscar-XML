@@ -52,9 +52,13 @@ def _fila_antiga(raiz: Path, org: str) -> list[str]:
 
 
 def _mes(caminho: str) -> str | None:
-    """MMAAAA da pasta do mês, como AAAA-MM."""
-    achado = next((p for p in caminho.split("/") if re.fullmatch(r"(0[1-9]|1[0-2])[0-9]{4}", p)), None)
-    return f"{achado[2:]}-{achado[:2]}" if achado else None
+    """AAAA-MM da pasta do mês, que é MMAAAA ou, nas mais antigas, AAAA-MM."""
+    for parte in caminho.split("/"):
+        if re.fullmatch(r"(0[1-9]|1[0-2])[0-9]{4}", parte):
+            return f"{parte[2:]}-{parte[:2]}"
+        if re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", parte):
+            return parte
+    return None
 
 
 def _regravados(raiz: Path, org: str, origem: str) -> dict[str, list[str]]:
@@ -69,13 +73,14 @@ def _regravados(raiz: Path, org: str, origem: str) -> dict[str, list[str]]:
 
 
 def _comparar(raiz: Path, drive: str, org: str, origem: str, registros: list[dict], agora: datetime) -> dict[str, list[str]]:
-    """O que está no servidor e não está igual no Drive nem registrado para entrega: `recente` (a cópia ainda leva ou atualiza), `antigo` e
-    `diferente` (o Drive tem um conteúdo que o robô não gravou)."""
+    """O que está no servidor e não está igual no Drive nem registrado para entrega: `recente` (a cópia ainda leva ou atualiza), `antigo`,
+    `diferente` (o Drive tem um conteúdo que o robô não reconhece) e `cancelado` (só de pedido cancelado). `com_pedido`: meses da NFS-e que
+    dependem de um pedido em andamento."""
     portal = raiz / PASTA_CONTEXTOS / "portal"
     pastas = [p for p in portal.iterdir() if p.name.split("--")[0] == f"org_{org}"] if portal.is_dir() else []
     if len(pastas) > 1:
         raise ValueError("O escritório tem mais de uma pasta no servidor. Chame a engenharia.")
-    achado: dict[str, list[str]] = {"recente": [], "antigo": [], "diferente": []}
+    achado: dict[str, list[str]] = {t: [] for t in ("recente", "antigo", "diferente", "cancelado", "com_pedido")}
     if not pastas or not (pastas[0] / origem).is_dir():
         return achado  # escritório novo, ou sem nada desta origem
     pasta = (pastas[0] / origem).relative_to(raiz).as_posix()
@@ -83,21 +88,28 @@ def _comparar(raiz: Path, drive: str, org: str, origem: str, registros: list[dic
     for i in _listar(f"{drive.rstrip('/')}/{pasta}"):
         la.setdefault(i["Path"], set()).add(i["Hashes"]["md5"])
     versoes = _regravados(raiz, org, origem)
-    registrados = {(r["caminho"], r["md5"]) for r in registros}
+    registrados = {(r["caminho"], r["md5"]) for r in registros if r["estado"] != "cancelada"}
+    cancelados = {(r["caminho"], r["md5"]) for r in registros} - registrados
     # NFS-e: o pedido registra um arquivo por mês, e com ele vai o mês inteiro
     meses = tuple(r["caminho"].removesuffix("_diagnostico/entrega.json") for r in registros
                   if r["estado"] == "pendente" and r["caminho"].endswith("/_diagnostico/entrega.json"))
     for i in _listar(str((raiz / pasta).resolve())):
         caminho, md5 = f"{pasta}/{i['Path']}", i["Hashes"]["md5"]
         no_drive = la.get(i["Path"], set())
-        if md5 in no_drive or (caminho, md5) in registrados or caminho.startswith(meses):
+        if md5 in no_drive or (caminho, md5) in registrados:
             continue
-        if no_drive:
+        if caminho.startswith(meses):
+            if not caminho.endswith("/_diagnostico/entrega.json"):
+                achado["com_pedido"].append("/".join(caminho.split("/")[4:6]))
+            continue
+        if (caminho, md5) in cancelados:
+            tipo = "cancelado"
+        elif no_drive:
             tipo = "recente" if no_drive & set(versoes.get(caminho, ())) else "diferente"
         else:
             tipo = "antigo" if agora - datetime.fromisoformat(i["ModTime"]) > JANELA else "recente"
         achado[tipo].append(caminho)
-    return {tipo: sorted(itens) for tipo, itens in achado.items()}
+    return {tipo: sorted(set(itens)) for tipo, itens in achado.items()}
 
 
 def conferir(raiz: Path, drive: str, org: str, origem: str, ler, agora: datetime | None = None) -> Conferencia:
@@ -141,9 +153,10 @@ def conferir(raiz: Path, drive: str, org: str, origem: str, ler, agora: datetime
     if monitor:
         # a entrega nova leva este mês e o anterior sozinha; mês mais velho, só se receber nota depois de ligada ou se alguém pedir
         anterior = f"{(agora.replace(day=1) - timedelta(days=1)):%Y-%m}"
-        meses = sorted({f"{c.split('/')[4]}: {m}" for c in achado["recente"] if (m := _mes(c)) and m < anterior})
+        meses = sorted({f"{c.split('/')[4]}: {m}" for c in achado["recente"] + achado["antigo"] if (m := _mes(c)) and m < anterior})
         if meses:
-            r.avisos.append(_lista("Depois de ligar, use \"Entregar este mês\" no Monitor Fiscal para estes meses, que têm nota só no servidor", meses))
+            r.avisos.append(_lista("Estes meses têm nota só no servidor: não chegou, ou o escritório já tirou do Drive. Se fizer falta, use "
+                                   "\"Entregar este mês\" no Monitor Fiscal depois de ligar", meses))
         return r
     if achado["recente"]:
         volta = " Desista (comando abaixo), espere 15 minutos, recomece e confira de novo." if r.rota else " Espere 15 minutos e confira de novo."
@@ -152,8 +165,12 @@ def conferir(raiz: Path, drive: str, org: str, origem: str, ler, agora: datetime
         r.avisos.append(_lista("Com mais de 35 dias e fora do Drive: não chegaram, ou o escritório já tirou de lá. O envio não os leva mais. "
                                "Se fizerem falta, peça a competência depois de ligar", achado["antigo"]))
     if achado["diferente"]:
-        r.avisos.append(_lista("No Drive com outro conteúdo, que não é do robô (o escritório alterou). Ficam como estão. "
+        r.avisos.append(_lista("No Drive com outro conteúdo, que não é uma versão que o robô reconheça. Ficam como estão. "
                                "Se fizerem falta, peça a competência depois de ligar", achado["diferente"]))
+    if achado["cancelado"]:
+        r.avisos.append(_lista("Fora do Drive e só em pedido cancelado. Se fizerem falta, peça a competência depois de ligar", achado["cancelado"]))
+    if achado["com_pedido"]:
+        r.avisos.append(_lista("Estes meses vão com um pedido em andamento. Não o cancele; se cancelar, peça a competência de novo", achado["com_pedido"]))
     return r
 
 

@@ -149,9 +149,7 @@ Arquivos que o robô refaz com o mesmo nome (lote e planilhas da NFS-e, nota que
 atualizados no Drive só quando o que está lá é uma versão gravada pelo próprio robô. O que o escritório alterou fica como
 está e aparece no log da unidade.
 
-Ao atualizar a VPS, siga esta ordem, sem pular a espera: (1) atualize o código; (2) reinicie o serviço do robô de XML; (3) espere
-terminar um ciclo do envio antigo que tenha começado pelo menos 3 minutos depois desse reinício, para o Drive ficar igual ao servidor; (4) rode `drive.sh`, que instala o envio novo
-com a mesma trava da entrega do ATF. Trocar a ordem deixa preso no Drive o que o robô antigo regravou depois do último envio.
+Para passar a VPS para a V1, siga o [roteiro de ativação](../docs/ATIVACAO-V1.md), na ordem. Trocar a ordem deixa preso no Drive o que o robô antigo regravou depois do último envio.
 A tentativa da tarefa precisa continuar válida para que o robô retome a entrega. A importação na Domínio é validada separadamente em homologação.
 
 ### Dar a cada escritório só a pasta dele
@@ -266,7 +264,7 @@ sudo systemctl restart lotivisse-robo@xml
 
 ## Verificação automática de cadastro MEI
 
-Após aplicar a migração MEI de 16/11/2026 no Supabase do portal XML, atualize o código e instale o serviço separado:
+O banco da V1 já traz o necessário. Atualize o código e instale o serviço separado:
 
 ```bash
 sudo lotivisse atualizar xml

@@ -63,13 +63,7 @@ tela (sem mostrar) ou lê de uma variável de ambiente.
 
 ## 4. Banco (Supabase)
 
-Para a V1, siga [ATIVACAO-V1.md](ATIVACAO-V1.md): ela traz todas as migrações de uma vez. As dos monitores, nesta ordem:
-
-1. `20261202120000_monitor_nfce.sql`: Monitor NFC-e.
-2. `20261206120000_monitor_nfe_emitidas.sql`: tabelas `xml_nfe_emit_*` e funções da fila das NF-e emitidas.
-3. `20261207120000_nfe_emitidas_xml_qualquer_data.sql`: o robô passa a pedir o XML das emitidas de qualquer data (antes,
-   só 180 dias). Nota que já tem XML na pasta não é pedida de novo, então não é paga duas vezes.
-4. `20261207130000_saldos_api.sql`: painel de saldos das APIs pagas.
+Siga [ATIVACAO-V1.md](ATIVACAO-V1.md): o banco da V1 traz tudo dos monitores. Não rode migração antiga sozinha: ela traz de volta funções antigas.
 
 ## 5. Novidades de 06/12/2026: NF-e (55) emitidas
 

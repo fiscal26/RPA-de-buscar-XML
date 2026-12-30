@@ -1,5 +1,7 @@
 # Ativação do Monitoramento MEI com NFS-e
 
+> **Na V1, este banco já está pronto.** Não rode a migração citada aqui: sozinha, ela traz de volta funções antigas. Veja [Ativação da V1](../../docs/ATIVACAO-V1.md).
+
 Esta atualização envolve três componentes: banco, portal e robô. Um deploy da Vercel não aplica SQL ao Supabase nem atualiza o Python que roda no computador/servidor.
 
 ## Publicação

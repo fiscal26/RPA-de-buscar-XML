@@ -1,5 +1,7 @@
 # Períodos de competências
 
+> **Na V1, este banco já está pronto.** Não rode a migração citada aqui: sozinha, ela traz de volta funções antigas. Veja [Ativação da V1](../../docs/ATIVACAO-V1.md).
+
 Os formulários de agendamento SEFAZ, agendamento NFS-e e atualização de faturamento MEI aceitam mês inicial e final, inclusive. Com o mesmo mês nos dois campos, a consulta continua sendo de uma competência. Cada mês gera agendamento próprio; os links de acompanhamento mostram mês e origem.
 
 A preparação e a confirmação validam novamente o intervalo no servidor, com o mês corrente no horário de Brasília. São mantidos os limites das fontes: SEFAZ desde 2006, Portal Nacional NFS-e desde 2023 e reprocessamento MEI desde 2018. O período deve estar na ordem correta e não conter competências futuras.
