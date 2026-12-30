@@ -1261,6 +1261,7 @@ async function acessivel(page, seletor = 'main') {
       await d.getByText('inclusive o que já foi importado na Domínio', { exact: false }).waitFor();
       await d.getByRole('button', { name: confirmar, exact: true }).click();
     };
+    assert.equal(await q.getByLabel('Mês da emissão').getAttribute('max'), new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }).slice(0, 7));
     await pedir('2026-11', '11/2026', 'Voltar');
     assert.equal(await q.getByText('Em andamento.', { exact: false }).count(), 0, 'desistir não pede');
     await pedir('2026-01', '01/2026');

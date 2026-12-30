@@ -25,8 +25,12 @@ export const RECUSAS_ENTREGA: Record<string, string> = {
 
 const n = (quantas: number, uma: string, varias: string) => `${quantas.toLocaleString("pt-BR")} ${quantas === 1 ? uma : varias}`;
 
+/** O robô encerra todo pedido em 24 horas, até o que falhou. Passou disso, ele está parado ou desatualizado. */
+export const semResposta = (p: PedidoEntrega, agora: number) => !p.desfecho && agora - Date.parse(p.criado_em) > 25 * 3_600_000;
+
 /** O que aconteceu com um pedido, em frases curtas. */
-export function resultadoPedido(p: PedidoEntrega): string[] {
+export function resultadoPedido(p: PedidoEntrega, agora: number): string[] {
+  if (semResposta(p, agora)) return ["O robô não respondeu a este pedido em mais de um dia. Fale com a LotiVisse."];
   if (!p.desfecho) return ["Em andamento. O robô entrega em alguns minutos; um mês grande leva mais."];
   if (p.desfecho === "parou") return ["Interrompido, porque a entrega foi pausada ou o escritório foi suspenso. Peça de novo quando voltar."];
   return [
@@ -55,7 +59,7 @@ const MOTIVOS: Record<string, Motivo> = {
   zip_perdido: { quem: "escritorio", oQueHouve: "Chegou uma versão mais completa de uma nota que está num ZIP do ATF, e o sistema não tem mais esse ZIP.",
     oQueFazer: "Peça a coleta deste mês." },
   monitor_inscricao: { quem: "lotivisse", oQueHouve: "A empresa tem mais de uma inscrição estadual, e a nota não diz de qual é ou traz uma que não está no cadastro.",
-    oQueFazer: "Se a inscrição existe, cadastre em Empresas. Se não, a LotiVisse indica a pasta." },
+    oQueFazer: "A LotiVisse indica a pasta. Se a inscrição da nota é nova, basta cadastrá-la em Empresas." },
   sem_arquivo: { quem: "lotivisse", oQueHouve: "O sistema não conseguiu entregar.", oQueFazer: "A LotiVisse precisa conferir.", tecnico: "O monitor registrou a nota, mas o arquivo não está no servidor." },
   nao_abre: { quem: "lotivisse", oQueHouve: "O sistema não conseguiu entregar.", oQueFazer: "A LotiVisse precisa conferir.", tecnico: "O arquivo da nota não abre ou traz outra nota dentro." },
   fora_da_tabela: { quem: "lotivisse", oQueHouve: "O sistema não conseguiu entregar.", oQueFazer: "A LotiVisse precisa conferir.", tecnico: "O arquivo está no servidor há mais de 3 dias, mas o monitor não registrou a nota." },

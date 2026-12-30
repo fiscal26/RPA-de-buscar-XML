@@ -1,7 +1,8 @@
 import Link from "next/link";
 import AutoRefresh from "@/components/AutoRefresh";
 import { competenciaBR, dataHoraBR, formatarIe } from "@/lib/documentos";
-import { RECUSAS_ENTREGA, resultadoPedido, type EntregaMonitor, type OrigemMonitor } from "@/lib/entrega-monitor";
+import { RECUSAS_ENTREGA, resultadoPedido, semResposta, type EntregaMonitor, type OrigemMonitor } from "@/lib/entrega-monitor";
+import { mesDe } from "@/lib/nfce";
 import EntregarMes from "./EntregarMes";
 
 const AJUDA: Record<OrigemMonitor, string[]> = {
@@ -19,22 +20,23 @@ const PARA_TODOS = ["Nota cancelada sai da pasta e fica em Canceladas, dentro de
 /** Nas telas dos três monitores: onde as notas entram, "Entregar este mês" e o que houve com os últimos pedidos. */
 export default function EntregaPasta({ entrega, orgId, origem, cnpj, mes }: { entrega: EntregaMonitor | "falha"; orgId: string; origem: OrigemMonitor; cnpj: string; mes: string }) {
   if (entrega === "falha") return <p className="faixa erro" role="alert">Não foi possível consultar a entrega na pasta agora. Atualize a página.</p>;
-  const aberto = entrega.pedidos.some((p) => !p.desfecho);
-  const recente = entrega.pedidos.some((p) => p.encerrado_em && Date.now() - Date.parse(p.encerrado_em) < 86_400_000); // o quadro não se fecha quando o resultado chega
+  const agora = Date.now(), abertos = entrega.pedidos.filter((p) => !p.desfecho), aberto = abertos.length > 0;
+  const parado = abertos.some((p) => semResposta(p, agora));
+  const recente = entrega.pedidos.some((p) => p.encerrado_em && agora - Date.parse(p.encerrado_em) < 86_400_000); // o quadro não se fecha quando o resultado chega
   return <details className="empresas-painel entrega-pasta" open={aberto || recente || entrega.situacao !== "" || entrega.sem_pasta.length > 0}>
-    <summary>Entrega na pasta da Domínio <span className="suave">{aberto ? "Pedido em andamento" : entrega.pastas.join(", ") || "Sem pasta confirmada"}</span></summary>
-    <AutoRefresh ativo={aberto} segundos={20} />
+    <summary>Entrega na pasta da Domínio <span className="suave">{parado ? "Pedido sem resposta" : aberto ? "Pedido em andamento" : entrega.pastas.join(", ") || "Sem pasta confirmada"}</span></summary>
+    <AutoRefresh ativo={abertos.some((p) => !semResposta(p, agora))} segundos={20} />
     <div className="empresas-painel-corpo">
       {entrega.pastas.length > 0 && <p>As notas entram em {entrega.pastas.map((p, i) => <span key={p}>{i > 0 && " ou em "}<code>Empresas/{p}/MMAAAA</code></span>)}
         {entrega.pastas.length > 1 && ", conforme a inscrição estadual"}. O escritório importa essa pasta na Domínio.</p>}
       {entrega.situacao !== "" && <p className="faixa alerta">{RECUSAS_ENTREGA[entrega.situacao] ?? RECUSAS_ENTREGA.pausada}</p>}
       {(entrega.situacao === "sem_pasta" || entrega.sem_pasta.length > 0) && <p>{entrega.situacao !== "sem_pasta" && <>Falta confirmar a pasta da inscrição {entrega.sem_pasta.map(formatarIe).join(" e da ")}. As notas dela esperam. </>}
         <Link href="/painel/empresas/pastas">Abrir Pastas no Drive</Link></p>}
-      {entrega.situacao === "" && <EntregarMes orgId={orgId} origem={origem} cnpj={cnpj} mes={mes} />}
+      {entrega.situacao === "" && <EntregarMes orgId={orgId} origem={origem} cnpj={cnpj} mes={mes} ate={mesDe()} />}
       {entrega.pedidos.length > 0 && <><h3 className="titulo-cartao" id="titulo-pedidos-entrega">Últimos pedidos</h3>
         <ul className="entrega-pedidos" aria-labelledby="titulo-pedidos-entrega">{entrega.pedidos.map((p) => <li key={p.id}>
           <strong>{competenciaBR(p.competencia)}</strong> <span className="suave">pedido{p.pedido_nome && ` por ${p.pedido_nome}`} em {dataHoraBR(p.criado_em)}</span>
-          <p>{resultadoPedido(p).join(" ")}</p>
+          <p>{resultadoPedido(p, agora).join(" ")}</p>
         </li>)}</ul></>}
       <details className="entrega-ajuda"><summary>Como funciona a entrega</summary>
         <ul>{[...AJUDA[origem], ...PARA_TODOS].map((t) => <li key={t}>{t}</li>)}</ul></details>

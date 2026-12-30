@@ -400,3 +400,65 @@ def test_a_cancelada_do_zip_do_atf_nao_conta_como_nota_que_a_coleta_traz(m):
     pedir(m)
     m.passar()
     assert resultado(m) == ("atendido", 0, 0, 1, 0)
+
+
+# ------------------------------------------------------------------------------------------------ validação B da 7c-e
+def test_o_danfe_entregue_antes_do_ultimo_xml_tambem_volta(m):
+    m.salvar(rec(1), pdf=True)
+    m.passar()
+    m.salvar(rec(2))
+    m.passar()
+    m.apagar(f"{ch(1)}.pdf")
+    m.apagar(f"{ch(2)}.xml")
+    pedir(m)
+    m.passar()
+    assert m.lab.notas() == Counter("12") and set(m.consulta()) == {f"{ch(1)}.pdf"}
+
+
+def test_o_original_que_volta_nao_faz_o_robo_reler_a_nota_que_ja_conferiu(lab):  # noqa: F811
+    e = Emissor(lab)
+    e.gravar("nfce_monitor", nota("nfce_monitor", 1))
+    e.passar()
+    e.gravar("nfce_monitor", nota("nfce_monitor", 1).replace(b"<verAplic>", b"<!-- montada de novo --><verAplic>"))
+    e.passar()
+    anotado = lab.sql("select md5 from xml_monitor_entregas")
+    assert anotado != lab.sql("select md5 from xml_publicacoes"), "a pasta ficou com a primeira, que diz o mesmo"
+    e.apagar(f"{c('nfce_monitor', 1)}.xml")
+    pedir(e, origem="nfce_monitor")
+    e.passar()
+    assert lab.notas() == Counter("1") and lab.sql("select md5 from xml_monitor_entregas") == anotado
+
+
+def test_original_perdido_volta_na_versao_que_o_monitor_grava_no_meio_da_passada(lab, monkeypatch):  # noqa: F811
+    e, nome = Emissor(lab), f"{c('nfce_monitor', 1)}.xml"
+    e.gravar("nfce_monitor", nota("nfce_monitor", 1))
+    e.passar()
+    e.apagar(nome)
+    for i in [i for i, f in lab.real.f.items() if f["nome"] == nome]:
+        del lab.real.f[i]
+    melhor = nota("nfce_monitor", 1, valor=77.0)
+    devolver = EntregaMonitor._devolver
+    monkeypatch.setattr(EntregaMonitor, "_devolver", lambda self, *a: e.gravar("nfce_monitor", melhor) or devolver(self, *a))
+    pedir(e, origem="nfce_monitor")
+    e.passar()
+    assert lab.visivel() == {nome: melhor} and resultado(e) == ("atendido", 1, 0, 0, 0)
+    quieto(e)
+
+
+def test_a_troca_de_um_lote_nao_passa_para_o_seguinte(lab, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(publicador_monitor, "LOTE", 1)
+    e, o = Emissor(lab), "nfce_monitor"
+    e.gravar(o, nota(o, 1), nota(o, 2))
+    e.passar()
+    e.gravar(o, nota(o, 1).replace(b"<verAplic>", b"<!-- montada de novo --><verAplic>"))
+    e.passar()
+    nomes = [f"{c(o, n)}.xml" for n in (1, 2)]
+    for nome in nomes:
+        e.apagar(nome)
+    for i in [i for i, f in lab.real.f.items() if f["nome"] == nomes[0]]:
+        del lab.real.f[i]
+    trocas, voltar = [], EntregaMonitor._voltar
+    monkeypatch.setattr(EntregaMonitor, "_voltar", lambda self, mes, *a: trocas.append(len(mes.trocas)) or voltar(self, mes, *a))
+    pedir(e, origem=o)
+    e.passar()
+    assert lab.notas() == Counter("12") and len(trocas) == 2 and not any(trocas)

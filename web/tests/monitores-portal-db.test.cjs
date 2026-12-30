@@ -193,8 +193,26 @@ test("pedido de mês antigo interrompido: a falha que ninguém mais tenta sai da
   assert.deepEqual(await vistas(), todas);
   await db.exec("update xml_monitor_pedidos set encerrado_em=now(), desfecho='parou'");
   assert.deepEqual(await vistas(), todas.slice(1), "o que falta fazer continua dito");
+  await db.query("insert into xml_nfce_notas(org_id,chave,cnpj,serie,numero,situacao,valor,xml_importacao,encontrada_em) values($1,$2,$3,'001',1,'autorizada',10,'<x/>','2026-01-10')", [A, chave(1).replace("242611", "242601"), COM_IE]);
+  assert.deepEqual(await meses(), [], "interrompido, o mês antigo espera outro pedido");
+  await db.exec("update xml_monitor_pedidos set desfecho='atendido'");
+  assert.deepEqual((await meses()).map((x) => x.competencia), ["2026-01-01"], "atendido, o robô continua a olhar o que faltou");
+  await db.exec("update xml_monitor_pedidos set desfecho='parou'");
   assert.equal(await pedir(ANA, { mes: "2026-01-01" }), "ok");
   assert.deepEqual(await vistas(), todas, "pedido de novo, o robô volta a tentar");
+});
+
+test("com pedido aberto, o arquivo que ainda está sendo criado conta como entregue, e o que saiu não", async () => {
+  const item = `nota:${chave(1)}`, hex = (n) => "a".repeat(n);
+  await db.query("insert into xml_pasta_meses(pasta_id,competencia) select id,$1 from xml_pastas_entrega", [MES]);
+  await db.query("insert into xml_monitor_entregas(org_id,origem,cnpj,competencia,item,md5,destino) values($1,$2,$3,$4,$5,$6,'pasta')", [A, ORIGEM, COM_IE, MES, item, hex(32)]);
+  await db.query(`insert into xml_publicacoes(pasta_id,competencia,nome,servico,origem,caminho,solto,md5,tamanho,itens,drive_id,estado)
+    select id,$1,'1.xml','mon_nfce',$2,'x',true,$3,1,$4,'d1','criar' from xml_pastas_entrega`, [MES, hex(64), hex(32), JSON.stringify([{ id: item, situacao: "100", qualidade: 0 }])]);
+  const itens = async () => Object.keys((await robo("select xml_monitor_ler($1,$2,$3,$4,$5)", [A, reserva, ORIGEM, COM_IE, MES])).itens);
+  assert.equal(await pedir(ANA), "ok");
+  assert.deepEqual(await itens(), [item]);
+  await db.exec("update xml_publicacoes set estado='retirada'");
+  assert.deepEqual(await itens(), []);
 });
 
 test("nota cancelada que veio em duas versões deixa de ser pedida à LotiVisse", async () => {
