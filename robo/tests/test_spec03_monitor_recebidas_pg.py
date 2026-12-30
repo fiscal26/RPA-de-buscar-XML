@@ -960,7 +960,7 @@ def test_danfe_baixado_por_outra_empresa_nao_se_perde_se_a_passada_para_no_meio(
     m.novo_robo()
     assert m.consulta() == {f"{ch(1)}.pdf": b"%PDF 000000001"}
     m.apagar(f"{ch(1)}.xml")
-    next(m.lab.raiz.rglob(f"{ch(1)}.xml")).write_bytes(rec(1) + b"\n")
+    next(m.lab.raiz.rglob(f"{ch(1)}.xml")).write_bytes(rec(1, valor=300.0))
     quieto(m)
     assert not m.lab.visivel(), "o XML da outra empresa não traz de volta o que o escritório apagou"
 
