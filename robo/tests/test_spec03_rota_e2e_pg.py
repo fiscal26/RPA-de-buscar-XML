@@ -465,6 +465,9 @@ def test_pedido_grande_que_ainda_nao_terminou_tem_a_vez_antes_do_monitor(com_mon
     monkeypatch.setattr(publicador_monitor.EntregaMonitor, "passada", demora)
     c.passada()
     assert not c.drive.arvore(), "a vez é do pedido que já começou"
+    monkeypatch.setattr(publicador_monitor.EntregaMonitor, "passada", original)
+    c.passada()
+    assert set(c.vista()) == {f"{c.chave}.xml"}, "enquanto ele espera a vez dele, o monitor trabalha"
     monkeypatch.setattr(c.amb.publicador.pasta, "entregar", entregar)
     c.passada()
     assert set(c.vista()) == {"a.zip", f"{c.chave}.xml"}

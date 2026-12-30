@@ -152,11 +152,10 @@ class _Mes:
 
     def canceladas(self, lidos: Sequence[tuple[Lido, str]]) -> tuple[set[str], set[str]]:
         """As chaves que o monitor sabe canceladas e cujo XML ainda diz que valem (PO-78-43), e as que têm um XML, na pasta ou chegando,
-        que já diz cancelada: estas seguem como sempre."""
+        que já diz cancelada: estas seguem como sempre. A que veio em duas versões não vai a conferência: cancelada, não há o que escolher."""
         if not (canceladas := self.d.get("canceladas")):
             return set(), set()
-        chegam = (v for lido, _ in lidos for v in (*lido.itens.values(), *(v for vs in lido.divergentes.values() for v in vs)))
-        situacoes = [(v.id, v.situacao) for v in chegam] + [(i["id"], i["situacao"]) for a in self.no_estado("publicada") for i in a["itens"]]
+        situacoes = [(v.id, v.situacao) for lido, _ in lidos for v in lido.itens.values()] + [(i["id"], i["situacao"]) for a in self.no_estado("publicada") for i in a["itens"]]
         ja_dizem = {chave_de(i) for i, situacao in situacoes if i.startswith("nota:") and situacao in selecao.CANCELADA}
         return {*canceladas} - ja_dizem, ja_dizem
 
@@ -570,7 +569,7 @@ class PublicadorPasta:
         antes, agora = ({i.id: i for p in ps for i in p.itens} for ps in (atuais, publicados))
         for servico, a in avisos.items():  # a que mudou, saiu ou foi cancelada não espera mais versão nenhuma
             if a.get("presas"):
-                ficam = [i for i in a["presas"] if i in agora and agora[i] == antes.get(i) and i not in resolvidas and not fora(i)]
+                ficam = [i for i in a["presas"] if agora.get(i) == antes.get(i) and i not in resolvidas and not fora(i)]
                 avisos[servico] = {**{k: v for k, v in a.items() if k != "presas"}, **({"presas": ficam} if ficam else {})}
         avisos["monitor"] = self._do_monitor(mes, publicadas, trazidos, publicados, saem_por, canceladas, ja_dizem)
         avisos = {servico: a for servico, a in avisos.items() if a}

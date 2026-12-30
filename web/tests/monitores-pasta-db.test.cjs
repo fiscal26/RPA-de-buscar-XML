@@ -293,15 +293,18 @@ test("a nota do monitor muda de inscrição só depois de o ATF a entregar na ou
   await db.exec(`update xml_empresas set org_id='${A}' where ie='${IE_2}'; update xml_pastas_entrega set org_id='${A}' where id='${PASTA_2}'`);
   await db.exec(`update xml_empresas set cnpj='${CNPJ}'`);
   assert.deepEqual((await ler()).em_outra, { [chave(1)]: "8-Filial" });
+  await db.exec(`insert into xml_publicacoes(pasta_id,competencia,subpasta,nome,servico,origem,caminho,solto,md5,tamanho,itens,drive_id,estado) select pasta_id,competencia,'','m.xml','mon_recebidas',origem,caminho,true,md5,tamanho,'[{"id":"nota:${chave(5)}","situacao":"100"}]','drv-m','publicada' from xml_publicacoes where nome='b.zip'`);
+  assert.deepEqual((await ler(MES, IE_2)).em_outra, {}, "a pasta que fica com a nota não vê a que cede");
   assert.deepEqual(await retirar(), [IE]);
   assert.equal(await sai(), true);
   await convergir();
   assert.deepEqual([await retirar(), (await ler()).em_outra], [[], {}], "sem nota de monitor aqui, não há o que ceder");
-  assert.deepEqual([await naPasta(), await naPasta(MES, PASTA_2)], [[], [1]]);
+  assert.deepEqual([await naPasta(), await naPasta(MES, PASTA_2)], [[], [1, 5]]);
   // a que veio do ATF nas duas inscrições fica nas duas
   assert.equal(await pedido([arquivo("a.zip", [1], { servico: "nfe_entrada" })]), true);
   await convergir();
   await assert.rejects(monitor([{ sai: (await linhas())["a.zip"].id, motivo: "outra_inscricao" }], []), /já entregue/);
+  assert.deepEqual([await retirar(), (await ler()).em_outra], [[], {}], "nem se procura");
 });
 
 test("o evento do monitor muda de inscrição com a nota, e a pasta aberta pelo CNPJ também cede", async () => {
@@ -628,6 +631,9 @@ test("nota em duas versões que nunca foi à pasta e foi cancelada: a pasta é r
   assert.deepEqual(await retirar(), []);
   await nota("nfe_recebidas", 1, { situacao: "cancelada" });
   assert.deepEqual(await retirar(), [IE]);
+  await db.exec("update xml_pasta_conferencias set vale='a'");
+  assert.deepEqual(await retirar(), [], "a escolha já foi feita");
+  await db.exec("update xml_pasta_conferencias set vale=null");
   await db.query("update xml_pasta_meses set avisos=$1", [JSON.stringify({ monitor: { canceladas: [chave(1)] } })]);
   await db.query(`insert into xml_pasta_meses(pasta_id,competencia,versao,avisos) values('${PASTA}','${CONSULTA}',1,$1)`, [JSON.stringify({ monitor: { sem_xml: [chave(1)] } })]);
   assert.deepEqual(await retirar(), []);
@@ -644,7 +650,7 @@ test("a carta de correção vale com a nota que o ATF pôs na pasta, mesmo que o
   await convergir();
   await nota("nfe_recebidas", 2, { situacao: "cancelada" });
   assert.equal(await monitor(null, [item(2, { item: ev(2) })]), false, "cancelada");
-  assert.equal(await monitor(null, [item(2)]), false, "a nota não entra por este caminho");
+  assert.equal(await monitor(null, [item(1)]), false, "a nota só com o resumo não entra por este caminho");
 });
 
 test("pendência gravada no meio da conferência não apaga as outras; a do fim, sim", async () => {
@@ -655,4 +661,25 @@ test("pendência gravada no meio da conferência não apaga as outras; a do fim,
   assert.deepEqual(await motivos(), { recusada: 1, falhou: 4, sem_pasta: 3 });
   await gravar({ sem_pasta: x(3) }, true);
   assert.deepEqual(await motivos(), { sem_pasta: 3 });
+});
+
+test("a mesma inscrição e a mesma nota em dois escritórios: cada um só vê a sua", async () => {
+  const deB = "00000000-0000-4000-8000-0000000000fb";
+  await db.exec(`insert into xml_pastas_entrega(id,org_id,ie,codigo,apelido) values('${deB}','${B}','160100099','9','De B'); insert into xml_empresas(org_id,ie,cnpj,nome) values('${B}','160100099','${CNPJ}','De B')`);
+  await nota("nfe_recebidas", 1, { situacao: "cancelada" });
+  for (const p of [deB]) await db.exec(`insert into xml_pasta_meses(pasta_id,competencia,versao,avisos) values('${p}','${MES}',1,'{"monitor":{"canceladas":["${chave(1)}"]}}');
+    insert into xml_publicacoes(pasta_id,competencia,subpasta,nome,servico,origem,caminho,solto,md5,tamanho,itens,drive_id,estado) values('${p}','${MES}','','1.xml','nfe_entrada','${hex(64, "a")}','x',true,'${hex(32, "a")}',1,'[{"id":"nota:${chave(1)}","situacao":"100"}]','drv-b','publicada')`);
+  assert.deepEqual(await retirar(), [], "a nota cancelada está na pasta do outro escritório");
+  assert.deepEqual((await robo(() => um("select xml_monitor_ler($1,$2,'nfe_recebidas',$3,$4)", [A, reserva, CNPJ, MES]))).pastas, [IE]);
+  await db.exec(`update xml_pastas_entrega set ie='${CNPJ}' where id='${deB}'`);
+  await db.exec(`insert into xml_empresas(org_id,ie,cnpj,nome) values('${B}','${IE_2}','${CNPJ}','Lá é deste CNPJ'),('${A}','${IE_2}','99888777000166','Aqui é de outra')`);
+  assert.deepEqual((await robo(() => um("select xml_monitor_ler($1,$2,'nfe_recebidas',$3,$4)", [A, reserva, CNPJ, MES]))).pastas, [IE], "nem a que nasceu pelo CNPJ");
+});
+
+test("empresa sem inscrição: confirmar a pasta do CNPJ faz o mês do monitor ser lido de novo", async () => {
+  await db.exec("delete from xml_empresas; delete from xml_pastas_entrega");
+  await nota("nfe_recebidas", 1);
+  const carimbo = async () => (await mesesDe())[0].carimbo, antes = await carimbo();
+  await db.exec(`insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('${A}','${CNPJ}','7','Padaria')`);
+  assert.notEqual(await carimbo(), antes);
 });

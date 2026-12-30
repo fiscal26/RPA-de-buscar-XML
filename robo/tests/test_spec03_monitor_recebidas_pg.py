@@ -342,6 +342,7 @@ def test_cancelada_sai_com_aviso_e_vai_para_canceladas(m):
     assert m.consulta() == {f"{ch(2)}.pdf": b"%PDF 000000002", f"Canceladas/{ch(1)}.xml": rec(1), f"Canceladas/{ch(1)}.pdf": b"%PDF 000000001",
                             f"Canceladas/{ch(1)}-110111-1.xml": cce(1, "110111", "155")}
     assert f"número 1, série 1, R$ 100,00, chave {ch(1)}" in m.aviso() and "RECEBIDAS POR ESTA EMPRESA" in m.aviso()
+    assert "baixar" not in m.lab.vigia.nomes, "o servidor tem o XML"
     quieto(m)
 
 
@@ -620,6 +621,7 @@ def test_defeito_na_retirada_de_um_mes_nao_para_a_entrega_do_escritorio(m, monke
     m.passar()
     m.salvar(rec(2))
     m.passar()
+    assert m.lab.notas() == Counter("12")
     quebra = {"xml_monitor_retirar_meses"}
     m.salvar(rec(3))
     m.passar()
@@ -641,7 +643,7 @@ def test_defeito_no_drive_no_fim_do_mes_nao_esconde_o_que_nao_foi(m, monkeypatch
     next(m.lab.raiz.rglob(f"{ch(2)}.xml")).unlink()
     original = m.entrega._consulta
     monkeypatch.setattr(m.entrega, "_consulta", lambda *a, **k: 1 / 0)
-    m.passar()
+    m.passar(3)
     assert m.lab.notas() == Counter("1") and m.pendencias() == {"sem_arquivo": 1, "falhou": 1}
     monkeypatch.setattr(m.entrega, "_consulta", original)
     m.passar()
@@ -677,9 +679,19 @@ def test_nota_presa_sai_do_aviso_quando_a_versao_nova_chega_por_outro_caminho(m)
     _zip_perdido(m)
     m.apagar("a.zip")
     m.lab.entregar(("b.zip", zipar(rec(1), rec(2))), servico="nfe_entrada")
+    assert m.lab.notas() == Counter("12") and not m.aviso()
     m.entrega._feitos.clear()
     m.passar()
-    assert m.lab.notas() == Counter("12") and not m.aviso() and m.pendencias() == {}
+    assert m.pendencias() == {} and not m.aviso()
+    quieto(m)
+
+
+def test_nota_presa_sai_do_aviso_quando_o_escritorio_apaga_o_zip(m):
+    _zip_perdido(m)
+    m.apagar("a.zip")
+    m.entrega._feitos.clear()
+    m.passar()
+    assert not m.lab.visivel() and not m.aviso() and m.pendencias() == {}, "ele importou e apagou: não há versão a esperar"
     quieto(m)
 
 
@@ -691,7 +703,7 @@ def test_nota_presa_que_foi_cancelada_so_aparece_como_cancelada(m):
     quieto(m)
 
 
-def test_carta_de_correcao_vai_com_a_nota_que_so_o_atf_trouxe(m):
+def test_carta_de_correcao_vai_com_a_nota_que_so_o_atf_trouxe(m, monkeypatch):
     m.registrar(ch(1), completa=False)
     m.registrar(ch(3), completa=False)
     for n in (1, 2, 3):
@@ -699,7 +711,8 @@ def test_carta_de_correcao_vai_com_a_nota_que_so_o_atf_trouxe(m):
     m.passar()
     assert not m.lab.visivel()
     m.lab.entregar(("a.zip", zipar(rec(1), rec(2))), servico="nfe_entrada")
-    m.entrega._feitos.clear()
+    agora = time.monotonic()
+    monkeypatch.setattr(publicador_monitor.time, "monotonic", lambda: agora + publicador_monitor.REVER + 1)
     m.passar()
     assert sorted(m.lab.visivel()) == sorted(["a.zip", f"{ch(1)}-110110-1.xml", f"{ch(2)}-110110-1.xml"]) and m.pendencias() == {}
     quieto(m)
@@ -735,6 +748,11 @@ def test_o_aviso_diz_emitida_ou_recebida_pelo_servico_e_nao_pelo_cnpj_da_chave(m
     m.passar(2)
     emitidas, recebidas = m.aviso().split("CANCELADAS RECEBIDAS")
     assert ch(1, CNPJ) in emitidas and ch(2, CNPJ) in recebidas and m.aviso().count("chave ") == 2
+    m.salvar(rec(3), rec(3, valor=300.0))
+    m.cancelar(3)
+    m.lab.entregar(("c.zip", zipar(rec(3), rec(4))), servico="nfe_entrada")
+    assert ch(1, CNPJ) in m.aviso().split("CANCELADAS RECEBIDAS")[0] and ch(3) in m.aviso(), "o aviso refeito não esquece quem emitiu"
+    m.passar(2)
     quieto(m)
 
 
@@ -752,6 +770,7 @@ def test_o_que_chega_depois_a_canceladas_entra_e_o_que_faltava_e_procurado_de_no
     m.evento(1, cce(1, "110111"), "110111")
     m.passar()
     assert sorted(m.consulta()) == [f"Canceladas/{ch(1)}-110111-1.xml", f"Canceladas/{ch(1)}.xml"]
+    assert m.lab.sql("select avisos from xml_pasta_meses where competencia='2026-09-04'") == "{}"
     m.evento(1, cce(1, "110111", seq=2), "110111")
     quieto(m)
 
@@ -781,3 +800,64 @@ def test_o_aviso_da_o_caminho_inteiro_das_canceladas(m):
     m.cancelar(1)
     m.passar()
     assert "Consulta Monitor Fiscal/7-Padaria/092026/Canceladas" in m.aviso()
+
+
+# ------------------------------------------------------------------------------------------------ o que o B pediu na validação da 7c-c
+def test_cancelamento_homologado_fora_do_prazo_na_pasta_nao_segura_a_nota(m):
+    """O 155 é do evento: o XML da nota ainda diz autorizada, e a Domínio a importaria como válida."""
+    m.lab.entregar((f"{ch(1)}.xml", rec(1)), ("ev.xml", cce(1, "110111", "155")), ("b.xml", rec(2)), servico="nfe_entrada")
+    m.registrar(ch(1), situacao="cancelada")
+    m.passar()
+    assert m.lab.notas() == Counter("2") and ch(1) in m.aviso() and "ev.xml" not in m.lab.visivel()
+
+
+@pytest.mark.parametrize("status", ["100", "101"])
+def test_zip_do_atf_com_a_cancelada_em_duas_versoes_vai_sem_nenhuma_delas(m, status):
+    m.registrar(ch(1), situacao="cancelada")
+    m.lab.entregar(("a.zip", zipar(rec(1), rec(1, valor=300.0, status=status), rec(2))), servico="nfe_entrada")
+    assert m.lab.notas() == Counter("2") and "a.zip" not in m.lab.visivel()
+    assert "DUAS VERSÕES" not in m.aviso() and "RECEBIDAS POR ESTA EMPRESA" in m.aviso()
+
+
+def test_retirada_que_falhou_e_tentada_de_novo_mesmo_sem_nada_mudar(m, monkeypatch):
+    m.salvar(rec(1), rec(2))
+    m.passar()
+    m.cancelar(1)
+    original = m.entrega._retirar
+    monkeypatch.setattr(m.entrega, "_retirar", lambda *a: 1 / 0)
+    m.passar(2)
+    assert m.lab.notas() == Counter("12")
+    monkeypatch.setattr(m.entrega, "_retirar", original)
+    m.passar()
+    assert m.lab.notas() == Counter("2")
+
+
+def test_arquivo_com_outra_nota_dentro_nao_vai(m):
+    m.salvar(rec(1), rec(2))
+    next(m.lab.raiz.rglob(f"{ch(1)}.xml")).write_bytes(rec(3))
+    m.passar()
+    assert m.lab.notas() == Counter("2") and m.pendencias() == {"nao_abre": 1}
+
+
+def test_xml_de_outro_escritorio_nunca_e_usado(m):
+    """A mesma nota nos dois escritórios: comprador num, transportadora no outro."""
+    outro = ContextoArmazenamento("portal", "00000000-0000-4000-8000-0000000000b2", "nfe_recebidas", "cnpj", TERCEIRO, "Outra", "9", "Outro escritório")
+    for n in (1, 2):
+        motor.salvar_nota(m.lab.raiz, outro, motor.ler_nota(rec(n)), rec(n), pdf=False)
+    m.registrar(ch(1))
+    m.lab.entregar((f"{ch(2)}.xml", rec(2)), servico="nfe_entrada")
+    [arq] = [a for a in m.lab.raiz.rglob(f"{ch(2)}.xml") if "sefaz_pb" in str(a)]
+    arq.unlink()
+    m.lab.antes["baixar"] = lambda: m.lab.real.f.pop(m.lab.real.achar(f"{ch(2)}.xml"))
+    m.registrar(ch(2), situacao="cancelada")
+    m.passar(2)
+    assert not m.lab.visivel() and not m.consulta() and m.pendencias() == {"sem_arquivo": 1} and ch(2) in m.aviso()
+
+
+def test_carta_de_correcao_de_cancelada_que_ficou_num_zip_nao_vai(m):
+    m.lab.entregar(("a.zip", zipar(rec(1), rec(2))), servico="nfe_entrada")
+    m.registrar(ch(1), situacao="cancelada")
+    m.registrar(ch(2))
+    m.evento(1, cce(1))
+    m.passar(2)
+    assert list(m.lab.visivel()) == ["a.zip"] and "recusada" not in m.pendencias()

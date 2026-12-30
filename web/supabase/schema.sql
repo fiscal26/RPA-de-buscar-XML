@@ -9079,11 +9079,11 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
      where o.id = p_org and o.ativo and o.drive_rotas->>'sefaz_pb' = 'nova' and o.drive_rotas->>x.origem = 'nova'),
   notas as (  -- só o resumo não conta, mas o mês aparece: a carta de correção pode ser de nota que o ATF trouxe
     select 'nfe_recebidas' as origem, v.cnpj, substr(n.chave, 3, 4) as mes, max(greatest(n.pronta_em, n.encontrada_em, v.vista_em)) filter (where n.completa) as ultima,
-           count(*) filter (where n.completa) as n, count(*) filter (where n.situacao = 'autorizada') as valem, count(*) filter (where n.situacao = 'cancelada') as canceladas
+           count(*) as n, count(*) filter (where n.situacao = 'autorizada') as valem, count(*) filter (where n.situacao = 'cancelada') as canceladas
       from public.xml_nfe_notas_empresas v join public.xml_nfe_notas n on n.org_id = v.org_id and n.chave = v.chave where v.org_id = p_org group by 2, 3
     union all
     select 'nfe_emitidas', n.cnpj, substr(n.chave, 3, 4), max(greatest(n.pronta_em, n.encontrada_em)) filter (where n.xml_pronto),
-           count(*) filter (where n.xml_pronto), count(*) filter (where n.situacao = 'autorizada'), count(*) filter (where n.situacao = 'cancelada')
+           count(*), count(*) filter (where n.situacao = 'autorizada'), count(*) filter (where n.situacao = 'cancelada')
       from public.xml_nfe_emit_notas n where n.org_id = p_org group by 2, 3
     union all
     select 'nfce_monitor', n.cnpj, substr(n.chave, 3, 4), max(greatest(n.pronta_em, n.encontrada_em)),
@@ -9159,10 +9159,8 @@ $$;
 create or replace function public.xml_monitor_retirar_meses(p_org uuid) returns jsonb
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select coalesce(jsonb_agg(jsonb_build_object('competencia', x.competencia, 'carimbo', x.carimbo) order by x.competencia desc), '[]'::jsonb) from (
-  select m.competencia, concat_ws('|', sum(m.versao), max(c.n), min(concat_ws(',', o.drive_rotas->>'nfe_recebidas', '', o.drive_rotas->>'nfe_emitidas', '', o.drive_rotas->>'nfce_monitor')),
-         sum(k.abertas)) as carimbo
+  select m.competencia, concat_ws('|', sum(m.versao), max(c.n), min(concat_ws(',', o.drive_rotas->>'nfe_recebidas', '', o.drive_rotas->>'nfe_emitidas', '', o.drive_rotas->>'nfce_monitor'))) as carimbo
     from public.organizacoes o join public.xml_pastas_entrega p on p.org_id = o.id join public.xml_pasta_meses m on m.pasta_id = p.id and extract(day from m.competencia) = 1
-    left join lateral (select count(*) as abertas from public.xml_pasta_conferencias k where k.pasta_id = p.id and k.competencia = m.competencia and k.vale is null) k on true
     left join (
       select x.mes, count(*) as n from (
         select substr(n.chave, 3, 4) as mes from public.xml_nfe_notas n where n.org_id = p_org and n.situacao = 'cancelada'
@@ -9195,7 +9193,7 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
    where (i.avulso or i.nota and not v.canceladas ? i.chave) and not exists (select 1 from dizem d where d.id = i.id and d.chave = i.chave)
   union
   select v.ie from avisos v join public.xml_pasta_conferencias k on k.pasta_id = v.id and k.competencia = p_mes and k.vale is null join c on c.chave = split_part(k.item, ':', 2)
-   where k.item like 'nota:%' and not v.canceladas ? c.chave and not exists (select 1 from dizem d where d.id = v.id and d.chave = c.chave)
+   where k.item like 'nota:%' and not v.canceladas ? c.chave
   union
   select v.ie from avisos v cross join jsonb_array_elements_text(v.canceladas) x
    where not v.sem_xml ? x and not exists (select 1 from em_canceladas a where a.id = v.id and a.doc = 'doc:Canceladas/' || x || '.xml')
