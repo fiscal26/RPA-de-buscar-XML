@@ -288,13 +288,22 @@ def test_sem_outra_nota_conhecida_so_a_recusa_da_propria_chave_mostra_que_o_serv
     assert (r.status, chave(2570) in {c for c, n in r.notas.items() if n.situacao_consultada}) == (status, status == "ok")
 
 
-def test_recusa_isolada_que_vira_geral_no_meio_para_a_rodada(tmp_path):
+def test_a_prova_usa_as_outras_notas_e_nao_as_que_acabam_de_ser_recusadas(tmp_path):
+    notas = {n: {"chave": chave(n)} for n in range(2570, 2582)}
+    svrs = SvrsPorChave(notas, {chave(n): "619" for n in (2570, 2571, 2581)})
+    empresa = _reconsulta({chave(n): n < 2572 for n in range(2570, 2581)}) | {"danfe": False}
+    r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 0, "tolerancia": 0})
+    assert r.status == "ok" and all(n.situacao_consultada for n in r.notas.values())
+
+
+@pytest.mark.parametrize(("isolada", "geral"), [("286", 6), ("619", 4)])  # outro código é outra sequência, mesmo logo em seguida
+def test_recusa_isolada_que_vira_geral_no_meio_para_a_rodada(tmp_path, isolada, geral):
     notas = {n: {"chave": chave(n)} for n in range(2560, 2582)}
-    svrs = SvrsPorChave(notas, {chave(2561): "286"}, (6, "286"))
+    svrs = SvrsPorChave(notas, {chave(2561): isolada}, (geral, "286"))
     empresa = _reconsulta({n["chave"]: False for n in notas.values()}) | {"reconsultar": True, "danfe": False}
     r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 0, "tolerancia": 0})
     assert (r.status, r.espera_minutos, r.reconsultado) == ("erro", 61, False)
-    assert sorted(c for c, n in r.notas.items() if n.situacao_consultada) == [chave(n) for n in range(2560, 2564)], "só as respondidas antes"
+    assert sorted(c for c, n in r.notas.items() if n.situacao_consultada) == [chave(n) for n in range(2560, 2558 + geral)], "só as respondidas antes"
 
 
 def test_recusa_que_vira_geral_na_busca_nao_da_numero_por_vago(tmp_path):

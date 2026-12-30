@@ -165,6 +165,9 @@ def test_nfce_que_o_atf_entregou_nao_fica_dita_por_falta_do_xml_montado(e):
     e.novo_robo()
     assert e.pendencias() == {"sem_xml": 1}
     quieto(e)
+    e.lab.sql("update xml_publicacoes set estado='retirada' where nome='a.zip'")  # deixou de estar na pasta: volta a faltar
+    e.novo_robo()
+    assert e.pendencias() == {"sem_xml": 2, "conta_nao_fechou": 1}
 
 
 @pytest.mark.parametrize("com_montada", [True, False])
@@ -294,7 +297,8 @@ def test_nota_recebida_na_outra_inscricao_nao_conta_como_saida_entregue(e):
     assert e.pendencias() == {"monitor_inscricao": 1}
 
 
-def test_nota_na_pasta_do_cnpj_continua_nela_quando_aparecem_duas_inscricoes(e):
+@pytest.mark.parametrize("quantas", [1, 2])
+def test_nota_na_pasta_do_cnpj_continua_nela_quando_aparece_inscricao_com_pasta_propria(e, quantas):
     """Relida com outro valor, não pode ficar com dois valores em duas pastas da mesma empresa."""
     o = "nfce_monitor"
     e.lab.sql(f"delete from xml_empresas; update xml_pastas_entrega set ie='{CNPJ}'")
@@ -302,6 +306,8 @@ def test_nota_na_pasta_do_cnpj_continua_nela_quando_aparecem_duas_inscricoes(e):
     e.passar()
     e.lab.sql(f"""insert into xml_empresas(org_id,ie,cnpj,nome) values('{A}','{IE}','{CNPJ}','Padaria'),('{A}','{IE_2}','{CNPJ}','Filial');
         insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('{A}','{IE}','8','Padaria'),('{A}','{IE_2}','9','Filial')""")
+    if quantas == 1:
+        e.lab.sql(f"delete from xml_pastas_entrega where ie='{IE_2}'; delete from xml_empresas where ie='{IE_2}'")
     e.gravar(o, nota(o, 1, valor=300.0), nota(o, 3))
     e.passar()
     assert e.lab.visivel() == {f"{c(o, 1)}.xml": nota(o, 1, valor=300.0), f"{c(o, 2)}.xml": nota(o, 2)} and "de R$ 100,00 para R$ 300,00" in e.aviso()
