@@ -4,6 +4,7 @@ import re
 
 import pytest
 
+import nfce
 import nfe_emitidas as ne
 import nfe_svrs_portal as ps
 from armazenamento import ContextoArmazenamento, abrir_empresa
@@ -109,6 +110,35 @@ def test_conferir_a_situacao_nao_baixa_de_novo_o_xml_que_ja_existe(tmp_path):
                        situacao=[{"chave": chave(n), "pendente": n == 6996} for n in notas])
     r = ne.monitorar(_cliente(SvrsFalsa(notas)), empresa, tmp_path, {"historico": 0, "tolerancia": 1, "pdf": False}, portal=portal)
     assert set(r.notas) == {chave(n) for n in notas} and sorted(portal.pedidos) == [chave(6996), chave(6998)]
+
+
+def test_cancelada_nesta_rodada_nao_e_baixada_e_o_xml_do_escritorio_e_guardado(tmp_path):
+    notas, portal = {n: {"chave": chave(n), "situacao": "cancelada"} for n in (6997, 6998)}, PortalFalso()
+    empresa = _empresa(conhecidos={"001": [*notas]}, situacao=[{"chave": chave(n), "pendente": False} for n in notas],
+                       documentos=[{"chave": chave(6997)}, {"chave": chave(6998), "xml": proc(chave(6998)).decode()}])
+    r = ne.monitorar(_cliente(SvrsFalsa(notas)), empresa, tmp_path, {"historico": 0, "tolerancia": 0, "pdf": False}, portal=portal)
+    assert portal.pedidos == [] and {c: (n.situacao, n.arquivos) for c, n in r.notas.items()} == {
+        chave(6997): ("cancelada", False), chave(6998): ("cancelada", True)}
+
+
+def test_autorizada_que_a_sefaz_recusa_conta_como_conferida_e_a_sem_resposta_nao(tmp_path, monkeypatch):
+    respostas = {chave(6995): "236", chave(6996): "236", chave(6997): "108", chave(6998): "100"}
+    cliente, portal = _cliente(SvrsFalsa({})), PortalFalso()
+    monkeypatch.setattr(cliente, "situacao", lambda c: nfce.Resposta(respostas[c], "x"))
+    r = ne.monitorar(cliente, _empresa(conhecidos={"001": [6995, 6996, 6997, 6998]}, documentos=[{"chave": chave(6996)}],
+                                       situacao=[{"chave": c, "pendente": c == chave(6995)} for c in respostas]), tmp_path,
+                     {"historico": 0, "tolerancia": 0, "pdf": False}, portal=portal)
+    assert {c: (n.situacao, n.situacao_consultada) for c, n in r.notas.items()} == {
+        chave(6995): ("pendente", True), chave(6996): ("autorizada", True), chave(6998): ("autorizada", True)}
+    assert portal.pedidos == [chave(6996)]
+
+
+@pytest.mark.parametrize(("quantas", "fecha", "espera"), [(499, True, 0), (500, False, 15)])
+def test_reconsulta_com_a_lista_cheia_do_banco_continua(tmp_path, quantas, fecha, espera):
+    notas = {n: {"chave": chave(n)} for n in range(6000, 6000 + quantas)}
+    r = ne.monitorar(_cliente(SvrsFalsa(notas), limite=1000), _empresa(reconsultar=True, conhecidos={"001": [*notas]},
+                     situacao=[{"chave": n["chave"], "pendente": False} for n in notas.values()]), tmp_path, {"historico": 0, "tolerancia": 0})
+    assert (r.reconsultado, r.espera_minutos) == (fecha, espera)
 
 
 @pytest.mark.parametrize(("quantas", "falham", "espera"), [(30, False, 15), (29, False, 0), (30, True, 0)])

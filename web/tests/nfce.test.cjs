@@ -35,6 +35,9 @@ test('XML de referência: emitente, modelo 65 e protocolo', () => {
   assert.match(lerXmlReferencia(xml('55')).erro, /modelo 55/);
   assert.match(lerXmlReferencia(xml('65', false)).erro, /protocolo/);
   assert.match(lerXmlReferencia('<retConsSitNFe/>').erro, /não é um XML/);
+  for (const ruim of [xml('65').slice(0, -5), xml('65') + 'x', xml('65') + '</outro>', xml('65').replace(/<\/nfeProc>$/, '')])
+    assert.match(lerXmlReferencia(ruim).erro, /incompleto/, ruim.slice(-30));
+  assert.equal(lerXmlReferencia(`<?xml version="1.0"?>\n${xml('65')}\n`).erro, undefined);
 });
 
 test('resumo conta só autorizadas no valor e pendências sem XML pronto', () => {

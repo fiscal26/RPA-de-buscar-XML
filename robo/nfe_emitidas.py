@@ -177,8 +177,8 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
                 return  # inconclusiva isolada: a chave continua pendente e volta na próxima rodada
             if r.cstat not in nfce.SEM_NOTA:
                 log.warning("   NF-e %s: a SVRS respondeu %s %s", chave, r.cstat, r.motivo[:80])
-            if pendente:
-                res.notas.setdefault(chave, NotaEmitida(chave)).situacao_consultada = True
+            # a autorizada também conta como conferida: sem isso volta sempre na frente da fila. O banco não rebaixa a situação
+            res.notas.setdefault(chave, NotaEmitida(chave, situacao="pendente" if pendente else "autorizada")).situacao_consultada = True
 
     try:
         for chave, pendente in pedidas.items():
@@ -194,7 +194,9 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
             if not pedidas.get(chave):
                 consultar_situacao(chave, pendente=chave in res.notas)
         confirmar_fim(cliente)
-        res.reconsultado = bool(empresa.get("reconsultar"))
+        if empresa.get("reconsultar"):
+            res.reconsultado = len(pedidas) < nfce.LISTA_DO_BANCO  # lista cheia: o banco pode ter mais
+            res.espera_minutos = 0 if res.reconsultado else 15
     except Pausa as e:
         partes.append(f"parou: {e}")
         if e.esperar:
@@ -211,9 +213,11 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
     if res.status == "ok":
         contexto = ContextoArmazenamento("portal", empresa["org_id"], ORIGEM, "cnpj", empresa["cnpj"],
                                          empresa.get("nome") or "", empresa.get("codigo") or "", empresa.get("org_nome") or "")
-        pendentes = {d["chave"]: d.get("xml") for d in (empresa.get("documentos") or [])}
+        esperam = {d["chave"]: d.get("xml") for d in (empresa.get("documentos") or [])}
+        # cancelada nesta rodada: não se paga o XML dela, mas o que o escritório enviou é guardado
+        pendentes = {c: x for c, x in esperam.items() if x or c not in res.notas or res.notas[c].situacao == "autorizada"}
         limite = int(opcoes.get("xml_por_rodada", 30))
-        cheia = len(pendentes) >= min(limite, nfce.FILA_DO_BANCO)  # o banco pode ter mais
+        cheia = len(esperam) >= nfce.FILA_DO_BANCO  # o banco pode ter mais
         # a nota só reconsultada fica de fora: se o XML dela falta, o banco já a pôs em `documentos`. Cada XML é pago
         for chave, n in res.notas.items():
             if n.situacao == "autorizada" and chave not in pendentes and pedidas.get(chave, True):

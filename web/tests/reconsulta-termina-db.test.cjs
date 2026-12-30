@@ -79,9 +79,37 @@ for (const [nome, t, modelo] of MONITORES) {
       assert.equal((await pegar()).situacao.length, 4);
     });
 
+    await s.test("entra no pedido a nota nunca conferida e, sem a data do pedido, todas", async () => {
+      await notas(1, 1, await mes(0), "'autorizada', null, null");
+      await notas(2, 2, await mes(0), "'autorizada', null, now()");
+      await pedir();
+      await db.exec(`update ${t}_monitor set reconsultar_em = now() - interval '1 hour'`);
+      const l = await pegar();
+      assert.deepEqual(l.situacao.map((x) => x.numero), [1]);
+      await concluir(l, [], false);
+      await db.exec(`update ${t}_monitor set reconsultar_em = null`);
+      assert.equal((await pegar()).situacao.length, 2);
+    });
+
+    await s.test("aplicar a migração dá data ao pedido que já estava aberto", async () => {
+      await db.exec(`update ${t}_monitor set reconsultar = true, reconsultar_em = null`);
+      await db.exec(MIGRACAO);
+      assert.ok((await linhas(`select reconsultar_em from ${t}_monitor`))[0].reconsultar_em);
+    });
+
+    await s.test("a lista cortada não deixa a recente de fora por causa do mês anterior", async () => {
+      await notas(1, 600, await mes(1), "'autorizada', null, null");
+      await notas(601, 601, await mes(0), "'autorizada', now() - interval '1 hour', now() - interval '7 hours'");
+      await db.exec(`update ${t}_notas set encontrada_em = now() - interval '20 days'`);
+      await conferirDesde("now() - interval '1 day'");
+      const l = await pegar();
+      assert.deepEqual([l.situacao.length, l.situacao[0].numero], [500, 601]);
+    });
+
     await s.test("a autorizada do mês anterior é conferida uma vez, depois das recentes", async () => {
       const [atual, anterior, antigo] = [await mes(0), await mes(1), await mes(2)];
-      await notas(1, 3, anterior, "'autorizada', null, now() - interval '20 days'");
+      await notas(1, 2, anterior, "'autorizada', null, now() - interval '20 days'");
+      await notas(3, 3, anterior, "'autorizada', null, null"); // enviada pelo escritório depois do dia 3: nunca conferida
       await notas(4, 4, anterior, "'cancelada', null, now() - interval '20 days'");
       await notas(5, 5, antigo, "'autorizada', null, now() - interval '20 days'");
       await notas(6, 6, atual, "'autorizada', null, now() - interval '20 days'");
@@ -93,7 +121,7 @@ for (const [nome, t, modelo] of MONITORES) {
       await concluir(l, [], true);
       await conferirDesde("now() - interval '1 day'");
       l = await pegar();
-      assert.deepEqual(l.situacao.map((x) => x.numero), [9, 8, 1, 2, 3]);
+      assert.deepEqual(l.situacao.map((x) => x.numero), [9, 8, 3, 1, 2]);
       await concluir(l, l.situacao.map((x) => x.chave), true);
       assert.deepEqual((await pegar()).situacao, []);
     });
@@ -110,6 +138,11 @@ test("NFC-e: sem XML de referência, o PDF é lido uma vez; com ele, volta para 
   assert.equal(await documentos(), 1);
   await db.exec("update xml_nfce_notas set pdf_sefaz=true");
   assert.equal(await documentos(), 0);
+  // 30 lidas não ocupam a vez da única que falta
+  await db.exec(`insert into xml_nfce_notas(org_id,chave,cnpj,serie,numero,situacao,situacao_em,emissao,pdf_sefaz) select '${ORG}', left('${c}',25) || lpad(n::text,9,'0') || right('${c}',10),
+    '${CNPJ}','001',n,'autorizada',now(),now() - make_interval(mins => 100 - n), n < 40 from generate_series(10,40) n`);
+  assert.equal(await documentos(), 1);
+  await db.exec("delete from xml_nfce_notas where numero > 1");
   await db.exec("update xml_nfce_monitor set xml_referencia='<x/>'");
   assert.equal(await documentos(), 1);
 });

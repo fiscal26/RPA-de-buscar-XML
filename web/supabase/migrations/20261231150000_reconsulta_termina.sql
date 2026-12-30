@@ -3,6 +3,7 @@
 --    repetia as mesmas consultas a cada 15 minutos, sem fim.
 -- 2. Nota do mês anterior é conferida mais uma vez, a partir do dia 3, por último: o cancelamento depois das 48 horas passa a ser visto (PO-78-43).
 -- 3. NFC-e de empresa sem XML de referência não é lida de novo para sempre: sem ele não há XML a montar, e cada leitura custa um captcha.
+-- Aplicar depois de atualizar o robô: o antigo baixaria de novo, pago, o documento de cada nota conferida.
 begin;
 set local lock_timeout = '5s';
 
@@ -105,7 +106,7 @@ begin
                                             or (coalesce(n.autorizacao, n.emissao) >= now() - interval '48 hours'
                                                 and coalesce(n.situacao_em, n.encontrada_em) < now() - interval '6 hours')
                                             -- a do mês anterior, mais uma vez: cancelamento depois das 48 horas
-                                            or (coalesce(n.situacao_em, n.encontrada_em) < public.xml_conferir_desde(now())
+                                            or (coalesce(n.situacao_em, '-infinity') < (select public.xml_conferir_desde(now()))  -- calculada uma vez, não por nota
                                                 and coalesce(to_char(n.emissao at time zone 'America/Fortaleza', 'YYMM'), substring(n.chave, 3, 4))
                                                   = to_char((now() at time zone 'America/Fortaleza') - interval '1 month', 'YYMM')))))
                             order by pendente desc, recente desc, ultima asc nulls first, n.chave limit 500) s), '[]'::jsonb),
@@ -217,7 +218,7 @@ begin
                                             or (coalesce(n.autorizacao, n.emissao) >= now() - interval '48 hours'
                                                 and coalesce(n.situacao_em, n.encontrada_em) < now() - interval '6 hours')
                                             -- a do mês anterior, mais uma vez: cancelamento depois das 48 horas
-                                            or (coalesce(n.situacao_em, n.encontrada_em) < public.xml_conferir_desde(now())
+                                            or (coalesce(n.situacao_em, '-infinity') < (select public.xml_conferir_desde(now()))  -- calculada uma vez, não por nota
                                                 and coalesce(to_char(n.emissao at time zone 'America/Fortaleza', 'YYMM'), substring(n.chave, 3, 4))
                                                   = to_char((now() at time zone 'America/Fortaleza') - interval '1 month', 'YYMM')))))
                             order by pendente desc, recente desc, ultima asc nulls first, n.chave limit 500) s), '[]'::jsonb),

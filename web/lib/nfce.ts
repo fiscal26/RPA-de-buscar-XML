@@ -145,6 +145,9 @@ export const UF_NFCE: Record<string, string> = { "24": "RN" };
 export function lerXmlReferencia(xml: string): { cnpj?: string; nome?: string; erro?: string } {
   const texto = xml || "";
   if (!/<(\w+:)?(nfeProc|NFe)[\s>/]/.test(texto)) return { erro: "O arquivo não é um XML de NF-e/NFC-e (nfeProc)." };
+  // cortado no fim ou com sobra depois do fim: o robô não consegue abrir
+  const raiz = texto.match(/<([A-Za-z_][\w.:-]*)/)?.[1];
+  if (texto.trimEnd().match(/<\/([\w.:-]+)\s*>$/)?.[1] !== raiz) return { erro: "O XML está incompleto. Baixe o arquivo de novo e envie outra vez." };
   const emit = texto.match(/<(?:\w+:)?emit>([\s\S]*?)<\/(?:\w+:)?emit>/)?.[1] ?? "";
   const cnpj = emit.match(/<(?:\w+:)?CNPJ>(\d{14})</)?.[1];
   const nome = emit.match(/<(?:\w+:)?xNome>([^<]*)</)?.[1]?.trim();

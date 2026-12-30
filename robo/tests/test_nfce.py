@@ -191,6 +191,48 @@ def test_conferir_a_situacao_nao_baixa_de_novo_o_documento_que_ja_existe(tmp_pat
     assert set(r.notas) == {chave(n) for n in (2579, 2580, 2581)} and sorted(lidas) == [chave(2579), chave(2581)]
 
 
+@pytest.mark.parametrize("referencia", ["<nfeProc><quebrado", "<nfeProc/>", _modelo_xml().decode().replace(CNPJ, "99999999000191")])
+def test_xml_de_referencia_invalido_nao_gasta_captcha_ate_ser_trocado(tmp_path, monkeypatch, referencia):
+    """Sem modelo não há XML a montar: o banco ofereceria as mesmas notas de novo, e cada leitura é paga."""
+    lidas = []
+    monkeypatch.setattr(nfce, "baixar_documentos", lambda nota, *a, **k: lidas.append(nota.chave) or "")
+    empresa = _reconsulta({}, [chave(n) for n in range(2000, 2030)]) | {"xml_referencia": referencia}
+    r = nfce.monitorar(_cliente(SvrsFalsa({})), empresa, tmp_path, {"historico": 0, "tolerancia": 1}, captcha=object())
+    assert (lidas, r.status, r.espera_minutos) == ([], "ok", 0)
+    assert "XML de referência inválido" in r.mensagem and "Envie outro" in r.mensagem
+
+
+def test_autorizada_que_a_sefaz_recusa_conta_como_conferida_e_a_sem_resposta_nao(tmp_path, monkeypatch):
+    """Sem isto ela volta sempre na frente da fila e prende a conferência das outras. O banco não rebaixa a situação."""
+    lidas = []
+    monkeypatch.setattr(nfce, "baixar_documentos", lambda nota, *a, **k: lidas.append(nota.chave) or "")
+    respostas = {chave(2578): "236", chave(2579): "236", chave(2580): "108", chave(2581): "100"}
+    cliente = _cliente(SvrsFalsa({}))
+    monkeypatch.setattr(cliente, "situacao", lambda c: nfce.Resposta(respostas[c], "x"))
+    pedidas = {c: c == chave(2578) for c in respostas}  # a 2578 estava pendente e assim continua
+    r = nfce.monitorar(cliente, _reconsulta(pedidas, [chave(2579)]), tmp_path, {"historico": 0, "tolerancia": 0}, captcha=object())
+    assert {c: (n.situacao, n.situacao_consultada) for c, n in r.notas.items()} == {
+        chave(2578): ("pendente", True), chave(2579): ("autorizada", True), chave(2581): ("autorizada", True)}
+    assert lidas == [chave(2579)]
+
+
+@pytest.mark.parametrize(("quantas", "fecha", "espera"), [(499, True, 0), (500, False, 15)])
+def test_reconsulta_com_a_lista_cheia_do_banco_continua(tmp_path, quantas, fecha, espera):
+    notas = {n: {"chave": chave(n)} for n in range(2000, 2000 + quantas)}
+    empresa = _reconsulta({n["chave"]: False for n in notas.values()}) | {"reconsultar": True, "danfe": False}
+    r = nfce.monitorar(_cliente(SvrsFalsa(notas), limite=1000), empresa, tmp_path, {"historico": 0, "tolerancia": 0})
+    assert (r.reconsultado, r.espera_minutos) == (fecha, espera)
+
+
+def test_nota_a_espera_do_documento_e_cancelada_nesta_rodada_nao_e_baixada(tmp_path, monkeypatch):
+    lidas = []
+    monkeypatch.setattr(nfce, "baixar_documentos", lambda nota, *a, **k: lidas.append(nota.chave) or "")
+    svrs = SvrsFalsa({2580: {"chave": chave(2580), "situacao": "cancelada"}, 2581: {"chave": chave(2581)}})
+    empresa = _reconsulta({chave(2580): False, chave(2581): False}, [chave(2580), chave(2581)])
+    nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 0, "tolerancia": 1}, captcha=object())
+    assert lidas == [chave(2581)]
+
+
 @pytest.mark.parametrize(("quantas", "problema", "espera"), [(30, "", 15), (29, "", 0), (30, "não abriu", 0)])
 def test_fila_de_documentos_cheia_continua_logo_enquanto_houver_progresso(tmp_path, monkeypatch, quantas, problema, espera):
     monkeypatch.setattr(nfce, "baixar_documentos", lambda nota, *a, **k: problema)
