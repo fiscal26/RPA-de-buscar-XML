@@ -36,6 +36,9 @@ AVISO = "doc:aviso"
 _TODOS = ["nfe_saida", "nfe_entrada", "nfce", "cte_rem", "cte_dest"]
 
 
+ORIGEM_ATF = "sefaz_pb"
+
+
 class Pendente(Exception):
     """A pasta não terminou agora. `motivo`: ocupado, sem_pasta, nfse_codigo, original_ausente, destino_ausente ou drive."""
 
@@ -160,7 +163,8 @@ class PublicadorPasta:
     def _entregar(self, mes: _Mes, tarefa: dict, recebidos: list[tuple[str, str, str]], antecipada: bool) -> dict[str, dict]:
         self._convergir(mes)
         do_pedido, md5s = {caminho for _, caminho, _ in recebidos}, {caminho: {md5} for _, caminho, md5 in recebidos}
-        if mes.d["versao"] == 0:  # a pasta começa com o que o acervo já tinha
+        # o primeiro pedido do mês leva o que o acervo já tinha, mesmo que um monitor tenha aberto a pasta antes. Sem a coluna, vale a versão
+        if ORIGEM_ATF not in mes.d.get("acervos", [ORIGEM_ATF] if mes.d["versao"] else []):
             acervo = self._acervo_do_mes(mes, recebidos)
             if antecipada and acervo:  # pode ser de serviço que ainda não terminou. Sem ele, a pasta começaria incompleta
                 raise AindaNao("há mais arquivos do mês no servidor")

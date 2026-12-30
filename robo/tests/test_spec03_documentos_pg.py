@@ -248,6 +248,19 @@ def test_primeira_entrega_leva_o_que_o_acervo_ja_tinha(lab):  # noqa: F811
     assert "5" not in lab.notas(), "depois da primeira vez, só o que cada pedido traz"
 
 
+def test_mes_aberto_por_um_monitor_ainda_leva_o_acervo_do_atf(lab):  # noqa: F811
+    """7c-3: a versão da pasta já não é 0, e as notas coletadas antes nunca mais entrariam."""
+    lab.acervo("NF-e Saida 2026-09.zip", zipar(nota(1)))
+    lab.sql(f"""insert into xml_pasta_meses(pasta_id,competencia,versao,acervos) select id,'2026-09-01',4,'{{nfe_recebidas}}' from xml_pastas_entrega where org_id='{A}'""")
+    novo = documento(lab, "Faturas 2026-09.pdf", b"%PDF-f", "faturas")
+    entregar(lab, novo)
+    assert lab.notas() == Counter("1")
+    assert lab.sql("select array_to_string(acervos, ',') from xml_pasta_meses") == "nfe_recebidas,sefaz_pb"
+    lab.acervo("NF-e Saida 2026-09 (2).zip", zipar(nota(5)))
+    entregar(lab, novo)
+    assert lab.notas() == Counter("1"), "só da primeira vez"
+
+
 def test_primeira_entrega_nao_leva_o_que_so_veio_em_pedido_cancelado(lab):  # noqa: F811
     for nome, n, estado, motivo in (("NF-e Saida 2026-09.zip", 1, "cancelada", "pedido_cancelado"),
                                     ("NF-e Saida 2026-09 (2).zip", 2, "cancelada", "substituida")):
