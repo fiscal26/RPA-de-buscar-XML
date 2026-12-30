@@ -13,7 +13,8 @@ import { consultaDriveFalhaDesde, copiaDriveParadaDesde } from "@/lib/suspensao"
 import { expandirTipos, nomeTipo, ROBO_ONLINE_SEGUNDOS } from "@/lib/xml";
 import { carregarSaltos } from "@/lib/nfce-dados";
 import { notasTratadas, type ConferenciaResumo, type PastaEmpresa } from "@/lib/pastas";
-import { carregarBloqueadas, resumirConferencias, temRota } from "@/lib/pastas-dados";
+import { eRetirada, motivoPendencia, pendenciasDoSino, type PendenciaMonitor } from "@/lib/entrega-monitor";
+import { carregarBloqueadas, resumirConferencias, temRota, carregarPendenciasMonitor } from "@/lib/pastas-dados";
 import { resumoPainel, type AgendamentoPainel, type TarefaPainel } from "@/lib/painel";
 
 export type Notificacao = {
@@ -201,6 +202,22 @@ function avisosPastas(bloqueadas: PastaEmpresa[], conferencias: ConferenciaResum
   return [...semPasta, ...versoes];
 }
 
+/** Notas do Monitor Fiscal que não entraram na pasta: um aviso por escritório e motivo, para quem resolve. */
+function avisosMonitor(pendencias: PendenciaMonitor[], admin: boolean): Notificacao[] {
+  const grupos = new Map<string, PendenciaMonitor[]>();
+  for (const p of pendenciasDoSino(pendencias, admin, Date.now())) {
+    const chave = `${p.org_id}:${eRetirada(p) ? "retirada" : p.motivo}`;
+    grupos.set(chave, [...(grupos.get(chave) ?? []), p]);
+  }
+  return [...grupos].map(([chave, g]): Notificacao => {
+    const m = motivoPendencia(g[0]), empresas = [...new Set(g.map((p) => p.cnpj))], retirada = eRetirada(g[0]);
+    const quais = createHash("sha256").update(g.map((p) => `${p.origem}${p.cnpj}${p.competencia}`).sort().join()).digest("hex").slice(0, 16);
+    return { id: `monitor-pasta:${chave}:${quais}`, tipo: "acao", gravidade: retirada ? "erro" : "alerta", link: "/painel/empresas/pastas", quando: g.map((p) => p.desde).sort()[0],
+      titulo: retirada ? "Nota cancelada continua na pasta" : `Notas do Monitor Fiscal fora da pasta em ${empresas.length === 1 ? g[0].empresa || "uma empresa" : `${empresas.length} empresas`}`,
+      texto: `${admin ? `${g[0].escritorio}. ` : ""}${admin && m.tecnico ? m.tecnico : `${m.oQueHouve} ${m.oQueFazer}`}` };
+  });
+}
+
 /** Tudo o que pede atenção do escritório: empresas que dependem de um ajuste, MEIs perto ou acima do limite,
  *  certificados vencendo e (para o administrador) o robô desligado. Do mais grave ao mais leve. */
 export async function carregarNotificacoes(supabase: SupabaseClient, admin: boolean, podeCadastrarMei = true): Promise<Notificacao[]> {
@@ -208,7 +225,7 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
   const ontem = new Date(Date.now() - 86_400_000).toISOString();
   const [{ data: agendamentos }, { data: tarefas }, { data: certificados }, meis, robos, { data: monitores }, { data: novasNfe }, lembretesMei,
     { data: conferencias, error: erroConferencias }, saltos, bloqueadas, conferenciasPasta,
-    { data: paradas, error: erroParadas }, { data: semResposta, error: erroSemResposta }] = await Promise.all([
+    { data: paradas, error: erroParadas }, { data: semResposta, error: erroSemResposta }, pendenciasMonitor] = await Promise.all([
     supabase.from("xml_agendamentos").select("id, competencia, criado_em, origem").order("criado_em", { ascending: false }).limit(50),
     supabase.from("xml_tarefas")
       .select("id, org_id, agendamento_id, ie, nome, status, mensagem, tipos, detalhes, criado_em, concluido_em, xml_empresas(xml_acessos(login))")
@@ -233,12 +250,13 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
       .order("entrega_falha_desde").limit(1000),
     supabase.from("xml_tarefas").select(COLUNAS_SEM_NOTICIA).eq("status", "entregando").is("entrega_falha", null)
       .lt("entrega_vista_em", new Date(Date.now() - SEM_NOTICIA_HORAS * 3_600_000).toISOString()).order("entrega_vista_em").limit(1000),
+    carregarPendenciasMonitor(supabase).catch(() => null),
   ]);
   const recorteConferencias = erroConferencias
     ? (tarefas ?? []).filter((t) => t.status !== "cancelado")
     : (conferencias ?? []).slice(0, LIMITE_CONFERENCIAS);
   const mostrados = new Set<string>();
-  const lista: Notificacao[] = [...lembretesMei, ...avisosPastas(bloqueadas ?? [], conferenciasPasta ?? [], admin),
+  const lista: Notificacao[] = [...lembretesMei, ...avisosPastas(bloqueadas ?? [], conferenciasPasta ?? [], admin), ...avisosMonitor(pendenciasMonitor ?? [], admin),
     ...avisosConferenciaXml(recorteConferencias as TarefaComConferencia[], notasTratadas(conferenciasPasta ?? []), mostrados),
     ...avisosNfseRefeita((tarefas ?? []).filter((t) => t.status !== "cancelado")),
     ...(admin ? avisosNfseNaoRefeita(tarefas ?? []) : []),
@@ -256,9 +274,9 @@ export async function carregarNotificacoes(supabase: SupabaseClient, admin: bool
         : "O sino mostra as conferências mais recentes. Consulte as execuções anteriores e o aviso na pasta da empresa.",
       link: "/painel/agendamentos", quando: null });
   }
-  if ((!bloqueadas || !conferenciasPasta) && await temRota(supabase)) {
+  if ((!bloqueadas || !conferenciasPasta || !pendenciasMonitor) && await temRota(supabase)) {
     lista.push({ id: "pastas:consulta-parcial", tipo: "acao", gravidade: "alerta", titulo: "Pastas no Drive com consulta parcial",
-      texto: "Não foi possível conferir as empresas sem pasta e as notas em mais de uma versão. Reabra o sino para tentar novamente.",
+      texto: "Não foi possível conferir as empresas sem pasta, as notas em mais de uma versão e as que não entraram. Reabra o sino para tentar novamente.",
       link: "/painel/empresas/pastas", quando: null });
   }
 

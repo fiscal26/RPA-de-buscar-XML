@@ -13,7 +13,9 @@ import AdicionarNfce from "../AdicionarNfce";
 import IntervalosSerie from "../../IntervalosSerie";
 import SaltosSerie from "../../SaltosSerie";
 import TabelaNotasNfce from "./TabelaNotasNfce";
+import { carregarEntrega } from "@/lib/pastas-dados";
 import MensagemRobo from "@/components/ui/MensagemRobo";
+import EntregaPasta from "../../EntregaPasta";
 
 const dia = /^\d{4}-\d{2}-\d{2}$/;
 const numero = (n: number) => n.toLocaleString("pt-BR");
@@ -37,9 +39,9 @@ export default async function NotasNfce({ params, searchParams }: {
   const serie = (filtros.serie ?? "").replace(/\D/g, "").slice(0, 3);
   const termo = (filtros.q ?? "").trim().slice(0, 60);
 
-  const [{ dados: empresas }, todas, series, saltos] = await Promise.all([
+  const [{ dados: empresas }, todas, series, saltos, entrega] = await Promise.all([
     carregarEmpresasNfce(supabase), carregarNotasNfce(supabase, de, ate, empresa), carregarSeriesNfce(supabase, empresa.id),
-    carregarSaltos(supabase, empresa.id),
+    carregarSaltos(supabase, empresa.id), carregarEntrega(supabase, empresa.org_id, "nfce_monitor", empresa.cnpj),
   ]);
   const mesmoMes = de.slice(0, 7) === ate.slice(0, 7);
   const avisos = mesmoMes ? await avisosDaNumeracao(supabase, "xml_nfce_notas", empresa, de, series, todas) : {};
@@ -96,8 +98,8 @@ export default async function NotasNfce({ params, searchParams }: {
                   <Icone nome="visto" tamanho={18} /> Reconsultar a situação das notas</button></form></li>
               <li>{mesmoMes && prontos ? <a className="item-menu" href={pacote} download><Icone nome="pacote" tamanho={18} /> Baixar pacote da competência</a>
                 : <button type="button" className="item-menu" disabled><Icone nome="pacote" tamanho={18} /> Baixar pacote da competência</button>}</li>
-              <li className="info-menu"><Icone nome="arquivo" tamanho={18} />
-                <span>PDFs da SEFAZ e DANFC-e: na pasta da empresa no Google Drive, em <code>MMAAAA/NFC-e Emitidas</code></span></li>
+              {!entrega && <li className="info-menu"><Icone nome="arquivo" tamanho={18} />
+                  <span>PDFs da SEFAZ e DANFC-e: na pasta da empresa no Google Drive, em <code>MMAAAA/NFC-e Emitidas</code></span></li>}
               {gerencia && (
                 <li className="item-perigo"><form action={removerNfce}><input type="hidden" name="id" value={empresa.id} />
                   <BotaoRemover apelido={empresa.nome} pergunta={`Tirar ${empresa.nome} do Monitor NFC-e? As notas já encontradas continuam no histórico.`} />
@@ -113,6 +115,8 @@ export default async function NotasNfce({ params, searchParams }: {
           {gerencia && empresa.status === "referencia" && <AdicionarNfce cnpj={empresa.cnpj} rotulo="Informar notas de referência" secundario />}
         </div>
       )}
+
+      {entrega && <EntregaPasta entrega={entrega} orgId={empresa.org_id} origem="nfce_monitor" cnpj={empresa.cnpj} mes={mesDoFiltro} />}
 
       <div className="painel-numeros nfce-numeros">
         <div className="numero-cartao">

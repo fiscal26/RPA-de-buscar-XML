@@ -88,14 +88,15 @@ test("mês que já tinha entrega nasce com o acervo do ATF levado; o da NFS-e n�
 test("rota de monitor: fechada até o robô ficar pronto; depois segue os mesmos passos, exige a do ATF e guarda a primeira data", async () => {
   const rota = (r) => db.query("update organizacoes set drive_rotas=$1 where id=$2", [r && JSON.stringify(r), B]);
   await forcar(B, null, {});
-  for (const o of ORIGENS) await assert.rejects(rota({ [o]: "preparando" }), /ainda não pode ser ligada/, o);
+  const trava = (aberta) => db.exec(`create or replace function xml_monitor_na_pasta() returns boolean language sql immutable as $$ select ${aberta} $$`);
+  await trava(false);  // o banco entre a 140000 e a 170000, que a abre (rotas-faltando-db.test.cjs)
+  try { for (const o of ORIGENS) await assert.rejects(rota({ [o]: "preparando" }), /ainda não pode ser ligada/, o); } finally { await trava(true); }
   await rota({ sefaz_pb: "preparando", nfse_nacional: "preparando" });
   await assert.rejects(rota({ sefaz_pb: "preparando", nfse_nacional: "nova" }), /só pode ser ligada com a do ATF/);
   await rota({ sefaz_pb: "nova", nfse_nacional: "nova" });
   const desde = () => um("select drive_rotas_desde from organizacoes where id=$1", [B]);
   assert.deepEqual(Object.keys(await desde()).sort(), ["nfse_nacional", "sefaz_pb"]);
-  await db.exec("create or replace function xml_monitor_na_pasta() returns boolean language sql immutable as $$ select true $$");
-  try {
+  {
     const base = { sefaz_pb: "nova", nfse_nacional: "nova" };
     for (const o of ORIGENS) {
       await assert.rejects(rota({ ...base, [o]: "nova" }), /não é permitido/, o);
@@ -114,7 +115,7 @@ test("rota de monitor: fechada até o robô ficar pronto; depois segue os mesmos
     }
     for (const r of [{ outra: "nova" }, { nfce_monitor: "legado" }, { nfe_emitidas: null }, { sefaz_pb: 1 }]) await assert.rejects(forcar(B, { sefaz_pb: "nova", ...r }), /drive_rotas_check/, JSON.stringify(r));
     for (const r of [{ outra: "nova" }, { nfe_recebidas: "legado" }, { nfe_recebidas: null }, {}]) await assert.rejects(rota({ ...(Object.keys(r).length ? base : {}), ...r }), undefined, JSON.stringify(r));
-  } finally { await db.exec("create or replace function xml_monitor_na_pasta() returns boolean language sql immutable as $$ select false $$"); }
+  }
 });
 
 test("nota do monitor entra sem pedido, e o que foi tratado fica gravado na mesma decisão", async () => {

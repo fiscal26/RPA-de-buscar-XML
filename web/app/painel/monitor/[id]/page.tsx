@@ -5,7 +5,10 @@ import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
 import { SITUACAO_MONITOR, SITUACAO_NOTA, reaisMonitor } from "@/lib/monitor";
 import { alternarCiencia } from "../actions";
+import { carregarEntrega } from "@/lib/pastas-dados";
+import { mesDe } from "@/lib/nfce";
 import MensagemRobo from "@/components/ui/MensagemRobo";
+import EntregaPasta from "../EntregaPasta";
 
 type Nota = {
   chave: string; numero: string; serie: string; emitente_cnpj: string; emitente_nome: string; emitente_uf: string;
@@ -25,6 +28,7 @@ export default async function HistoricoMonitor({ params, searchParams }: {
   const { data: m } = await supabase.from("xml_nfe_monitor")
     .select("id, org_id, cnpj, nome, codigo, status, mensagem, ultima_consulta, proxima_consulta, ciencia").eq("id", id).maybeSingle();
   if (!m) notFound();
+  const entrega = await carregarEntrega(supabase, m.org_id, "nfe_recebidas", m.cnpj);
   let consulta = supabase.from("xml_nfe_notas")
     .select()
     .eq("org_id", m.org_id).eq("cnpj", m.cnpj).order("emissao", { ascending: false, nullsFirst: false }).limit(1000);
@@ -58,6 +62,8 @@ export default async function HistoricoMonitor({ params, searchParams }: {
         </div>
       </div>
 
+      {entrega && <EntregaPasta entrega={entrega} orgId={m.org_id} origem="nfe_recebidas" cnpj={m.cnpj} mes={mes && /^\d{4}-\d{2}$/.test(mes) ? mes : mesDe()} />}
+
       <section className={notas.length ? "cartao cartao-solto" : "cartao"}>
         <div className="cartao-topo">
           <h2 className="titulo-cartao">NF-e destinadas</h2>
@@ -70,7 +76,7 @@ export default async function HistoricoMonitor({ params, searchParams }: {
         </div>
         <p className="suave">
           {notas.length} {notas.length === 1 ? "nota" : "notas"}{mes ? "" : " (as mais recentes)"} · {reaisMonitor(total)} em notas autorizadas.
-          Os arquivos ficam na pasta da empresa, em <code>MMAAAA/NF-e Recebidas</code> (XML e PDF), no Google Drive do escritório.
+          {!entrega && <>Os arquivos ficam na pasta da empresa, em <code>MMAAAA/NF-e Recebidas</code> (XML e PDF), no Google Drive do escritório.</>}
         </p>
         {!notas.length ? (
           <p className="suave">Nenhuma nota encontrada{mes ? " neste mês" : " ainda"}.</p>

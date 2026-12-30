@@ -649,6 +649,24 @@ button.empresa-mais { padding: 0; width: 34px; height: 34px; font-size: 0.85rem;
 .empresas-painel summary span { font-size: 0.8rem; font-weight: 400; margin-left: 0.65rem; }
 .empresas-painel-corpo { padding: 0.25rem 1rem 1rem; }
 .empresas-painel-corpo > :last-child { margin-bottom: 0; }
+/* Monitor Fiscal: a entrega na pasta da Domínio e as notas que não entraram */
+.entrega-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem; margin: 0 0 1rem; }
+.entrega-form label { margin: 0 0 0.3rem; font-size: 0.85rem; }
+.entrega-form input { margin: 0; max-width: 12rem; }
+.entrega-pasta :is(button, summary) { min-block-size: 44px; }
+.entrega-pasta { margin-block-end: 1.25rem; }
+.entrega-pasta code { overflow-wrap: anywhere; }
+.entrega-pedidos, .pendencia-linhas { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; gap: 0.7rem; }
+.entrega-pedidos p, .pendencia-linhas p { margin: 0.2rem 0 0; max-width: 70ch; }
+.pendencia-linhas, .entrega-pasta .empresas-painel-corpo { font-size: 0.9rem; }
+.pendencia-linhas .pasta-form { margin-block-start: 0.7rem; }
+.entrega-ajuda summary { padding-inline: 0; }
+.entrega-ajuda ul { margin: 0; padding-left: 1.2rem; max-width: 70ch; }
+.entrega-ajuda li + li { margin-block-start: 0.4rem; }
+.pendencia-linhas { margin: 0; }
+.pendencia-linhas > li + li { border-block-start: 1px solid var(--linha); padding-block-start: 0.7rem; }
+.pendencia-chaves small { font: 0.8rem var(--fonte-texto); }
+.pendencia-chaves { list-style: none; margin: 0; padding: 0; font: 0.8rem/1.7 var(--fonte-caminho); overflow-wrap: anywhere; }
 dialog.empresa-dialogo[open] { animation: none; max-height: calc(100dvh - 2rem); overflow-y: auto; }
 .empresa-edicao { padding: 1rem 0; }
 .empresa-dados { display: grid; gap: 0.7rem; margin: 0 0 1rem; }

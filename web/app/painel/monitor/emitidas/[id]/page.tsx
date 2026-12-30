@@ -2,7 +2,9 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import AutoRefresh from "@/components/AutoRefresh";
 import Icone from "@/components/Icones";
+import { carregarEntrega } from "@/lib/pastas-dados";
 import MensagemRobo from "@/components/ui/MensagemRobo";
+import EntregaPasta from "../../EntregaPasta";
 import BotaoRemover from "../../../empresas/BotaoRemover";
 import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
@@ -37,9 +39,9 @@ export default async function NotasEmitidas({ params, searchParams }: {
   const serie = (filtros.serie ?? "").replace(/\D/g, "").slice(0, 3);
   const termo = (filtros.q ?? "").trim().slice(0, 60);
 
-  const [{ dados: empresas }, todas, series, saltos] = await Promise.all([
+  const [{ dados: empresas }, todas, series, saltos, entrega] = await Promise.all([
     carregarEmpresasEmitidas(supabase), carregarNotasEmitidas(supabase, de, ate, empresa), carregarSeriesEmitidas(supabase, empresa.id),
-    carregarSaltos(supabase, empresa.id),
+    carregarSaltos(supabase, empresa.id), carregarEntrega(supabase, empresa.org_id, "nfe_emitidas", empresa.cnpj),
   ]);
   const mesmoMes = de.slice(0, 7) === ate.slice(0, 7);
   const avisos = mesmoMes ? await avisosDaNumeracao(supabase, "xml_nfe_emit_notas", empresa, de, series, todas) : {};
@@ -103,8 +105,8 @@ export default async function NotasEmitidas({ params, searchParams }: {
                   <Icone nome="visto" tamanho={18} /> Reconsultar a situação das notas</button></form></li>
               <li>{mesmoMes && comXml ? <a className="item-menu" href={pacote} download><Icone nome="pacote" tamanho={18} /> Baixar XML da competência</a>
                 : <button type="button" className="item-menu" disabled><Icone nome="pacote" tamanho={18} /> Baixar XML da competência</button>}</li>
-              <li className="info-menu"><Icone nome="arquivo" tamanho={18} />
-                <span>XML e DANFE também na pasta da empresa no Google Drive, em <code>MMAAAA/NF-e Emitidas</code></span></li>
+              {!entrega && <li className="info-menu"><Icone nome="arquivo" tamanho={18} />
+                  <span>XML e DANFE também na pasta da empresa no Google Drive, em <code>MMAAAA/NF-e Emitidas</code></span></li>}
               {gerencia && (
                 <li className="item-perigo"><form action={removerEmitidas}><input type="hidden" name="id" value={empresa.id} />
                   <BotaoRemover apelido={empresa.nome} pergunta={`Desligar a captura de NF-e emitidas de ${empresa.nome}? As notas já encontradas continuam no histórico.`} />
@@ -121,6 +123,8 @@ export default async function NotasEmitidas({ params, searchParams }: {
       <SeriesEmitidas empresaId={empresa.id} series={series} gerencia={gerencia} ie={empresa.ie} hoje={hojeBR()}
         numerosPorSerie={mesmoMes ? Object.fromEntries(series.map((x) => [x.serie, todas.filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero)])) : {}}
         avisos={avisos} saltos={saltos} />
+
+      {entrega && <EntregaPasta entrega={entrega} orgId={empresa.org_id} origem="nfe_emitidas" cnpj={empresa.cnpj} mes={mesDoFiltro} />}
 
       <div className="painel-numeros nfce-numeros">
         <div className="numero-cartao">

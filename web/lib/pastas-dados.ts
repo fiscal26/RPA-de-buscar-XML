@@ -1,7 +1,8 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { lerTodosMei as lerTodos } from "@/lib/mei-acompanhamento";
-import { comNfse, type Conferencia, type ConferenciaResumo, type NfseDaPasta, type PastaEmpresa } from "@/lib/pastas";
+import type { EntregaMonitor, OrigemMonitor, PendenciaMonitor } from "@/lib/entrega-monitor";
+import { comMonitor, comNfse, type Conferencia, type ConferenciaResumo, type MonitorDaPasta, type NfseDaPasta, type PastaEmpresa } from "@/lib/pastas";
 
 export const LIMITE_CONFERENCIAS_TELA = 50;
 const semFuncao = (codigo?: string) => codigo === "PGRST202" || codigo === "42883";
@@ -17,13 +18,34 @@ async function carregarNfse(supabase: SupabaseClient): Promise<NfseDaPasta[]> {
   return data ?? [];
 }
 
+async function carregarMonitor(supabase: SupabaseClient): Promise<MonitorDaPasta[]> {
+  const { data, error } = await lerTodos<MonitorDaPasta>(supabase.rpc("xml_pastas_monitor_portal").select("*").order("org_id").order("cnpj"));
+  conferir("Empresas do Monitor Fiscal nas pastas do Drive", error);
+  return data ?? [];
+}
+
+/** O que os monitores não conseguiram pôr na pasta. */
+export async function carregarPendenciasMonitor(supabase: SupabaseClient): Promise<PendenciaMonitor[]> {
+  const { data, error } = await lerTodos<PendenciaMonitor>(supabase.rpc("xml_monitor_pendencias_portal").select("*")
+    .order("desde").order("org_id").order("cnpj").order("competencia").order("origem").order("motivo"));
+  conferir("Notas do Monitor Fiscal fora da pasta", error);
+  return data ?? [];
+}
+
+/** Nulo: a entrega na pasta não está ligada para este monitor, ou não foi possível saber. A tela da empresa segue sem ela. */
+export async function carregarEntrega(supabase: SupabaseClient, org: string, origem: OrigemMonitor, cnpj: string): Promise<EntregaMonitor | null> {
+  const { data, error } = await supabase.rpc("xml_monitor_entrega", { p_org: org, p_origem: origem, p_cnpj: cnpj });
+  const entrega = data as EntregaMonitor | null;
+  return error || !entrega || entrega.situacao === "desligada" ? null : entrega;
+}
+
 /** Só devolve linhas para escritório com a entrega nova: nos demais, a página e o atalho não aparecem. */
 export async function carregarPastas(supabase: SupabaseClient): Promise<PastaEmpresa[]> {
-  const [{ data, error }, nfse] = await Promise.all([
+  const [{ data, error }, nfse, monitor] = await Promise.all([
     lerTodos<PastaEmpresa>(supabase.rpc("xml_pastas_portal").select("*").order("escritorio").order("empresa").order("org_id").order("ie")),
-    carregarNfse(supabase)]);
+    carregarNfse(supabase), carregarMonitor(supabase)]);
   conferir("Pastas no Drive", error);
-  return comNfse(data, nfse);
+  return comMonitor(comNfse(data, nfse), monitor);
 }
 
 /** Há escritório com a entrega nova entre os que a pessoa vê. Não depende das funções da tela: serve para saber o que dizer

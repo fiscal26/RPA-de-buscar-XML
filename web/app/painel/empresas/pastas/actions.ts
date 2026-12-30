@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { RECUSAS_INDICAR } from "@/lib/entrega-monitor";
 import { FALHA_AO_SALVAR, RECUSAS_DESLIGAR, RECUSAS_PASTA } from "@/lib/pastas";
 import { contexto } from "@/lib/sessao";
 
@@ -36,6 +37,15 @@ export async function desligarNfse(_: EstadoPasta, form: FormData): Promise<Esta
   if (error) return { erro: FALHA_AO_SALVAR };
   atualizar();
   return data === "ok" ? { ok: "NFS-e desligada da pasta." } : { erro: RECUSAS_DESLIGAR[data as string] ?? FALHA_AO_SALVAR };
+}
+
+/** A LotiVisse diz em qual pasta entram as notas do Monitor Fiscal que não trazem uma inscrição do cadastro (PO-78-42). O banco só aceita dela. */
+export async function indicarPasta(_: EstadoPasta, form: FormData): Promise<EstadoPasta> {
+  const { supabase } = await contexto();
+  const { data, error } = await supabase.rpc("xml_monitor_indicar_pasta", { p_org: campo(form, "org"), p_cnpj: campo(form, "cnpj"), p_ie: campo(form, "ie") });
+  if (error) return { erro: FALHA_AO_SALVAR };
+  atualizar();
+  return data === "ok" ? { ok: "Pasta indicada. O robô entrega as notas que esperavam em cerca de uma hora." } : { erro: RECUSAS_INDICAR[data as string] ?? FALHA_AO_SALVAR };
 }
 
 /** A LotiVisse escolhe a versão que vale (PO-78-33). Leva as versões e a escolha vistas: se mudaram, o banco recusa. */

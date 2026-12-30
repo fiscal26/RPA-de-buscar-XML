@@ -25,16 +25,17 @@ Module._load = function (pedido, pai, ...resto) {
 };
 const { carregarNotificacoes } = require('../lib/notificacoes.ts');
 const { temPastas, resumirConferencias, carregarBloqueadas } = require('../lib/pastas-dados.ts');
-const { documentoDoItem, rotuloCampo, valorCampo, sugerirApelido, camposDiferentes, comNfse, nfseDeOutroCodigo } = require('../lib/pastas.ts');
+const { documentoDoItem, rotuloCampo, valorCampo, sugerirApelido, camposDiferentes, comNfse, comMonitor, nfseDeOutroCodigo } = require('../lib/pastas.ts');
 
 const cadeia = (data, error = null) => {
   const q = new Proxy({}, { get: (_, nome) => (nome === 'then' ? (ok, erro) => Promise.resolve({ data, error }).then(ok, erro)
     : nome === 'range' ? (de, ate) => cadeia(data && data.slice(de, ate + 1), error) : () => q) });
   return q;
 };
-const cliente = ({ tarefas = [], bloqueadas = [], nfse = [], conferencias = [], falha = null, rota = [{ id: 'o' }] }) => ({
+const cliente = ({ tarefas = [], bloqueadas = [], nfse = [], conferencias = [], pendencias = [], falha = null, rota = [{ id: 'o' }] }) => ({
   rpc: (nome) => nome === 'xml_pastas_portal' ? cadeia(falha ? null : bloqueadas, falha)
     : nome === 'xml_pastas_nfse_portal' ? cadeia(falha ? null : nfse, falha)
+    : nome === 'xml_monitor_pendencias_portal' ? cadeia(falha ? null : pendencias, falha)
     : nome === 'xml_conferencias_portal' ? cadeia(falha ? null : conferencias, falha) : cadeia(null),
   from: (tabela) => cadeia(tabela === 'xml_tarefas' ? tarefas : tabela === 'organizacoes' ? rota : []),
 });
@@ -222,4 +223,48 @@ test('a sugestão de apelido é sempre um nome que o banco aceita', () => {
   assert.equal(sugerirApelido('  Bar/Café  "Sol" Ltda.  '), 'Bar Café Sol Ltda');
   assert.equal(sugerirApelido(`${'a'.repeat(59)}. b`), 'a'.repeat(59));
   assert.equal(sugerirApelido('Cafe\u0301'), 'Café');
+});
+
+const { resultadoPedido, motivoPendencia, vezDe, porEmpresa } = require('../lib/entrega-monitor.ts');
+const pendencia = (motivo, resto = {}) => ({ org_id: 'o', escritorio: 'Escritório', origem: 'nfce_monitor', cnpj: 'c1', empresa: 'Loja', competencia: '2026-11-01', motivo, quantidade: 1, exemplos: [UMA],
+  desde: new Date(Date.now() - 3_600_000).toISOString(), inscricoes: [], ...resto });
+
+test('Monitor Fiscal: o sino leva cada pendência a quem resolve, e a falha que se repete sozinha só à LotiVisse e depois de um dia', async () => {
+  const velha = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  const pendencias = [pendencia('sem_xml'), pendencia('sem_xml', { cnpj: 'c2', empresa: 'Outra' }), pendencia('nao_abre'), pendencia('falhou'), pendencia('recusada', { desde: velha }), pendencia('falhou', { origem: 'retirada', cnpj: '', empresa: '' })];
+  const vistos = async (admin) => (await avisos({ pendencias }, admin)).filter((a) => a.id.startsWith('monitor-pasta:'));
+  const escritorio = await vistos(false), lotivisse = await vistos(true);
+  assert.deepEqual(escritorio.map((a) => a.titulo).sort(), ['Nota cancelada continua na pasta', 'Notas do Monitor Fiscal fora da pasta em 2 empresas']);
+  assert.match(escritorio.find((a) => a.titulo.endsWith('2 empresas')).texto, /^Falta o XML de referência/);
+  assert.equal(lotivisse.length, 3);
+  assert.ok(lotivisse.some((a) => a.texto === 'Escritório. O arquivo da nota não abre ou traz outra nota dentro.'));
+  assert.ok(lotivisse.every((a) => !a.id.includes('falhou')), 'a de uma hora ainda se resolve sozinha');
+});
+
+test('Monitor Fiscal: todo motivo que o robô grava tem texto próprio e diz de quem é a vez', () => {
+  for (const m of ['sem_pasta', 'sem_xml', 'conta_nao_fechou', 'zip_perdido']) assert.deepEqual([vezDe(pendencia(m), false).nome, vezDe(pendencia(m), true).nome], ['Falta sua ação', 'Com o escritório'], m);
+  for (const m of ['monitor_inscricao', 'sem_arquivo', 'nao_abre', 'fora_da_tabela']) assert.deepEqual([vezDe(pendencia(m), false).nome, vezDe(pendencia(m), true).nome], ['Com a LotiVisse', 'Falta sua ação'], m);
+  for (const m of ['recusada', 'falhou']) assert.equal(vezDe(pendencia(m), true).nome, 'Tentando de novo');
+  assert.match(motivoPendencia({ origem: 'retirada', motivo: 'falhou' }).oQueHouve, /nota cancelada/);
+  const g = porEmpresa([pendencia('sem_xml'), pendencia('nao_abre'), pendencia('falhou', { origem: 'retirada', cnpj: '' })]);
+  assert.deepEqual(g.map((x) => x.linhas.length), [1, 2]);
+});
+
+test('Monitor Fiscal: o resultado do pedido diz só o que houve', () => {
+  const p = (r) => resultadoPedido({ competencia: '2026-11-01', desfecho: 'atendido', entregues: 0, pendentes: 0, no_atf: 0, nao_voltaram: 0, ...r }).join(' ');
+  assert.equal(p({}), 'Nada a entregar: não havia nota nova nem apagada.');
+  assert.equal(p({ entregues: 1 }), '1 nota entregue.');
+  assert.equal(p({ no_atf: 1 }), 'Nenhuma nota entregue. 1 nota apagada veio da coleta do ATF. Para ela voltar, peça a coleta de 11/2026.');
+  assert.match(p({ desfecho: '' }), /^Em andamento/);
+  assert.match(p({ desfecho: 'parou' }), /^Interrompido/);
+});
+
+test('Monitor Fiscal: a pasta aberta pelo CNPJ é oferecida à inscrição que apareceu depois', () => {
+  const p = (ie, cnpj, resto = {}) => ({ org_id: 'o', ie, cnpj, codigo: null, ...resto });
+  const CNPJ = '11222333000181';
+  const [nova, daEmpresa, so] = comMonitor([p('160000001', CNPJ), p(CNPJ, CNPJ, { codigo: '5', apelido: 'Loja', nome_pasta: '5-Loja' }), p('44555666000181', '44555666000181')],
+    [{ org_id: 'o', cnpj: '44555666000181', codigos: ['7'], completar: '' }]);
+  assert.deepEqual(nova.pasta_da_nfse, { codigo: '5', apelido: 'Loja', nome: '5-Loja', do_monitor: true });
+  assert.equal(daEmpresa.pasta_da_nfse, undefined);
+  assert.deepEqual([so.monitor.codigos, nova.monitor], [['7'], undefined]);
 });

@@ -77,6 +77,7 @@ function Desligar({ p, aoSalvar }: { p: PastaEmpresa; aoSalvar: AoSalvar }) {
 function situacao(p: PastaEmpresa) {
   if (p.nfse?.problema) return { nome: "Corrigir código da NFS-e", classe: "st-erro" };
   if (nfseDeOutroCodigo(p)) return { nome: "Conferir NFS-e", classe: "st-alerta" };
+  if (!p.codigo && p.monitor?.completar) return { nome: "Completar cadastro", classe: "st-alerta" };
   if (p.codigo) return p.renomear_de ? { nome: "Renomear no Drive", classe: "st-alerta" } : { nome: "Confirmada", classe: "st-ok" };
   return p.codigo_de ? { nome: "Código repetido", classe: "st-erro" } : { nome: "Falta confirmar", classe: "st-alerta" };
 }
@@ -96,8 +97,11 @@ function Pasta({ p, admin, aoSalvar }: { p: PastaEmpresa; admin: boolean; aoSalv
     </div>
     {p.nfse?.problema ? <p className="pasta-nota">{p.nfse.codigo ? `O código ${p.nfse.codigo}, da planilha da NFS-e, não bate com o de uma inscrição estadual deste CNPJ.`
       : "Este CNPJ tem mais de uma inscrição estadual, e a planilha da NFS-e está sem o código."} Corrija a coluna ID da planilha e peça a NFS-e de novo.</p>
+    : !p.codigo && p.monitor?.completar ? <p className="pasta-nota">No cadastro, a empresa {p.monitor.completar} está sem CNPJ e tem o mesmo nome ou código. Se é a mesma, complete o CNPJ {formatarDocumento(p.cnpj)} em Empresas,
+      e as notas do Monitor Fiscal entram na pasta dela. Se é outra, complete com o CNPJ certo, e esta linha passa a aceitar uma pasta própria.</p>
     : !p.codigo ? <>
-      {p.pasta_da_nfse && <p className="pasta-nota">Esta empresa já tem a pasta {p.pasta_da_nfse.nome}, criada para a NFS-e. Confirme com o mesmo código para usar a mesma pasta.</p>}
+      {p.monitor && <p className="pasta-nota">Esta empresa só está no Monitor Fiscal.{p.monitor.codigos.length > 1 && ` Os monitores têm códigos diferentes para ela: ${p.monitor.codigos.join(" e ")}. Confira na Domínio qual é o certo.`}</p>}
+      {p.pasta_da_nfse && <p className="pasta-nota">Esta empresa já tem a pasta {p.pasta_da_nfse.nome}, {p.pasta_da_nfse.do_monitor ? "criada para o Monitor Fiscal" : "criada para a NFS-e"}. Confirme com o mesmo código para usar a mesma pasta.</p>}
       {p.codigo_de && <p className="pasta-nota">O código {p.codigo_cadastro} já é da pasta de {p.codigo_de}
         {p.codigo_de_removida ? `, que saiu do cadastro. ${admin ? "Se é a mesma empresa com inscrição estadual nova, confirme com esse código." : "Se é a mesma empresa com inscrição estadual nova, fale com a LotiVisse."}`
           : ". Confira na Domínio o código de cada uma."}</p>}

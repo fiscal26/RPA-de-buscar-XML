@@ -1182,14 +1182,104 @@ async function acessivel(page, seletor = 'main') {
     assert.ok(await desligada.evaluate((el) => el === document.activeElement), 'o foco acompanha a confirmação');
     await p.context().close();
 
+    // o Monitor Fiscal: empresa que só tem monitor e o que não entrou na pasta
+    for (const width of [1440, 390]) for (const tema of ['claro', 'escuro']) for (const papel of ['admin', 'usuario']) {
+      p = await abrir(width, { 'x-interface-pastas': 'monitor', 'x-interface-papel': papel }, tema);
+      for (const s of await p.locator('.pasta .pasta-corrigir > summary').all()) await s.click();
+      assert.ok(await semSobra(p), `monitor ${width} ${papel}`);
+      assert.deepEqual(await alvos(p), [], `alvo de toque pequeno em ${width} ${papel}`);
+      await acessivel(p);
+      await foto(p, `pastas-monitor-${width}-${tema}-${papel}`);
+      assert.equal(await p.getByRole('button', { name: 'Indicar a pasta de Padaria Natal' }).count(), papel === 'admin' ? 1 : 0);
+      const faltam = p.getByRole('region', { name: 'Notas do Monitor Fiscal que não entraram na pasta' });
+      assert.match(await faltam.locator('.pasta').first().innerText(), /Retirada de notas canceladas.*Pastas: 3-Padaria\./s);
+      await faltam.getByText(papel === 'admin' ? 'O arquivo da nota não abre ou traz outra nota dentro.' : 'O sistema não conseguiu entregar. A LotiVisse precisa conferir.').waitFor();
+      await p.context().close();
+    }
+    p = await abrir(390, { 'x-interface-pastas': 'monitor' });
+    await linha('Mercadinho Potiguar').first().getByText('Os monitores têm códigos diferentes para ela: 1 e 01.', { exact: false }).waitFor();
+    assert.equal(await linha('Posto Dunas').getByRole('textbox').count(), 0, 'completa o CNPJ antes de criar outra pasta');
+    await linha('Posto Dunas').getByText('No cadastro, a empresa Posto Dunas Ltda está sem CNPJ', { exact: false }).waitFor();
+    await p.getByText('Ver 2 das 1.250 chaves').waitFor();
+    const indicar = p.getByRole('button', { name: 'Indicar a pasta de Padaria Natal' });
+    assert.ok(await indicar.isDisabled());
+    await p.getByLabel('Pasta das notas sem inscrição certa').selectOption('160108003');
+    await indicar.click();
+    await p.getByRole('dialog', { name: 'Usar a pasta 3-Padaria?' }).getByRole('button', { name: 'Indicar esta pasta' }).click();
+    const indicada = p.getByRole('status').filter({ hasText: 'Pasta indicada.' });
+    await indicada.waitFor();
+    assert.ok(await indicada.evaluate((el) => el === document.activeElement), 'o foco acompanha a confirmação');
+    const doMonitor = (await (await p.request.get(`${url}/api/notificacoes`)).json()).avisos.map((a) => a.titulo);
+    assert.ok(doMonitor.includes('Nota cancelada continua na pasta') && doMonitor.includes('Notas do Monitor Fiscal fora da pasta em Padaria Natal'));
+    await p.context().close();
+
     p = await abrir(390, { 'x-interface-pastas': 'falha' });
-    assert.equal(await p.getByRole('main').getByRole('alert').count(), 2);
+    assert.equal(await p.getByRole('main').getByRole('alert').count(), 3);
     assert.ok(!/falha técnica/.test(await p.locator('main').innerText()));
     await acessivel(p); await foto(p, 'pastas-falha-390'); await p.context().close();
     p = await abrir(390, { 'x-interface-pastas': 'vazio' });
     await p.getByText('A entrega em pastas por empresa ainda não está ativa.', { exact: false }).waitFor();
     await foto(p, 'pastas-vazio-390'); await p.goto(`${url}/painel/empresas`);
     assert.equal(await p.getByRole('link', { name: 'Pastas no Drive', exact: true }).count(), 0);
+    await p.context().close();
+  });
+  await teste('Monitor Fiscal: entrega na pasta da Domínio e pede o mês de novo', async () => {
+    const foto = async (p, nome) => { if (process.env.CAPTURAS) await p.screenshot({ path: path.join(process.env.CAPTURAS, `${nome}.png`), fullPage: true }); };
+    const abrir = async (width, caminho, tema = 'escuro', cenario = 'monitor') => {
+      const ctx = await navegador.newContext({ viewport: { width, height: 900 }, locale: 'pt-BR', reducedMotion: 'reduce', extraHTTPHeaders: { 'x-interface-pastas': cenario, 'x-interface-papel': 'usuario' } });
+      const p = await ctx.newPage(); p.on('pageerror', (e) => erros.push(e.message));
+      await p.addInitScript((t) => localStorage.setItem('tema', t), tema);
+      await p.goto(`${url}/painel/monitor/${caminho}`);
+      return p;
+    };
+    const quadro = (p) => p.locator('details.entrega-pasta');
+    for (const width of [1440, 390]) for (const tema of ['claro', 'escuro']) for (const [caminho, nome] of [['empresa-3', 'recebidas'], ['emitidas/emit-1', 'emitidas'], ['nfce/nfce-1', 'nfce']]) {
+      const p = await abrir(width, caminho, tema), q = quadro(p);
+      await q.waitFor();
+      if (!await q.evaluate((d) => d.open)) await q.locator('> summary').click();
+      await q.getByText('Como funciona a entrega').click();
+      assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${nome} ${width}`);
+      assert.deepEqual(await q.locator('button:visible, summary:visible, input:visible').evaluateAll((l) => l.map((b) => Math.round(b.getBoundingClientRect().height)).filter((h) => h < 44)), [], `${nome} ${width}`);
+      await acessivel(p);
+      await foto(p, `entrega-${nome}-${width}-${tema}`);
+      assert.equal(await q.getByRole('button', { name: 'Entregar este mês' }).count(), nome === 'emitidas' ? 0 : 1, 'pausada não oferece o pedido');
+      assert.equal(await p.getByText('Google Drive, em', { exact: false }).count(), 0, 'o caminho antigo não aparece junto');
+      await p.context().close();
+    }
+    let p = await abrir(390, 'emitidas/emit-1');
+    await quadro(p).getByText('A entrega no Drive está pausada pela LotiVisse.', { exact: false }).waitFor();
+    await quadro(p).getByText('Interrompido, porque a entrega foi pausada', { exact: false }).waitFor();
+    await p.context().close();
+    p = await abrir(390, 'nfce/nfce-1');
+    const q = quadro(p);
+    await q.locator('> summary').click();
+    await q.getByText('12 notas entregues. 3 notas não entraram. O motivo está em Pastas no Drive. 2 notas apagadas vieram da coleta do ATF. Para elas voltarem, peça a coleta de 11/2026. 1 arquivo não pôde voltar. Fale com a LotiVisse.').waitFor();
+    const pedir = async (mes, rotulo, confirmar = 'Entregar este mês') => {
+      await q.getByLabel('Mês da emissão').fill(mes);
+      await q.getByRole('button', { name: 'Entregar este mês' }).click();
+      const d = p.getByRole('dialog', { name: `Entregar ${rotulo} na pasta?` });
+      await d.getByText('inclusive o que já foi importado na Domínio', { exact: false }).waitFor();
+      await d.getByRole('button', { name: confirmar, exact: true }).click();
+    };
+    await pedir('2026-11', '11/2026', 'Voltar');
+    assert.equal(await q.getByText('Em andamento.', { exact: false }).count(), 0, 'desistir não pede');
+    await pedir('2026-01', '01/2026');
+    await q.getByRole('alert').getByText('Não foi possível salvar agora. Tente de novo em alguns minutos.').waitFor();
+    await pedir('2026-02', '02/2026');
+    await q.getByText('Nada a entregar: não havia nota nova nem apagada.').waitFor();
+    await p.reload();
+    assert.ok(await q.evaluate((d) => d.open), 'o quadro fica aberto quando o resultado acaba de chegar');
+    await pedir('2026-11', '11/2026');
+    await q.getByRole('status').getByText('Entrega de 11/2026 pedida.', { exact: false }).waitFor();
+    await q.getByText('Em andamento. O robô entrega em alguns minutos; um mês grande leva mais.').waitFor();
+    await pedir('2026-11', '11/2026');
+    await q.getByRole('alert').getByText('Este mês já foi pedido e ainda está em andamento.').waitFor();
+    await acessivel(p); await foto(p, 'entrega-pedida-390');
+    await p.context().close();
+    p = await abrir(390, 'nfce/nfce-1', 'claro', 'vazio'); // sem a rota, a tela é a de antes
+    await p.locator('details.menu-acoes > summary').first().click();
+    await p.getByText('MMAAAA/NFC-e Emitidas').waitFor();
+    assert.equal(await quadro(p).count(), 0);
     await p.context().close();
   });
   assert.deepEqual(erros, [], 'Erros de execução no navegador');

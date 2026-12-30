@@ -199,8 +199,8 @@ ATF/NFS-e usam UUID. Os scripts de instalação/Drive ainda exigem adaptação a
 
 No Supabase, em **SQL Editor**, rode `select * from xml_rotas_faltando();`. A V1 só pode ser liberada com o resultado vazio.
 Cada linha é um escritório ativo que ainda recebe alguma coisa pela cópia automática, que não confirma a chegada por pedido.
-Enquanto isso, o pedido dele diz "este pedido não acompanha a chegada". A linha `monitores` aparece para todo escritório com monitor ativo,
-mesmo com as outras rotas ligadas, até a entrega dos monitores na pasta nova ficar pronta.
+Enquanto isso, o pedido dele diz "este pedido não acompanha a chegada". Cada monitor ativo tem a própria linha: `nfe_recebidas`, `nfe_emitidas` e `nfce_monitor`.
+Antes da migração `20261231170000_monitores_abrir.sql`, os três aparecem numa linha só, `monitores`, que não some.
 
 ### Limpeza de 60 dias: por enquanto, só a lista
 
@@ -269,8 +269,13 @@ da consulta pública da SEFAZ (captcha pelo 2Captcha). Hoje atende o RN. Detalhe
   no Bing e ser citado em outros sites (diretórios de software, artigos, vídeos, clientes).
 
 **Ordem das atualizações dos monitores, uma por vez:** (1) `20261231140000_monitores_pasta.sql`, que não muda nada sozinha e funciona com o robô anterior; (2) robô (`sudo lotivisse atualizar xml`);
-(3) `20261231150000_reconsulta_termina.sql`. A entrega dos monitores na pasta da Domínio continua trancada depois das três. Ligada a rota de um monitor em qualquer escritório, o robô não pode voltar a uma versão
-anterior a esta: ele não conhece a rota e para o envio de **todos** os escritórios.
+(3) `20261231150000_reconsulta_termina.sql`; (4) `20261231160000_monitores_portal.sql`; (5) portal, com as telas "Entrega na pasta da Domínio" e "Notas do Monitor Fiscal que não entraram na pasta";
+(6) por último, `20261231170000_monitores_abrir.sql`, que destrava as três rotas sem ligar nenhuma. Antes do passo 6, confira no servidor que o robô em execução é o do passo 2: `git -C <pasta do programa> log -1 --format=%h`
+mostra a versão baixada, e a hora do último reinício do serviço precisa ser depois da atualização.
+
+**Ligar os monitores de um escritório, um escritório por vez:** a rota do ATF (`sefaz_pb`) já precisa estar em `nova`. Ponha a rota do monitor em `preparando`; em Empresas, Pastas no Drive, confirme as pastas que apareceram, inclusive as de empresa que só está no monitor;
+ponha a rota em `nova`; depois da primeira passada do robô, resolva em "Notas do Monitor Fiscal que não entraram na pasta" as inscrições a indicar e confira um mês na pasta. **Não tem volta de versão:** ligada a rota de um monitor em qualquer escritório, o robô não pode voltar a uma versão
+anterior a esta: ele não conhece a rota e para o envio de **todos** os escritórios. Para parar só um escritório, use `pausada`.
 
 **Atualização `20261231150000_reconsulta_termina.sql` (NFC-e e NF-e emitidas):** atualize o robô primeiro (`sudo lotivisse atualizar xml`) e só depois
 rode a migração no *SQL Editor*, logo em seguida: até lá, em escritório com 500 notas ou mais, "Consultar de novo" se repete a cada 15 minutos. Na ordem contrária, o robô antigo baixa de novo, e paga de novo, o documento de cada nota que o banco mandar conferir.

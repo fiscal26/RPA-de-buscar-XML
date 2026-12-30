@@ -9,8 +9,25 @@ export type PastaEmpresa = {
   /** A NFS-e que entra nesta pasta, quando o escritório tem a entrega nova da NFS-e. */
   nfse?: NfseDaPasta;
   /** A pasta que esta empresa já tem, criada só para a NFS-e: confirmar com o código dela continua a mesma. */
-  pasta_da_nfse?: { codigo: string; apelido: string; nome: string };
+  pasta_da_nfse?: { codigo: string; apelido: string; nome: string; do_monitor?: boolean };
+  /** Empresa que só está no Monitor Fiscal. `codigos`: os que os monitores dizem. `completar`: a do cadastro que deve ser a mesma, e está sem CNPJ. */
+  monitor?: MonitorDaPasta;
 };
+
+/** Linha de xml_pastas_monitor_portal. */
+export type MonitorDaPasta = { org_id: string; cnpj: string; codigos: string[]; completar: string };
+
+const chavePasta = (org: string, ie: string) => `${org}|${ie}`;
+/** Marca as empresas que só têm monitor, e a pasta delas para a inscrição que apareceu depois. */
+export function comMonitor(pastas: PastaEmpresa[], monitor: MonitorDaPasta[]): PastaEmpresa[] {
+  const doMonitor = new Map(monitor.map((m) => [chavePasta(m.org_id, m.cnpj), m]));
+  const peloCnpj = new Map(pastas.filter((p) => p.codigo && p.ie.length === 14).map((p) => [chavePasta(p.org_id, p.ie), p]));
+  return pastas.map((p) => {
+    const anterior = !p.codigo && !p.pasta_da_nfse ? peloCnpj.get(chavePasta(p.org_id, p.cnpj)) : undefined;
+    return { ...p, monitor: doMonitor.get(chavePasta(p.org_id, p.ie)),
+      ...(anterior && { pasta_da_nfse: { codigo: anterior.codigo ?? "", apelido: anterior.apelido ?? "", nome: anterior.nome_pasta ?? "", do_monitor: true } }) };
+  });
+}
 
 /** Linha de xml_pastas_nfse_portal. `ie`: a da pasta em que a NFS-e entra, ou o próprio CNPJ. `codigo`: o da planilha da NFS-e. */
 export type NfseDaPasta = { org_id: string; cnpj: string; ie: string; ligada: boolean; problema: string; codigo: string };
@@ -18,12 +35,11 @@ export type NfseDaPasta = { org_id: string; cnpj: string; ie: string; ligada: bo
 /** Junta as duas consultas da tela. A pasta criada só para a NFS-e tem o CNPJ no lugar da inscrição estadual. */
 export function comNfse(pastas: PastaEmpresa[], nfse: NfseDaPasta[]): PastaEmpresa[] {
   if (!nfse.length) return pastas;
-  const chave = (org: string, ie: string) => `${org}|${ie}`;
-  const porPasta = new Map(nfse.map((n) => [chave(n.org_id, n.ie), n]));
-  const existentes = new Map(pastas.filter((p) => p.codigo).map((p) => [chave(p.org_id, p.ie), p]));
+  const porPasta = new Map(nfse.map((n) => [chavePasta(n.org_id, n.ie), n]));
+  const existentes = new Map(pastas.filter((p) => p.codigo).map((p) => [chavePasta(p.org_id, p.ie), p]));
   return pastas.map((p) => {
-    const anterior = !p.codigo ? existentes.get(chave(p.org_id, p.cnpj)) : undefined;
-    return { ...p, nfse: porPasta.get(chave(p.org_id, p.ie)),
+    const anterior = !p.codigo ? existentes.get(chavePasta(p.org_id, p.cnpj)) : undefined;
+    return { ...p, nfse: porPasta.get(chavePasta(p.org_id, p.ie)),
       pasta_da_nfse: anterior && { codigo: anterior.codigo ?? "", apelido: anterior.apelido ?? "", nome: anterior.nome_pasta ?? "" } };
   });
 }

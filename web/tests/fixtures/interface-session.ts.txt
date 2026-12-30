@@ -95,9 +95,12 @@ export async function contexto() {
  }
  const testePastas = h.get("x-interface-pastas");
  if (testePastas) {
-   const casos = testePastas === "nfse" ? cenarioPastasNfse() : cenarioPastas();
+   const casos = testePastas === "nfse" ? cenarioPastasNfse() : testePastas === "monitor" ? cenarioPastasMonitor() : cenarioPastas();
    const visiveis = (linhas: any[]) => linhas.filter((x) => admin || x.org_id === perfil.org_id);
    const db = { ...interfaceDb, rpc: (nome: string, p: Record<string, any>) => {
+     if (nome === "xml_pastas_monitor_portal" || nome === "xml_monitor_pendencias_portal") {
+       return testePastas === "falha" ? falhaDeConsulta() : consulta(nome, visiveis((nome === "xml_pastas_monitor_portal" ? casos.monitor : casos.pendencias) ?? []));
+     }
      if (nome === "xml_pastas_nfse_portal") return testePastas === "falha" ? falhaDeConsulta() : consulta(nome, testePastas === "nfse" ? visiveis(casos.nfse) : []);
      if (nome === "xml_pastas_portal" || nome === "xml_conferencias_portal") {
        if (testePastas === "falha") return falhaDeConsulta();
@@ -316,7 +319,7 @@ function falhaDeConsulta() {
   return q;
 }
 // Spec 03, passo 5: pastas por empresa e notas em mais de uma versão. Dados fictícios.
-type CasosPastas = { pastas: any[]; conferencias: any[]; nfse: any[] };
+type CasosPastas = { pastas: any[]; conferencias: any[]; nfse: any[]; monitor?: any[]; pendencias?: any[]; entregas?: Record<string, any> };
 /** Os mesmos dados com a NFS-e na entrega nova: empresa só com NFS-e, código que não confere, ligação a desfazer e pasta que passa do CNPJ à IE. */
 function cenarioPastasNfse(): CasosPastas {
   const g = globalThis as unknown as { __pastasNfse?: CasosPastas };
@@ -331,6 +334,32 @@ function cenarioPastasNfse(): CasosPastas {
     linha(3, "Clínica Vale Verde", feita("3", "Clínica")), linha(4, "Gráfica Horizonte", feita("4", "Gráfica", { renomear_de: "4-Antiga" })),
     linha(5, "Transportes Litoral", { esperando: 1 }), linha(5, "Transportes Litoral", { ie: cnpj(705), ...feita("5", "Litoral") }),
   ], nfse: [nfse(1, { ie: cnpj(701), ligada: false }), nfse(2, { ie: cnpj(702), ligada: false, problema: "codigo", codigo: "22" }), nfse(3, { codigo: "33" }), nfse(4), nfse(5, { ie: cnpj(705) })] };
+}
+/** Spec 03, 7c-e: empresa que só tem monitor, notas que não entraram e "Entregar este mês". */
+function cenarioPastasMonitor(): CasosPastas {
+  const g = globalThis as unknown as { __pastasMonitor?: CasosPastas };
+  if (g.__pastasMonitor) return g.__pastasMonitor;
+  const base = structuredClone(cenarioPastas().pastas[0]);
+  const linha = (n: number, empresa: string, resto = {}) => ({ ...base, ie: cnpj(800 + n), cnpj: cnpj(800 + n), empresa, codigo_cadastro: String(n), codigo: null, apelido: null, nome_pasta: null,
+    renomear_de: "", entregue: false, esperando: 0, codigo_de: null, confirmada_nome: null, confirmada_em: null, ...resto });
+  const chave = (n: number) => `2611${cnpj(803)}65001${String(n).padStart(9, "0")}1234567890`.padStart(44, "24");
+  const falta = (n: number, empresa: string, motivo: string, resto = {}) => ({ org_id: "org-1", escritorio: orgs[0].nome, origem: "nfce_monitor", cnpj: cnpj(800 + n), empresa, competencia: "2026-11-01", motivo,
+    quantidade: 1, exemplos: [chave(n)], desde: "2026-12-27T12:00:00Z", inscricoes: [], ...resto });
+  return g.__pastasMonitor = { conferencias: [], nfse: [],
+    pastas: [linha(1, "Mercadinho Potiguar"), linha(2, "Posto Dunas"), linha(3, "Padaria Natal", { ie: "160108003", codigo: "3", apelido: "Padaria", nome_pasta: "3-Padaria" })],
+    monitor: [{ org_id: "org-1", cnpj: cnpj(801), codigos: ["1", "01"], completar: "" }, { org_id: "org-1", cnpj: cnpj(802), codigos: ["2"], completar: "Posto Dunas Ltda" }],
+    pendencias: [
+      falta(1, "Mercadinho Potiguar", "sem_pasta", { quantidade: 1250, exemplos: [chave(1), chave(2)] }), falta(1, "Mercadinho Potiguar", "conta_nao_fechou", { competencia: "2026-10-01" }),
+      falta(3, "Padaria Natal", "monitor_inscricao", { origem: "nfe_recebidas", quantidade: 2, exemplos: [`${chave(31)} 169999999`, chave(32)],
+        inscricoes: [{ ie: "160108003", pasta: "3-Padaria", indicada: false }, { ie: "160108004", pasta: null, indicada: false }] }),
+      falta(3, "Padaria Natal", "nao_abre"), falta(3, "Padaria Natal", "falhou", { exemplos: [] }),
+      falta(9, "", "falhou", { origem: "retirada", cnpj: "", exemplos: ["3-Padaria"] }),
+    ],
+    entregas: { nfe_recebidas: { situacao: "", pastas: ["3-Padaria"], sem_pasta: ["160108004"], pedidos: [] },
+      nfe_emitidas: { situacao: "pausada", pastas: ["3-Padaria"], sem_pasta: [], pedidos: [{ id: "p0", competencia: "2026-10-01", criado_em: "2026-12-20T12:00:00Z", pedido_nome: "Ana Fictícia", encerrado_em: "2026-12-20T12:30:00Z",
+        desfecho: "parou", entregues: 0, pendentes: 0, no_atf: 0, nao_voltaram: 0 }] },
+      nfce_monitor: { situacao: "", pastas: ["3-Padaria"], sem_pasta: [], pedidos: [{ id: "p1", competencia: "2026-11-01", criado_em: "2026-12-20T12:00:00Z", pedido_nome: "Ana Fictícia", encerrado_em: "2026-12-20T12:30:00Z",
+        desfecho: "atendido", entregues: 12, pendentes: 3, no_atf: 2, nao_voltaram: 1 }] } } };
 }
 function cenarioPastas(): CasosPastas {
   const g = globalThis as unknown as { __pastas?: CasosPastas };
@@ -375,6 +404,20 @@ function pastasRpc(casos: CasosPastas, admin: boolean, nome: string, p: Record<s
     const antigo = x.nome_pasta;
     Object.assign(x, { codigo: p.p_codigo, apelido: p.p_apelido, nome_pasta: `${p.p_codigo}-${p.p_apelido}`, renomear_de: x.entregue ? antigo : "",
       esperando: 0, codigo_de: null, codigo_de_removida: false, confirmada_nome: "Marina Oliveira", confirmada_em: "2026-12-28T13:00:00Z" });
+    return resposta("ok");
+  }
+  if (nome === "xml_monitor_indicar_pasta") {
+    if (!admin) return resposta(null, { code: "42501", message: "falha técnica" });
+    for (const i of (casos.pendencias ?? []).flatMap((e) => e.inscricoes)) i.indicada = i.ie === p.p_ie;
+    return resposta("ok");
+  }
+  if (nome === "xml_monitor_entrega") return resposta(casos.entregas?.[p.p_origem] ?? null);
+  if (nome === "xml_monitor_pedir") {
+    if (p.p_mes === "2026-01-01") return resposta(null, { code: "08006", message: "falha técnica" });
+    const e = casos.entregas?.[p.p_origem];
+    if (e.pedidos.some((x: any) => !x.desfecho && x.competencia === p.p_mes)) return resposta("ja_pedido");
+    e.pedidos.unshift({ id: `n${e.pedidos.length}`, competencia: p.p_mes, criado_em: "2026-12-30T12:00:00Z", pedido_nome: "Marina Oliveira",
+      ...(p.p_mes === "2026-02-01" ? { encerrado_em: new Date().toISOString(), desfecho: "atendido" } : { encerrado_em: null, desfecho: "" }), entregues: 0, pendentes: 0, no_atf: 0, nao_voltaram: 0 });
     return resposta("ok");
   }
   if (nome === "xml_pasta_desligar_nfse") {
