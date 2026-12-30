@@ -116,6 +116,11 @@ def test_evento_sozinho_so_vira_entrada_quando_se_sabe_de_quem_e_a_resposta():
     so_saida = arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_saida"])
     assert arquivos.distribuir(ev, [so_saida], da_empresa=True) == ({}, ev), "a consulta de saída não traz nota recebida"
     assert arquivos.distribuir(ev, [um], da_empresa=True) == ({(IE_EMPRESA, "nfe_entrada"): ev}, [])
+    propria = [("e.xml", evento(EMPRESA, arquivos.ler_xml(saida(1, 1.0)).chave))]
+    assert arquivos.distribuir(propria, [um], da_empresa=True) == ({}, propria), "de nota que ela mesma emitiu, não é entrada"
+    k = arquivos.ler_xml(entrada(1, 1.0)).chave
+    nfce = [("e.xml", evento(OUTRA, k[:20] + "65" + k[22:]))]
+    assert arquivos.distribuir(nfce, [um], da_empresa=True) == ({}, nfce), "cancelamento de NFC-e não é de NF-e de entrada"
     de_fora = [("n.xml", nfe(OUTRA, OUTRA, 9)), ("e.xml", evento(OUTRA, arquivos.ler_xml(nfe(OUTRA, OUTRA, 9)).chave))]
     assert arquivos.distribuir(de_fora, [um], da_empresa=True) == ({}, de_fora), "o evento segue a nota, que é de terceiro"
 
@@ -129,6 +134,25 @@ def test_o_pedido_que_traz_a_nota_leva_o_evento_que_ja_estava_guardado(tmp_path,
         do_1, do_5 = (arquivos.salvar_originais([("e.xml", e)], empresa, alvo, tipo, MES)["guardados"] for e in eventos)
         r = arquivos.salvar_originais([("n.zip", z(fazer(1, 1.0), fazer(2, 2.0)))], empresa, alvo, tipo, MES)
         assert len(r["guardados"]) == 2 and do_1[0] in r["guardados"] and do_5[0] not in r["guardados"]
+
+
+def test_pedido_novo_nao_leva_o_arquivo_antigo_que_tem_a_mesma_nota(tmp_path):
+    alvo = arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_entrada"])
+    with abrir_empresa(tmp_path, CTX) as empresa:
+        antigo = arquivos.salvar_originais([("a.zip", z(entrada(1, 1.0), entrada(3, 3.0)))], empresa, alvo, "nfe_entrada", MES)["guardados"]
+        novo = arquivos.salvar_originais([("n.zip", z(entrada(1, 1.0), entrada(2, 2.0)))], empresa, alvo, "nfe_entrada", MES)["guardados"]
+    assert len(antigo) == len(novo) == 1 and antigo != novo
+
+
+def test_nota_cancelada_nao_volta_a_contar_quando_a_lotivisse_escolhe_a_versao(tmp_path):
+    """As duas versões estão só em conferência; o cancelamento está sozinho na pasta da empresa."""
+    alvo, v1, v2 = arquivos.Alvo(IE_EMPRESA, EMPRESA, ["nfe_entrada"]), entrada(1, 111.11), entrada(1, 99.0)
+    chave = arquivos.ler_xml(v1).chave
+    with abrir_empresa(tmp_path, CTX) as empresa:
+        r = arquivos.salvar_originais([("e.xml", evento(OUTRA, chave))], empresa, alvo, "nfe_entrada", MES,
+                                      versoes_a_conferir=[("1.xml", v1), ("2.xml", v2)],
+                                      ja_decididas=lambda d: {c: (arquivos.ler_xml(v1), v1) for c in d})
+    assert (r["notas"], r["valor"]) == (0, 0.0), r
 
 
 COM_IE = f"Tarefa executada. Inscrição Estadual: {IE_EMPRESA}"
@@ -314,6 +338,22 @@ def test_cancelamento_que_so_chega_na_releitura_de_empresa_ja_terminada_fica_par
     assert [p.read_bytes() for p in conferir.rglob("*.xml")] == [ev]
 
 
+def test_cancelamento_repetido_de_empresa_ja_terminada_nao_vai_para_conferencia(cfg, monkeypatch):
+    outra_ie, outra = "160999995", "11444777000161"
+    notas_b = [nfe(CLIENTE, outra, n, valor=v, ie_dest=outra_ie) for n, v in ((11, 30), (12, 7))]
+    ev = evento(CLIENTE, arquivos.ler_xml(notas_b[0]).chave)
+    caixa, atualizacoes = CaixaSimulada(cfg), {}
+    robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
+    caixa.ao_consultar = lambda: len(caixa.consultas) == 2 and caixa.publicar("b", [("b.zip", z(*notas_b, ev))], texto=f"Inscrição Estadual: {outra_ie}")
+    base = {"tipos": ["nfe_entrada"]}
+    robo.processar([{**linha("A", ORG_A, **base), "cnpj": DONO}, {**linha("B", ORG_A, **base), "ie": outra_ie, "cnpj": outra}])
+    caixa.publicar("e", [("e.xml", ev)], texto=SEM_DONO)
+    caixa.publicar("a", [_mensagens("nfe_entrada")[1][0]], texto=COM_IE)
+    robo._repescar()
+    assert atualizacoes["B"]["detalhes"]["nfe_entrada"]["valor"] == 7.0 and atualizacoes["A"]["status"] == "concluido"
+    assert not list((Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS / "_nao_identificados").rglob("*.xml"))
+
+
 def test_trava_ocupada_ao_guardar_o_cancelamento_espera_a_releitura(cfg, monkeypatch):
     original, recusas = robo_xml.Executor._salvar_originais, []
 
@@ -327,3 +367,31 @@ def test_trava_ocupada_ao_guardar_o_cancelamento_espera_a_releitura(cfg, monkeyp
     tarefa, na_empresa, _ = _pela_caixa(cfg, monkeypatch, "nfe_entrada", [ev], [notas])
     assert recusas and tarefa["status"] == "concluido" and tarefa["detalhes"]["nfe_entrada"]["valor"] == 50.0, tarefa
     assert na_empresa == [False, False, True]
+
+
+def test_cancelamento_em_mensagem_com_anexo_que_nao_baixou_vai_para_conferencia(cfg, monkeypatch):
+    """O anexo que faltou pode ser justamente o das notas: a mensagem não é tomada como só cancelamento."""
+    (ev, texto), _ = _mensagens("nfe_entrada")
+    caixa, atualizacoes = CaixaSimulada(cfg), {}
+    robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
+    caixa.ao_consultar = lambda: caixa.publicar("m0", [ev], texto=texto, faltou_anexo=True)
+    robo.processar([{**linha("A", ORG_A, tipos=["nfe_entrada"]), "cnpj": DONO}])
+    with pytest.raises(SystemExit):
+        robo._repescar()
+    pasta = Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS
+    assert atualizacoes["A"]["status"] == "erro"
+    assert [p for p in pasta.rglob("*.xml")] == [p for p in (pasta / "_nao_identificados").rglob("*.xml")] != []
+
+
+def test_cancelamento_que_serve_a_duas_inscricoes_do_mesmo_cnpj_nao_vai_para_nenhuma(cfg, monkeypatch):
+    (ev, _), _ = _mensagens("nfe_saida")
+    caixa, atualizacoes = CaixaSimulada(cfg), {}
+    robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
+    caixa.ao_consultar = lambda: len(caixa.consultas) == 2 and caixa.publicar("m0", [ev], texto=SEM_DONO)
+    base = {**linha("A", ORG_A, tipos=["nfe_saida"]), "cnpj": DONO}
+    robo.processar([base, {**linha("B", ORG_A, tipos=["nfe_saida"]), "cnpj": DONO, "ie": "160999995", "codigo": "8"}])
+    with pytest.raises(SystemExit):
+        robo._repescar()
+    pasta = Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS
+    assert [t["status"] for t in atualizacoes.values()] == ["erro", "erro"]
+    assert [p for p in pasta.rglob("*.xml")] == [p for p in (pasta / "_nao_identificados").rglob("*.xml")] != []

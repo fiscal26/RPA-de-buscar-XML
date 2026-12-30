@@ -851,7 +851,7 @@ def salvar_originais(brutos: list[tuple[str, bytes]], pasta_validada: Path, alvo
     for nome, dados in versoes_a_conferir:
         lidos, _ = inspecionar_anexo(dados, nome)
         suspeitos.extend(lidos)
-    suspeitos = distribuir(suspeitos, [alvo], da_empresa=True)[0].get((alvo.ie, tipo), []) if suspeitos else []
+    suspeitos = distribuir(suspeitos, [alvo])[0].get((alvo.ie, tipo), []) if suspeitos else []
     canceladas: set[str] = set()
     legado = _versoes_legadas(pasta_mes, nome_tipo, alvo, tipo, competencia)
     # As respostas conflitantes confirmam chaves em conferência. Suas outras notas

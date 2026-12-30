@@ -98,6 +98,17 @@ def test_falha_no_meio_nao_muda_nada(banco):
     assert banco.tudo() == v1
 
 
+def test_falha_no_fim_depois_de_recriar_as_tabelas_nao_muda_nada(banco):
+    """Aqui o que havia já foi apagado e as tabelas da cópia já voltaram: falta só a função que as regras de acesso usam."""
+    copia = banco.copiar()
+    _atualizar(banco)
+    banco.dono("drop function auth.uid() cascade")
+    v1 = banco.tudo()
+    codigo, saida = banco.rodar("voltar", copia)
+    assert codigo == 1 and "auth.uid() does not exist" in saida and "continua como estava" in saida, saida
+    assert banco.tudo() == v1
+
+
 def test_contas_e_suspensoes_mudadas_depois_da_copia(banco):
     """Conta apagada não impede a volta. O que a volta desfaz em suspensão e acesso é dito, para refazer antes de religar o robô."""
     u = {n: f"00000000-0000-4000-8000-0000000000b{i}" for i, n in enumerate(("apagada", "desligada", "rebaixada", "nova"))}
@@ -167,7 +178,7 @@ def test_copia_cortada_pelo_disco_cheio_nao_e_guardada(banco, tmp_path):
     falso.parent.mkdir()
     falso.write_text(f"""#!/bin/sh
 {PG}/pg_dump "$@" || exit 1
-for a in "$@"; do case "$a" in --file=*) truncate -s -3000 "${{a#--file=}}";; esac; done
+for a in "$@"; do case "$a" in --file=*) truncate -s -300 "${{a#--file=}}";; esac; done
 """)
     falso.chmod(0o755)
     banco.env["PATH"] = f"{falso.parent}:{banco.env['PATH']}"
@@ -175,13 +186,15 @@ for a in "$@"; do case "$a" in --file=*) truncate -s -3000 "${{a#--file=}}";; es
     assert codigo == 1 and "incompleta" in saida and not list(banco.pasta.iterdir()), saida
 
 
-@pytest.mark.parametrize("defeito", ["cortada", "de outra coisa", "vazia"])
+@pytest.mark.parametrize("defeito", ["cortada", "de outra coisa", "de outro banco", "vazia"])
 def test_copia_ruim_e_recusada_antes_de_mexer(banco, defeito):
     copia = banco.copiar()
     antes = banco.tudo()
-    copia.write_bytes({"cortada": copia.read_bytes()[:-4000], "de outra coisa": b"PK outro arquivo", "vazia": b""}[defeito])
+    outro = subprocess.run([str(PG / "pg_dump"), "--format=custom", "--schema=auth"], env=banco.env, capture_output=True, timeout=60).stdout
+    copia.write_bytes({"cortada": copia.read_bytes()[:-300], "de outra coisa": b"PK outro arquivo", "de outro banco": outro, "vazia": b""}[defeito])
     codigo, saida = banco.rodar("voltar", copia)
-    assert codigo == 1 and "ERRO" in saida, saida
+    motivo = "não achei a cópia" if defeito == "vazia" else "não abre ou não é do portal" if defeito != "cortada" else "cópia"
+    assert codigo == 1 and "ERRO" in saida and motivo in saida, saida
     assert banco.tudo() == antes
 
 

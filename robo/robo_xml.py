@@ -527,8 +527,8 @@ class Executor:
             if not datas and not any(intervalo[0][:7] <= mes <= intervalo[1][:7] for mes in meses):
                 return RespostaATF.OUTRA_CONSULTA, set()  # só cancelamento, de nota de outro mês
             alvos_mensagem = [arquivos.Alvo(ie, por_ie[ie].cnpj, [tipo]) for ie, tipo in candidatas]
-            # a mensagem que diz a inscrição e só serve a uma consulta é da empresa, mesmo que traga só o evento
-            identificados, _ = arquivos.distribuir(xmls, alvos_mensagem, da_empresa=bool(documento) and len(candidatas) == 1)
+            # a mensagem que diz a inscrição é da empresa, mesmo que traga só o evento
+            identificados, _ = arquivos.distribuir(xmls, alvos_mensagem, da_empresa=bool(documento))
             chaves = set(identificados)
             if not datas:
                 return RespostaATF.SO_EVENTOS, chaves
@@ -580,6 +580,7 @@ class Executor:
             ies_pendentes.update(ie for (ie, _), anexos in p.recolha.respostas.items() if not anexos)
             trabalhos = [t for t in p.trabalhos if t.ie in ies_pendentes]
             eventos_antes, _ = self._eventos_por_consulta(p.recolha)
+            respostas_antes = {consulta: list(anexos) for consulta, anexos in p.recolha.respostas.items()}
             if faltam and not parou:
                 log.info("Última leitura de Minhas Mensagens para o login %s (faltam %s)", t0.login, sorted(faltam))
                 try:
@@ -596,10 +597,13 @@ class Executor:
                     log.exception("   falha inesperada na última leitura das mensagens")
             try:
                 por_destino = self._salvar_recolha(p.trabalhos, p.alvos, p.recolha, salvar_empresas=False)
+                eventos, _ = self._eventos_por_consulta(p.recolha)
                 for t in p.trabalhos:  # a empresa que já terminou não é refeita: o cancelamento que só veio agora fica para conferência
-                    tardios = [anexo for (ie, tipo), anexos in self._eventos_por_consulta(p.recolha)[0].items()
-                               if ie == t.ie and ie not in ies_pendentes
-                               for anexo in anexos if anexo not in eventos_antes.get((ie, tipo), [])]
+                    tardios = []
+                    for consulta, anexos in eventos.items():
+                        if consulta[0] == t.ie and t.ie not in ies_pendentes:
+                            tinha = self._xmls([*respostas_antes.get(consulta, []), *eventos_antes.get(consulta, [])])
+                            tardios += [anexo for anexo in anexos if not self._xmls([anexo]) <= tinha]
                     if tardios:
                         log.warning("   ATENÇÃO: %s já tinha terminado quando chegou cancelamento ou carta de correção de nota dela. "
                                     "Peça a competência de novo e confira %s", t.nome, self._area(t, "_nao_identificados"))
@@ -629,6 +633,10 @@ class Executor:
         # Uma tentativa vencida com documentos baixados ainda exige conferência. Quando alguém suspendeu o escritório
         # ou cancelou, e tudo o que foi pedido já chegou, nada mais virá: presa, a caixa bloquearia o login de vez.
         return not any(t.reserva_perdida and not t.parada_decidida and t.ie in ies_enviadas for t in trabalhos)
+
+    @staticmethod
+    def _xmls(anexos) -> set[bytes]:
+        return {xml for nome, dados in anexos for _, xml in arquivos.inspecionar_anexo(dados, nome)[0]}
 
     @staticmethod
     def _eventos_por_consulta(recolha: Recolha):
