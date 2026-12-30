@@ -14,7 +14,7 @@ for (const ext of ['.ts', '.tsx']) {
   }).outputText, file);
 }
 
-let db, sessao, cabecalhos, correio, brevo, agora;
+let db, sessao, cabecalhos, correio, brevo, agora, recusar, doSupabase;
 const linhas = (tabela) => (db[tabela] ??= []);
 /** O pedaço do PostgREST que estas telas usam. */
 function de(tabela) {
@@ -23,12 +23,14 @@ function de(tabela) {
   const fim = () => {
     const passa = (l) => filtros.every((f) => f(l));
     if (acao === 'inserir') {
+      if (recusar === tabela) return { data: null, error: { message: 'recusado' } };
       const novos = [dados].flat().map((d) => ({ id: d.id ?? `id-${linhas(tabela).length + 1}`, criado_em: new Date(agora).toISOString(), ...d }));
       linhas(tabela).push(...novos);
       return { data: novos, error: null };
     }
     if (acao === 'apagar') { db[tabela] = linhas(tabela).filter((l) => !passa(l)); return { data: null, error: null }; }
     const achadas = linhas(tabela).filter(passa);
+    if (contar && recusar === tabela) return { count: null, error: { message: 'relation does not exist' } };
     return contar ? { count: achadas.length, error: null } : { data: achadas, error: null };
   };
   const q = {
@@ -68,6 +70,7 @@ const publico = { auth: {
     logado = linhas('fichas').splice(i, 1)[0].email;  // vale uma vez
     return { error: null };
   },
+  resetPasswordForEmail: async (email, { redirectTo }) => { doSupabase.push([email, redirectTo]); return { error: null }; },
   exchangeCodeForSession: async () => ({ error: { message: 'invalid' } }),
   signInWithPassword: async ({ email, password }) => {
     const ok = contas().some((c) => c.email === email && c.senha === password);
@@ -103,6 +106,7 @@ const { pedirLink } = require('../app/esqueci-senha/actions.ts');
 const { entrar } = require('../app/login/actions.ts');
 const { salvarSenhaNova } = require('../app/redefinir-senha/actions.ts');
 const { criarPessoa } = require('../app/painel/equipe/actions.ts');
+const { trocarMinhaSenha } = require('../app/painel/perfil/actions.ts');
 const { GET } = require('../app/auth/confirmar/route.ts');
 
 const form = (dados) => { const f = new FormData(); for (const [k, v] of Object.entries(dados)) f.set(k, v); return f; };
@@ -111,7 +115,7 @@ const abrir = (endereco) => { const nextUrl = new URL(endereco); nextUrl.clone =
 const indoPara = async (f) => { try { return await f(); } catch (e) { if (!e.para) throw e; return e.para; } };
 
 beforeEach((t) => {
-  db = {}; correio = []; logado = undefined; agora = Date.parse('2026-12-30T12:00:00Z');
+  db = {}; correio = []; recusar = undefined; doSupabase = []; logado = undefined; agora = Date.parse('2026-12-30T12:00:00Z');
   brevo = () => new Response('{}', { status: 201 });
   cabecalhos = { host: 'xml.exemplo.com.br', 'x-real-ip': '10.0.0.1' };
   sessao = { admin: false, perfil: { id: 'g', papel: 'gestor', org_id: 'org-1' } };
@@ -234,4 +238,59 @@ test('senha nova recusada: a pessoa entende o motivo, sem texto técnico', async
   assert.match((await salvar('12345678')).erro, /fácil de descobrir/);
   logado = undefined;
   assert.deepEqual(await salvar('senha-nova-1'), { erro: 'O link expirou. Volte ao login e use "Esqueci minha senha" para receber outro.' });
+});
+
+test('se o perfil não é gravado, a conta criada é desfeita e o convite pode ser repetido', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  recusar = 'perfis';
+  assert.deepEqual(await convidar(), { erro: 'Não consegui criar o acesso agora. Tente de novo em alguns minutos.' });
+  assert.equal(contas().length, 0);
+  assert.equal(correio.length, 0);
+  recusar = undefined;
+  assert.ok((await convidar()).ok);
+});
+
+test('trocar a própria senha exige a atual', async () => {
+  await convidar();
+  contas()[0].senha = 'senha-atual';
+  sessao = { supabase: publico, perfil: { id: contas()[0].id, email: 'ana@exemplo.com.br' } };
+  logado = 'ana@exemplo.com.br';
+  const trocar = (atual) => trocarMinhaSenha(undefined, form({ atual, nova: 'senha-nova-1', repetida: 'senha-nova-1' }));
+  assert.deepEqual(await trocar('chute'), { erro: 'A senha atual não confere.' });
+  assert.equal(contas()[0].senha, 'senha-atual');
+  assert.ok((await trocar('senha-atual')).ok);
+  assert.equal(contas()[0].senha, 'senha-nova-1');
+});
+
+test('criada a senha pelo link, a sessão do link termina', async () => {
+  await convidar();
+  await abrir(link());
+  await indoPara(() => salvarSenhaNova(undefined, form({ nova: 'senha-da-ana', repetida: 'senha-da-ana' })));
+  assert.equal(logado, undefined);
+});
+
+test('sem a Brevo: o convite exige senha provisória de 8 letras e a recuperação vai pelo e-mail do Supabase', async () => {
+  delete process.env.BREVO_API_KEY;
+  assert.match((await convidar()).erro, /senha provisória/);
+  const com = (senha) => criarPessoa(undefined, form({ nome: 'Ana Souza', email: 'ana@exemplo.com.br', senha }));
+  assert.match((await com('curta')).erro, /8 caracteres/);
+  assert.match((await com('provisoria-1')).ok, /já pode entrar/);
+  await pedirLink(undefined, form({ email: 'ana@exemplo.com.br' }));
+  assert.deepEqual(doSupabase, [['ana@exemplo.com.br', 'https://xml.exemplo.com.br/auth/confirmar?proximo=/redefinir-senha']]);
+  assert.equal(correio.length, 0);
+});
+
+test('chave da Brevo quebrada: nem a tela nem o registro mostram a chave', async (t) => {
+  const registro = t.mock.method(console, 'error', () => {});
+  t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('Headers.append: "chave-ficticia" is an invalid header value.'); });
+  const { ok } = await convidar();
+  assert.match(ok, /o e-mail não foi enviado/);
+  assert.ok(!(ok + JSON.stringify(registro.mock.calls.map((c) => c.arguments))).includes('chave-ficticia'));
+});
+
+test('sem a tabela do freio, ninguém fica preso para fora', async () => {
+  await convidar();
+  contas()[0].senha = 'senha-da-ana';
+  recusar = 'xml_tentativas';
+  assert.equal(await indoPara(() => entrar(undefined, form({ email: 'ana@exemplo.com.br', senha: 'senha-da-ana' }))), '/painel');
 });

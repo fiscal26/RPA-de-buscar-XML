@@ -86,7 +86,7 @@ awk '/^ALTER TABLE ONLY public\./ { tabela = $4 }
      match($0, /FOREIGN KEY \([a-z_0-9]+\) REFERENCES (auth\.users|public\.perfis)\(id\)/) {
        split(substr($0, RSTART, RLENGTH), p, /[()]/); coluna = p[2]; de = p[3]; sub(/ REFERENCES /, "", de)
        falta = " where x." coluna " is not null and not exists (select 1 from " de " u where u.id = x." coluna ");"
-       if (/ON DELETE CASCADE/) print "1 delete from " tabela " x" falta; else print "2 update " tabela " x set " coluna " = null" falta
+       if (/ON DELETE CASCADE/) print (tabela == "public.perfis" ? 0 : 1) " delete from " tabela " x" falta; else print "2 update " tabela " x set " coluna " = null" falta
      }' "$TMP/post-data.sql" | sort -s -k1,1 | cut -d' ' -f2- > "$TMP/contas.sql"
 grep -q '^delete from public.perfis ' "$TMP/contas.sql" || falha "não entendi as chaves da cópia. Nada foi alterado."
 guardar antes-da-volta
@@ -99,7 +99,7 @@ set client_min_messages = warning;
 create temp table orgs_v1 as select id, nome, ativo from public.organizacoes;
 create temp table perfis_v1 as select id, email, papel::text as papel, ativo from public.perfis;
 do $$
-declare r record;
+declare r record; comando text;
 begin
   -- Sem as permissões automáticas enquanto recria: a cópia só lista as que cada objeto tem, e não retira as que o Supabase daria a mais.
   -- Sem isto, funções internas voltariam abertas para quem não está logado.
@@ -109,22 +109,29 @@ begin
             where d.defaclnamespace = 'public'::regnamespace and d.defaclrole = current_user::regrole and a.grantee <> d.defaclrole group by 1, 2 loop
     execute format('alter default privileges in schema public revoke all on %s from %s', r.tipo, r.papel);
   end loop;
-  for r in select c.oid::regclass as nome, c.relkind from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm')
-              and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') loop
-    if to_regclass(r.nome::text) is not null then
-      execute format('drop %s %s cascade', case r.relkind when 'v' then 'view' when 'm' then 'materialized view' else 'table' end, r.nome);
-    end if;
+  -- Cada lista é montada inteira antes de apagar: o que some junto com outro (visão com a tabela dela) ficaria sem nome no meio.
+  foreach comando in array array(
+      select format('drop %s if exists %s cascade', case c.relkind when 'v' then 'view' when 'm' then 'materialized view' else 'table' end, c.oid::regclass)
+        from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm')
+         and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')) loop
+    execute comando;
   end loop;
-  for r in select p.oid::regprocedure as nome from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prorettype <> 'event_trigger'::regtype
-              and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e') loop
-    execute format('drop routine if exists %s cascade', r.nome);
+  foreach comando in array array(
+      select format('drop routine if exists %s cascade', p.oid::regprocedure)
+        from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prorettype <> 'event_trigger'::regtype
+         and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')) loop
+    execute comando;
   end loop;
-  for r in select c.oid::regclass as nome from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'S' loop
-    execute format('drop sequence if exists %s cascade', r.nome);
+  foreach comando in array array(
+      select format('drop sequence if exists %s cascade', c.oid::regclass)
+        from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'S') loop
+    execute comando;
   end loop;
-  for r in select t.oid::regtype as nome from pg_type t where t.typnamespace = 'public'::regnamespace and t.typtype in ('e', 'd')
-              and not exists (select 1 from pg_depend d where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e') loop
-    execute format('drop type if exists %s cascade', r.nome);
+  foreach comando in array array(
+      select format('drop type if exists %s cascade', t.oid::regtype)
+        from pg_type t where t.typnamespace = 'public'::regnamespace and t.typtype in ('e', 'd')
+         and not exists (select 1 from pg_depend d where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e')) loop
+    execute comando;
   end loop;
 end $$;
 SQL

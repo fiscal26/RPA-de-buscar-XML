@@ -136,6 +136,21 @@ def test_a_v1_volta_pela_copia_de_seguranca_mesmo_com_conta_apagada_no_intervalo
     assert [li for li in v1 if dono not in li] == [li for li in banco.tudo() if li != "1\t\\N"]
 
 
+def test_visao_e_tabela_que_dependem_de_contas_nao_impedem_a_volta(banco):
+    """Uma visão some junto com a tabela dela; uma tabela com nome anterior a `perfis` só se limpa depois dele."""
+    dono = "00000000-0000-4000-8000-0000000000d1"
+    banco.sql(f"""insert into auth.users(id) values('{dono}'); insert into perfis(id,org_id,email) values('{dono}','{A}','dono@x');
+      create table a_do_perfil(id int, dono uuid not null references perfis(id) on delete cascade); insert into a_do_perfil values(1,'{dono}');
+      create view a_visao as select id from xml_agendamentos; create view z_visao as select id from a_visao;""")
+    copia = banco.copiar()
+    antes = banco.tudo()
+    assert banco.rodar("voltar", copia)[0] == 0 and banco.tudo() == antes
+    banco.sql(f"delete from auth.users where id='{dono}'")
+    codigo, saida = banco.rodar("voltar", copia)
+    assert codigo == 0, saida
+    assert banco.sql("select count(*) from a_do_perfil") == "0" and banco.sql("select count(*) from z_visao") != ""
+
+
 def test_gatilho_de_evento_do_supabase_continua(banco):
     banco.dono("""create function public.ligar_rls() returns event_trigger language plpgsql as 'begin end';
       create event trigger ensure_rls on ddl_command_end execute function public.ligar_rls();""")

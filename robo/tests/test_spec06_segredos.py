@@ -5,6 +5,8 @@ import traceback
 import pytest
 import requests
 
+import config
+import meudanfe
 import nfce_rn_consulta
 import robo_xml
 
@@ -44,7 +46,9 @@ def test_queda_do_2captcha_nao_mostra_a_chave_no_monitor_nem_no_registro(caplog,
     with pytest.raises(RuntimeError, match="sem contato com o 2Captcha") as e:
         _captcha(cai_em).resolver(b"imagem")
     assert CHAVE not in "".join(traceback.format_exception(e.value)) + caplog.text
-    assert _captcha(cai_em).errou() is None
+    captcha = _captcha("res.php")
+    captcha.ultimo_id = "77"
+    assert captcha.errou() is None, "avisar o erro do captcha é um favor: sem rede, segue"
 
 
 def test_queda_ao_ver_o_saldo_nao_mostra_a_chave_no_painel():
@@ -55,3 +59,14 @@ def test_queda_ao_ver_o_saldo_nao_mostra_a_chave_no_painel():
             avisos.append(a)
     robo_xml.registrar_saldos(Portal(), {"monitor_nfce": {"doiscaptcha_chave": CHAVE}}, doiscaptcha=lambda chave: _captcha())
     assert avisos and CHAVE not in repr(avisos) and "sem contato com o 2Captcha" in repr(avisos)
+
+
+def test_chave_quebrada_no_meio_e_recusada_sem_aparecer(tmp_path, monkeypatch):
+    with pytest.raises(meudanfe.ErroMeuDanfe, match="quebra de linha") as e:
+        meudanfe.ClienteMeuDanfe("CHAVE\nFICTICIA")._pedir("get", "x")
+    assert "FICTICIA" not in str(e.value) and e.value.interromper
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "CHAVE\nFICTICIA")
+    monkeypatch.setattr(config, "ARQUIVO_CONFIG", tmp_path / "config.json")
+    with pytest.raises(config.ConfigInvalida, match="quebra de linha") as e:
+        config.carregar(preparar_pastas=False)
+    assert "FICTICIA" not in str(e.value)

@@ -220,7 +220,7 @@ Os arquivos já baixados continuam no servidor e no Drive. Antes de apagar, o pr
 
 **Para subir à V1 de novo,** repita a Parte 1 inteira, com uma cópia nova e três diferenças. Não as antecipe: até o robô antigo parar, elas fariam a V1 rodar no banco antigo, ou o envio antigo mandar o que está bloqueado.
 
-- **No passo 7,** em vez de publicar, desfaça o *rollback* na Vercel. Sem isso, os próximos merges também não vão ao ar.
+- **No passo 7,** publique a versão corrigida. Se a volta não foi por defeito da V1, basta desfazer o *rollback* na Vercel. Enquanto o *rollback* estiver valendo, os próximos merges não vão ao ar sozinhos: confira na Vercel qual publicação está em produção.
 - **Logo antes do passo 8,** volte o código ao ramo principal:
 
   ```bash
