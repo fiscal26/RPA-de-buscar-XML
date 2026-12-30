@@ -288,6 +288,9 @@ test("a nota do monitor muda de inscrição só depois de o ATF a entregar na ou
   await assert.rejects(monitor([{ sai: (await linhas())["1.xml"].id, motivo: "cancelada" }], []), /já entregue/, "o motivo precisa ser o certo");
   await db.exec(`update xml_empresas set cnpj='99888777000166' where ie='${IE_2}'`);
   await assert.rejects(sai(), /já entregue/, "a outra pasta é de outra empresa");
+  await db.exec(`update xml_empresas set cnpj='${CNPJ}', org_id='${B}' where ie='${IE_2}'; update xml_pastas_entrega set org_id='${B}' where id='${PASTA_2}'`);
+  assert.deepEqual([(await ler()).em_outra, await retirar()], [{}, []], "o mesmo CNPJ em outro escritório não conta");
+  await db.exec(`update xml_empresas set org_id='${A}' where ie='${IE_2}'; update xml_pastas_entrega set org_id='${A}' where id='${PASTA_2}'`);
   await db.exec(`update xml_empresas set cnpj='${CNPJ}'`);
   assert.deepEqual((await ler()).em_outra, { [chave(1)]: "8-Filial" });
   assert.deepEqual(await retirar(), [IE]);
@@ -375,6 +378,7 @@ test("onde há nota a retirar: solta, dentro de ZIP sem aviso e avisada ainda se
   await convergir();
   const [primeiro] = await meses();
   assert.equal(primeiro.m, MES);
+  await db.exec(`update organizacoes set ativo=false where id='${A}'`); assert.deepEqual(await meses(), [], "escritório suspenso"); await db.exec(`update organizacoes set ativo=true where id='${A}'`);
   assert.deepEqual(await retirar(), []);
   await nota("nfe_recebidas", 3, { situacao: "cancelada" });
   assert.notEqual((await meses())[0].c, primeiro.c, "cancelamento novo muda o carimbo");
@@ -384,7 +388,9 @@ test("onde há nota a retirar: solta, dentro de ZIP sem aviso e avisada ainda se
   await nota("nfe_recebidas", 1, { situacao: "cancelada" });
   assert.deepEqual(await retirar(), [IE, IE_2]);
   const ficam = Object.values(await linhas()).map((a) => ({ id: a.id })), avisos = { monitor: { canceladas: [chave(1)] } };
+  const sem = (await meses())[0].c;
   assert.equal(await monitor(ficam, [], { avisos }), true);
+  assert.notEqual((await meses())[0].c, sem, "o que muda na pasta muda o carimbo");
   assert.deepEqual(await retirar(), [IE, IE_2], "avisada, mas o XML ainda não está em Canceladas");
   const canceladas = arquivo(`${chave(1)}.xml`, [], { subpasta: "Canceladas", itens: [{ id: `doc:Canceladas/${chave(1)}.xml` }] });
   assert.equal(await monitor([canceladas], [], { mes: CONSULTA }), true);
@@ -405,6 +411,9 @@ test("as pendências do monitor: o motivo que não volta foi resolvido, e a data
   assert.deepEqual([antes.motivo, antes.q, antes.e.length], ["sem_pasta", 30, 20]);
   assert.equal(await gravar({ sem_pasta: { quantidade: 29, exemplos: ["1"] } }), true);
   assert.deepEqual(await ver(), [{ motivo: "sem_pasta", q: 29, e: ["1"], d: antes.d }]);
+  await db.exec(`insert into xml_monitor_pendencias(org_id,origem,cnpj,competencia,motivo,quantidade) values('${A}','nfe_recebidas','${CNPJ}','2026-10-01','nao_abre',1)`);
+  assert.equal(await gravar({ sem_pasta: { quantidade: 29, exemplos: ["1"] } }), true); assert.equal((await ver()).length, 2, "a de outro mês não se mexe");
+  await db.exec("delete from xml_monitor_pendencias where competencia='2026-10-01'");
   assert.equal(await gravar({}, TAREFA), false);
   await assert.rejects(gravar([]), /inválidas/); await assert.rejects(gravar({ outro: { quantidade: 1, exemplos: [] } }));
   assert.equal((await ver()).length, 1);
@@ -514,6 +523,9 @@ test("o mês antigo pedido no ATF abre só para a inscrição pedida e só com p
   await terminou("tipos='{nfe_entrada}', concluido_em='2027-02-09T00:00:00Z'"); assert.deepEqual(await abertos(), [], "pedido anterior à ligação");
   await terminou("concluido_em='2027-02-11T00:00:00Z', status='erro'"); assert.deepEqual(await abertos(), []);
   await terminou("status='concluido'"); assert.deepEqual(await abertos(), [["nfe_recebidas", [IE]]]);
+  await db.exec(`insert into xml_empresas(org_id,ie,cnpj,nome) values('${B}','${IE}','99888777000166','Outra')`); await nota("nfe_recebidas", 7, { cnpj: "99888777000166" });
+  assert.deepEqual(await abertos(), [["nfe_recebidas", [IE]]], "a mesma inscrição noutro escritório não abre mês aqui");
+  await db.exec(`delete from xml_empresas where org_id='${B}' and ie='${IE}'`);
   await terminou("tipos='{nfe_saida,nfce}'"); assert.deepEqual(await abertos(), [["nfce_monitor", [IE]], ["nfe_emitidas", [IE]]]);
   await nota("nfe_recebidas", 2, { em: "2027-02-12T00:00:00Z" });
   await terminou("tipos='{nfe_entrada}'"); assert.deepEqual(await abertos(), [["nfe_recebidas", null]], "nota nova abre o mês inteiro");

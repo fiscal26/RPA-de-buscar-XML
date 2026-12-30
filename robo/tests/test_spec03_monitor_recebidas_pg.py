@@ -201,9 +201,10 @@ def test_nota_que_entra_na_tabela_so_depois_e_revista_mesmo_sem_mais_nada_mudar(
     m.salvar(rec(1))
     m.salvar(rec(2), registrar=False)
     m.passar(2)
-    leituras = m.lab.vigia.nomes.count("xml_monitor_ler")
+    leituras, buscas = m.lab.vigia.nomes.count("xml_monitor_ler"), m.lab.vigia.nomes.count("xml_monitor_retirar")
     m.passar(3)
     assert m.lab.vigia.nomes.count("xml_monitor_ler") == leituras, "nada mudou: não relê"
+    assert m.lab.vigia.nomes.count("xml_monitor_retirar") == buscas, "nem procura cancelada de novo"
     agora = time.monotonic()
     monkeypatch.setattr(publicador_monitor.time, "monotonic", lambda: agora + publicador_monitor.REVER + 1)
     m.passar()
@@ -235,6 +236,7 @@ def test_mes_antigo_pedido_no_atf_leva_so_as_da_inscricao_pedida(m):
     m.lab.sql(f"update xml_tarefas set status='concluido', concluido_em='2026-12-06T12:00:00Z', tipos='{{nfe_entrada}}' where id='{m.lab.tarefa['id']}'")
     m.passar()
     assert m.lab.notas() == Counter("1") and not m.arvore("Empresas/8-Filial/092026")
+    assert m.pendencias() == {}, "o que não foi pedido não é pendência"
 
 
 # ------------------------------------------------------------------------------------------------ junto com o ATF
@@ -281,6 +283,16 @@ def test_zip_perdido_segura_so_a_nota_que_o_desfaria(m):
     assert ch(1) in m.aviso(), "outro lote não apaga o aviso"
 
 
+def test_nota_presa_em_zip_perdido_continua_no_aviso_quando_o_lote_seguinte_e_de_outras(m, monkeypatch):
+    monkeypatch.setattr(publicador_monitor, "LOTE", 1)
+    m.lab.entregar(("a.zip", zipar(rec(1).replace(b"<cStat>100</cStat>", b""), rec(2))), servico="nfe_entrada")
+    next(m.lab.raiz.rglob("a.zip")).unlink()
+    m.lab.real.f[m.lab.real.achar("a.zip")]["dados"] = b"alterado pelo escritorio"
+    m.salvar(rec(1), rec(3), rec(4))
+    m.passar()
+    assert {f"{ch(3)}.xml", f"{ch(4)}.xml"} < set(m.lab.visivel()) and ch(1) in m.aviso()
+
+
 def test_duas_versoes_abrem_conferencia_e_a_escolhida_entra(m):
     m.lab.entregar(("a.zip", zipar(rec(1))), servico="nfe_entrada")
     m.salvar(rec(1, valor=300.0), rec(2))
@@ -297,9 +309,16 @@ def test_nota_em_conferencia_e_fora_da_pasta_nao_entra_pelo_monitor(m):
     m.lab.entregar(("a.zip", zipar(rec(1), rec(1, valor=300.0), rec(2))), servico="nfe_entrada")
     assert m.lab.notas() == Counter("2")
     m.salvar(rec(1))
+    m.evento(1, cce(1))
     m.passar()
     assert m.lab.notas() == Counter("2") and m.anotadas() == {f"nota:{ch(1)}": "conferencia"}
+    assert not any("110110" in n for n in m.lab.visivel()), "a carta de correção espera a nota dela"
     quieto(m)
+    _escolher(m.lab, 0, ch(1))
+    m.lab.robo.retomar()
+    m.entrega._feitos.clear()  # passou a hora de rever o que esperava
+    m.passar()
+    assert m.lab.notas() == Counter("12") and f"{ch(1)}-110110-1.xml" in m.lab.visivel()
 
 
 def test_acervo_do_atf_ainda_nao_levado_vai_com_o_primeiro_pedido(m):
@@ -386,6 +405,15 @@ def test_zip_apagado_volta_do_original_sem_a_cancelada_quando_o_pedido_so_traz_p
     assert m.lab.notas() == Counter("23")
 
 
+def test_zip_apagado_e_perdido_no_servidor_nao_faz_falta_quando_so_a_cancelada_nao_veio(m):
+    m.lab.entregar(("a.zip", zipar(rec(1), rec(2), rec(3))), servico="nfe_entrada")
+    m.apagar("a.zip")
+    next(m.lab.raiz.rglob("a.zip")).unlink()
+    m.cancelar(1)
+    assert m.lab.entregar(("b.zip", zipar(rec(2), rec(3))), servico="nfe_entrada") == []
+    assert list(m.lab.visivel()) == ["b.zip"]
+
+
 def test_escolha_de_nota_que_foi_cancelada_nao_fica_tentando_para_sempre(m):
     m.lab.entregar(("a.xml", rec(1)), ("b.xml", rec(1, valor=300.0)), servico="nfe_entrada")
     m.lab.sql(f"update xml_pasta_conferencias set vale=versoes->1->>'versao' where item='nota:{ch(1)}'")
@@ -400,7 +428,27 @@ def test_xml_que_ja_diz_cancelada_fica_com_os_eventos_dela(m):
     m.cancelar(1)
     m.passar()
     assert sorted(m.lab.visivel()) == ["a.xml", "e.xml"] and not m.aviso()
+    m.salvar(rec(2))
+    m.passar()
+    assert sorted(m.lab.visivel()) == sorted(["a.xml", "e.xml", f"{ch(2)}.xml"]) and not m.aviso(), "nem quando a pasta muda por outra nota"
     quieto(m)
+
+
+def test_cancelada_com_duas_versoes_sai_e_o_aviso_deixa_de_pedir_a_escolha(m):
+    m.lab.entregar(("a.xml", rec(1)), servico="nfe_entrada")
+    m.lab.entregar(("b.xml", rec(1, valor=300.0)), servico="nfe_entrada")
+    assert "DUAS VERSÕES" in m.aviso()
+    m.cancelar(1)
+    m.passar()
+    assert not m.lab.notas() and ch(1) in m.aviso() and "DUAS VERSÕES" not in m.aviso()
+    quieto(m)
+
+
+def test_cancelada_que_veio_no_pedido_nao_conta_como_nota_que_deixou_de_vir(m):
+    m.lab.entregar(("a.zip", zipar(rec(1), rec(2))), servico="nfe_entrada")
+    m.cancelar(1)
+    m.lab.entregar(("b.zip", zipar(rec(1), rec(2), rec(3))), servico="nfe_entrada")
+    assert m.lab.notas() == Counter("123") and m.lab.sql("select ausentes from xml_pasta_meses where competencia='2026-09-01'") == "{}"
 
 
 def test_cancelada_do_zip_que_nao_existe_mais_no_servidor_nao_segura_as_outras(m):

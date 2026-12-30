@@ -504,7 +504,7 @@ class PublicadorPasta:
             apagados -= {a["id"] for a in publicadas if a.get("coleta") == tentativa}
             vistas_na_coleta = [lido for lido, _ in copias]
             em_conferencia = selecao.em_conflito([*todos, *vistas_na_coleta], abertas) | {i for i, c in abertas.items() if c.vale is None}
-            volta = {p: self._como_volta(mes, p, a, todos, abertas, em_conferencia, fora) for p, a in atuais.items() if a["id"] in apagados}
+            volta = {p: self._como_volta(mes, p, a, todos, abertas, em_conferencia) for p, a in atuais.items() if a["id"] in apagados}
             publicados = ()
             for p in atuais:
                 if volta.get(p) == "original" and any(fora(i.id) for i in p.itens):  # o ZIP não volta com a cancelada dentro: voltam as outras
@@ -762,12 +762,12 @@ class PublicadorPasta:
                 **({"substitui": antigo["id"]} if antigo else {})}
 
     def _como_volta(self, mes: _Mes, p: Publicado, a: dict, lidos: list[Lido], abertas: dict[str, Conferencia],
-                    em_conferencia: set[str], fora: Callable[[str], bool]) -> str:
+                    em_conferencia: set[str]) -> str:
         """De onde volta o arquivo que o escritório apagou: do pedido, se o traz por inteiro e sem dúvida; do original; ou de
         nenhum, quando o original não existe mais. Nesse caso volta só o que veio no pedido, e o resto conta como ausente."""
         if all(i.id not in em_conferencia and any(
                 i.id in lido.itens and selecao.comparar(i, lido.itens[i.id], abertas.get(i.id)) in ("igual", "melhor") for lido in lidos)
-               for i in p.itens if not fora(i.id)):
+               for i in p.itens):
             return "pedido"
         try:
             self._original(mes, a["caminho"], p.origem)

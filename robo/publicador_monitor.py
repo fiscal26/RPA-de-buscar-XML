@@ -198,7 +198,7 @@ class EntregaMonitor:
             raise Pendente("ocupado") from erro
         except FileNotFoundError:
             return {}, {}, ()
-        return dict(sorted(salvos.items(), key=lambda x: (x[0].startswith("evento:"), x[0]))), danfes, tuple(datas)
+        return dict(sorted(salvos.items())), danfes, tuple(datas)
 
     def _ler(self, s: _Salvo) -> tuple[int, int, str, tuple[bool, str] | None]:
         """O MD5 e de quem é a nota, guardados enquanto o arquivo não muda."""
@@ -242,10 +242,15 @@ class EntregaMonitor:
 
     # ------------------------------------------------------------------------------------------------ entrega
     def _entregar(self, mes: _Mes, origem: str, cnpj: str, devidos: list[_Salvo], parados: dict[str, list[str]]) -> bool:
-        """Verdadeiro: ficou carta de correção à espera da nota."""
+        """Verdadeiro: ficou carta de correção à espera da nota. As cartas vão depois das notas: só com a nota na pasta."""
         orfaos = False
-        for parte in batched(devidos, LEITURA):
+        notas = [s for s in devidos if s.item.startswith("nota:")]
+        cartas = [s for s in devidos if s.item.startswith("evento:")]
+        for parte in (*batched(notas, LEITURA), *batched(cartas, LEITURA)):
             self._continuar()
+            na_pasta = {i["id"] for a in mes.no_estado("publicada") for i in a["itens"]}
+            if sem_nota := {s for s in parte if s.item.startswith("evento:") and f"nota:{chave_de(s.item)}" not in na_pasta}:
+                parte, orfaos = [s for s in parte if s not in sem_nota], True
             lidos: list[tuple[Lido, str, str]] = []
             for s in parte:
                 try:
@@ -260,9 +265,6 @@ class EntregaMonitor:
                     continue
                 lidos.append((lido, s.caminho.relative_to(self.p.raiz).as_posix(), _md5(dados)))
             ja_estao, vao = self._separar(mes, lidos)
-            com_nota = {chave_de(i["id"]) for a in mes.no_estado("publicada") for i in a["itens"]} | {chave_de(i) for x in vao for i in x[0].itens}
-            orfaos |= any(chave_de(i) not in com_nota for x in vao for i in x[0].itens)
-            vao = [x for x in vao if all(chave_de(i) in com_nota for i in x[0].itens)]
             if ja_estao:
                 self._sem_o_que_recusam(mes, origem, cnpj, ja_estao, parados, so_anotar=True)
             for lote in batched(vao, LOTE):
