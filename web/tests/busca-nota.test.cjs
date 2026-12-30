@@ -103,5 +103,11 @@ test('a nota avulsa não cria aviso de trecho não procurado', async () => {
   const aviso = async (avulsas) => (await avisosDaNumeracao(banco, 'xml_nfce_notas', { org_id: 'o', cnpj: 'c' }, '2026-12-01', [{ serie: '001', menor_consultado: 1, vagos: [] }], todas, avulsas))['001'].naoProcurado;
   assert.deepEqual(await aviso([]), [201, 8999]);
   assert.equal(await aviso([{ serie: '001', numero: 9000 }]), null);
+  // a avulsa de um mês anterior não diz onde a numeração deste mês começa
+  todas.length = 0; todas.push({ serie: '001', numero: 50, emissao: '2026-11-10T12:00:00.000Z', reaproveitada: false }, ...Array.from({ length: 5 }, (_, i) => nota(1000 + i)));
+  const doMes = todas.slice(1), antiga = async (avulsas) => (await avisosDaNumeracao(banco, 'xml_nfce_notas', { org_id: 'o', cnpj: 'c' }, '2026-12-01', [{ serie: '001', menor_consultado: 1, vagos: [] }], doMes, avulsas))['001'].naoProcurado;
+  assert.deepEqual(await antiga([]), [51, 999]);
+  assert.equal(await antiga([{ serie: '001', numero: 50 }]), null);
+  todas.length = 0; todas.push(...Array.from({ length: 200 }, (_, i) => nota(i + 1)), nota(9000));
   assert.equal(semAvulsas(todas, [{ serie: '002', numero: 9000 }]).length, 201);
 });

@@ -1328,6 +1328,7 @@ async function acessivel(page, seletor = 'main') {
     assert.equal(await oferta(p).count(), 0, 'texto não é número de nota');
     await p.goto(`${url}/painel/monitor/nfce/nfce-1?q=11122233`);
     assert.ok(await p.locator('table tbody tr').count() > 0);
+    assert.equal(await p.getByText('já consta', { exact: false }).count(), 0, 'a nota já está na lista: não repete');
     assert.equal(await oferta(p).count(), 0, 'pedaço de CPF ou CNPJ com notas à vista não é número de nota');
     await p.context().close();
     p = await abrir(390, 'emitidas/emit-1?q=77');

@@ -10,7 +10,7 @@ import robo_xml
 import test_nfe_emitidas as emit
 from nfe_exemplo import chave as chave_recebida, contexto_recebidas, doczip, proc_nfe, res_nfe, ret_dist
 from test_nfce import CNPJ, ORG, SvrsFalsa, chave
-from test_nfe import AmbienteFalso, _cliente as _cliente_nfe, certificado  # noqa: F401
+from test_nfe import AmbienteFalso, _cliente as _cliente_nfe, _pfx, certificado, chaves  # noqa: F401
 from test_spec05_repro import SvrsSeries, _cliente
 
 DE, ATE = 2150, 2500
@@ -191,6 +191,68 @@ def test_emitidas_procuram_pelo_numero_e_baixam_o_xml(tmp_path):
     assert "1 NF-e nova(s)" in r["mensagem"]
 
 
+def _serie(**k):
+    return nfce.EstadoSerie("001", chave(2400), **{"maior_numero": 2500, "menor_consultado": 2200, **k})
+
+
+def _procurar(s, *buscas, notas=None):
+    svrs = SvrsSeries(notas or {(b["serie"], b["numero"]): chave(b["numero"], serie=b["serie"]) for b in buscas})
+    return list(nfce.procurar_pedidas(_cliente(svrs, 500), [s], list(buscas), [], 5))
+
+
+@pytest.mark.parametrize("numero,dentro", [(2199, False), (2200, True), (2350, True), (2500, True), (2501, False)])
+def test_a_faixa_da_serie_inclui_as_pontas(numero, dentro):
+    s = _serie()
+    assert _procurar(s, _pedido(numero)) == [chave(numero)]
+    assert (numero in s.achadas, numero in s.conhecidos) == (dentro, dentro)
+
+
+def test_o_vago_visto_agora_nao_e_numero_reaproveitado():
+    """O vago novo é o que o robô ainda vai procurar: a nota pode ter chegado atrasada, e não fora da sequência."""
+    s = _serie(vagos=[2300, 2301], vagos_estado={"2300": {"novo": True}, "2301": {}})
+    _procurar(s, _pedido(2300), _pedido(2301))
+    assert s.reaproveitadas == {2301} and s.vagos == []
+
+
+def test_reabre_as_vizinhas_dos_dois_lados_ate_a_tolerancia():
+    s = _serie(vagos_estado={str(n): {"salto": True} for n in range(2290, 2311)})
+    _procurar(s, _pedido(2300))
+    assert {int(n) for n, e in s.vagos_estado.items() if e.get("novo")} == {*range(2295, 2306)} - {2300}
+
+
+def test_a_achada_sem_situacao_ainda_entra_no_acervo_como_pendente(tmp_path):
+    class SemSituacao(SvrsSeries):
+        def post(self, url, data, headers, timeout):
+            if chave(9000) in data.decode():
+                self.forcado["001", 9000] = "999"
+            return super().post(url, data, headers, timeout)
+    banco = Banco(_notas(9000))
+    banco.rodada(tmp_path)
+    banco.svrs = SemSituacao(_notas(9000))
+    r = banco.rodada(tmp_path, 9000)
+    assert [(n["numero"], n["situacao"]) for n in r["notas"] if n["numero"] == 9000] == [(9000, "pendente")] and r["buscas"] == []
+
+
+def test_a_serie_nao_acompanhada_se_compara_so_com_ela_mesma():
+    notas = [nfce.NotaNfce(chave(n, serie="007"), autorizacao=f"2026-11-{dia}T10:00:00-03:00") for n, dia in ((20, 10), (10, 11))]
+    nfce.marcar_fora_da_sequencia(notas, [_serie()])
+    assert [n.reaproveitada for n in notas] == [False, True]
+
+
+def test_emitidas_nao_consultam_duas_vezes_nem_marcam_as_do_dia(tmp_path):
+    class Dia(SvrsSeries):
+        def post(self, url, data, headers, timeout):
+            self.receb = f"2026-11-{19 if emit.chave(7300) in data.decode() else 20}T10:00:00-03:00"
+            return super().post(url, data, headers, timeout)
+    svrs = Dia({("001", n): emit.chave(n) for n in (6990, *range(6995, 7001), 7300)})
+    empresa = emit._empresa(conhecidos={"001": [6995, 6996, 6997]}, buscas=[_pedido(6998), _pedido(7300)])
+    empresa["series"][0].update(maior_numero=6998, menor_consultado=6898, vagos=[6998])
+    r = nfe_emitidas.monitorar(nfe_emitidas.ClienteSvrsNfe(svrs, intervalo=0, limite=500, dormir=lambda s: None), empresa, tmp_path, {"pdf": False}, portal=emit.PortalFalso()).para_portal()
+    assert {6998, 6999, 7000, 7300} <= {n["numero"] for n in r["notas"]}
+    assert [svrs.pedidos.count(emit.chave(n)) for n in (6998, 7300)] == [1, 1]
+    assert [n["numero"] for n in r["notas"] if n["reaproveitada"]] == [6998], "só a do número vago"
+
+
 # ---------------------------------------------------------------- recebidas, pela chave
 class Ambiente(AmbienteFalso):
     """Consulta pela chave com o código escolhido, ou com o documento em `resumos`."""
@@ -235,11 +297,38 @@ def test_recebida_que_vem_so_em_resumo_segue_o_caminho_da_ciencia(tmp_path, cert
 
 
 @pytest.mark.parametrize("cstat,desfecho", [("137", "nao_existe"), ("217", "nao_existe"), ("632", "prazo"), ("640", "sem_acesso"), ("653", "cancelada"), ("654", "denegada"),
-                                            ("236", "recusada"), ("138", "ilegivel"), ("999", "inconclusiva")])
+                                            ("236", "recusada"), ("138", "ilegivel"), ("999", "inconclusiva"), ("", "inconclusiva")])
 def test_a_recusada_pela_sefaz_nao_vira_nota_no_acervo(tmp_path, cstat, desfecho):
     r = _receber(Ambiente({chave_recebida(7): cstat}), tmp_path, chave_recebida(7))
     assert r.notas == {} and [(b["id"], b["desfecho"]) for b in r.buscas] == [("b0", desfecho)]
     assert not r.parcial and not r.espera_minutos
+
+
+def test_a_que_chegou_pela_distribuicao_nao_e_consultada(tmp_path):
+    amb = Ambiente()
+    amb.lotes = {0: ret_dist("138", 1, 1, [doczip(1, "procNFe_v4.00.xsd", proc_nfe(7))])}
+    r = _receber(amb, tmp_path, chave_recebida(7))
+    assert r.notas[chave_recebida(7)].completa and (amb.consultas(), r.buscas) == (0, [])
+
+
+def test_com_a_sefaz_em_espera_a_busca_nem_consulta(tmp_path):
+    amb, res = Ambiente(), nfe.ResultadoMonitor()
+    res.espera_minutos = 61
+    assert nfe._procurar_pedidas(_cliente_nfe(amb), [{"id": "b0", "chave": chave_recebida(7)}], 0, res, {}, tmp_path, contexto_recebidas(), False, None) == 0
+    assert (amb.consultas(), res.buscas, res.espera_minutos) == (0, [], 61)
+
+
+def test_a_busca_das_recebidas_passa_pela_tarefa_inteira_do_robo(tmp_path, chaves):  # noqa: F811
+    """Do que o portal entrega ao que volta para ele, com o certificado de verdade: sem trocar a tarefa por uma falsa."""
+    import cripto
+    from nfe_exemplo import DEST
+    privada, publica = chaves
+    m = {"id": "m1", "cnpj": DEST, "nome": "Padaria", "codigo": "15", "ciencia": True, "ultimo_nsu": 0, "org_nome": "Escritório", "pendentes": [], "org_id": ORG,
+         "pfx_cifrado": cripto.cifrar_arquivo(_pfx(f"PADARIA:{DEST}"), publica), "senha_cifrada": cripto.cifrar("1234", publica),
+         "buscas": [{"id": "b1", "chave": chave_recebida(7)}, {"id": "b2", "chave": chave_recebida(8)}]}
+    amb = Ambiente({chave_recebida(8): "217"}, por_chave={chave_recebida(7): proc_nfe(7)})
+    r = robo_xml.executar_monitor({"pastas": {"destino": str(tmp_path), "por_escritorio": True}, "monitor_nfe": {"uf_autor": "25"}}, m, privada, sessao_falsa=amb)
+    assert [n["chave"] for n in r["notas"]] == [chave_recebida(7)] and [(b["id"], b["desfecho"]) for b in r["buscas"]] == [("b2", "nao_existe")]
 
 
 def test_656_na_busca_para_as_consultas_e_deixa_todas_abertas(tmp_path):

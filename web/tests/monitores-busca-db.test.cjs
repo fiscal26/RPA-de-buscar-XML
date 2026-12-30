@@ -90,6 +90,7 @@ test("recebidas: só pela chave, no vínculo da própria empresa, e uma hora dep
   assert.deepEqual(await naLista(), [false, false], "a tela lista a nota na empresa que a trouxe primeiro");
   await db.query("update xml_nfe_notas set cnpj=$1", [CNPJ]);
   assert.deepEqual(await naLista(), [true, true]);
+  assert.deepEqual((await tela(ANA, { origem: "nfe_recebidas", chave: RECEBIDA })).outras, ["Transportadora"], "a própria empresa não é outra");
   assert.equal(await receber(ANA, { chave: chave(5, { modelo: "55" }) }), "propria");
   assert.equal(await receber(ANA, { chave: chave(5, { modelo: "65", cnpj: FORNECEDOR }) }), "invalido");
   assert.equal(await receber(ANA, { chave: "123" }), "invalido");
@@ -134,6 +135,9 @@ test("no máximo 20 buscas por empresa em 24 horas", async () => {
   for (let n = 1; n <= 20; n++) assert.equal(await buscar(ANA, { numero: n }), "ok");
   assert.equal(await buscar(ANA, { numero: 21 }), "limite");
   assert.equal(await buscar(ANA, { numero: 20 }), "ja_pedida");
+  assert.equal((await tela(ANA)).buscas.length, 20, "a tela recebe todas as do dia");
+  await serie("nfce_monitor", await monitor("nfce_monitor", { cnpj: OUTRO }));
+  assert.equal(await buscar(ANA, { cnpj: OUTRO, numero: 21 }), "ok", "o limite é de cada empresa");
   await db.exec("update xml_monitor_buscas set pedida_em=pedida_em-interval '25 hours'");
   assert.equal(await buscar(ANA, { numero: 21 }), "ok");
 });
@@ -199,6 +203,58 @@ test("cada resultado que o robô sabe dizer é aceito e chega à tela", async ()
   assert.deepEqual((await tela(ANA)).buscas.map((b) => [b.numero, b.resultado]).sort(), desfechos.map((d, i) => [900 + i, d]));
 });
 
+test("a busca não alcança outra série, outra empresa nem outro monitor", async () => {
+  const EMIT = { origem: "nfe_emitidas" }, NFCE = { origem: "nfce_monitor" };
+  for (const o of ["nfce_monitor", "nfe_emitidas"]) for (const cnpj of [CNPJ, OUTRO]) await serie(o, await monitor(o, { cnpj }), { ref: 2300, maior: 2500, menor: 2200 });
+  // o que já consta é da mesma empresa e da mesma série
+  for (const o of ["nfce_monitor", "nfe_emitidas"]) {
+    await nota(o, 123, { serie: "002" }); await nota(o, 123, { cnpj: OUTRO });
+    assert.equal(await buscar(ANA, { origem: o }), "ok");
+    assert.equal(await buscar(ANA, { origem: o, serie: "002" }), "ja_consta");
+    assert.equal(await buscar(ANA, { origem: o, cnpj: OUTRO }), "ja_consta");
+    assert.deepEqual((await tela(ANA, { origem: o, serie: "001", numero: 123 })).notas, [], "a tela filtra a série");
+    assert.equal((await tela(ANA, { origem: o, numero: 123 })).notas.length, 1);
+    // a faixa de uma série não vale para outra
+    assert.equal(await buscar(ANA, { origem: o, serie: "002", numero: 2400 }), "ok");
+    await nota(o, 2400, { serie: "002" });
+    assert.deepEqual((await tela(ANA, { origem: o })).avulsas, [{ serie: "002", numero: 2400 }]);
+  }
+  // o robô de um monitor só lê as buscas dele
+  await monitor("nfe_recebidas"); await receber(ANA);
+  const lidas = async (o) => { await db.exec(`update ${TABELA[o]} set proxima_consulta=now()+interval '1 day' where cnpj='${OUTRO}'`); await db.exec(`update ${TABELA[o]} set proxima_consulta=now() where cnpj='${CNPJ}'`);
+    const m = (await robo(`select * from ${PEGAR[o]}('r',1)`))[0]; return [m, (await abertas(o, m)).map((b) => b.chave ?? `${b.serie}:${b.numero}`)]; };
+  assert.deepEqual((await lidas("nfe_recebidas"))[1], [RECEBIDA]);
+  assert.deepEqual((await lidas("nfe_emitidas"))[1], ["001:123"]);
+  const [m, da] = await lidas("nfce_monitor");
+  assert.deepEqual(da, ["001:123"]);
+  // busca pedida durante a consulta em outro monitor ou em outra empresa não adianta esta
+  await buscar(ANA, { ...EMIT, numero: 700 }); await buscar(ANA, { ...NFCE, cnpj: OUTRO, numero: 700 });
+  await concluir("nfce_monitor", m);
+  assert.ok((await estado("nfce_monitor")).faltam > 15);
+  // tirar uma empresa do monitor não encerra as buscas da outra
+  await db.exec(`delete from xml_nfce_monitor where cnpj='${OUTRO}'`);
+  assert.equal(await resultado({ numero: 123 }) === "parou", false);
+  assert.equal(await um("select count(*)::int from xml_monitor_buscas where origem='nfce_monitor' and cnpj=$1 and encerrada_em is null and numero=123", [CNPJ]), 1);
+  assert.equal(await um("select count(*)::int from xml_monitor_buscas where cnpj=$1 and encerrada_em is null", [OUTRO]), 0);
+});
+
+test("a resposta atrasada não muda a busca já encerrada", async () => {
+  await serie("nfce_monitor", await monitor("nfce_monitor"));
+  await buscar(ANA);
+  const m = await pegar("nfce_monitor"), [b] = await abertas("nfce_monitor", m);
+  await db.exec("update xml_monitor_buscas set encerrada_em=now(), desfecho='parou'");
+  assert.equal(await responder("nfce_monitor", m, [{ id: b.id, desfecho: "nao_existe" }]), 0);
+  assert.equal(await resultado(), "parou");
+});
+
+test("certificado de outra raiz não serve", async () => {
+  await serie("nfce_monitor", await monitor("nfce_monitor"));
+  await db.query("update xml_nfse_certificados set cnpj=$1", [FORNECEDOR]);
+  assert.equal(await buscar(ANA), "sem_certificado");
+  await db.query("update xml_nfse_certificados set cnpj=$1", [OUTRO]);
+  assert.equal(await buscar(ANA), "ok", "o da filial vale para a raiz");
+});
+
 test("suspender ou tirar a empresa do monitor encerra a busca, e a volta exige pedido novo", async () => {
   const parar = async (origem, sql, volta) => {
     const id = await monitor(origem); if (SERIES[origem]) await serie(origem, id);
@@ -232,6 +288,9 @@ for (const origem of ["nfce_monitor", "nfe_emitidas"]) test(`${origem}: a nota p
   assert.deepEqual(await lidos(), [[2200, 2500], false], "série ainda sem faixa: só valem as que a numeração achou");
   await db.exec(`update ${SERIES[origem]} set maior_numero=2500`);
   assert.deepEqual((await lidos())[0], [2200, 2400, 2500], "sem busca para trás, a faixa começa na referência");
+  await db.exec(`delete from ${NOTAS[origem]} where numero=5`); await nota(origem, 2450, { mes: "2601", emissao: "2026-01-10T12:00:00Z" });
+  assert.equal((await lidos())[1], false, "nota antiga acima da referência não diz que a busca para trás já chegou ao mês anterior");
+  await db.exec(`delete from ${NOTAS[origem]} where numero=2450`); await nota(origem, 5, { mes: "2601", emissao: "2026-01-10T12:00:00Z" });
   await nota(origem, 7);
   assert.ok((await lidos())[0].includes(7), "a nota que ninguém procurou continua conhecida");
   await db.exec(`delete from ${SERIES[origem]}`);
