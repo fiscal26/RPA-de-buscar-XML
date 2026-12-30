@@ -180,6 +180,7 @@ class EntregaDrive:
         # Pedidos já no registro de entrega do banco (PO-78-31). O robô antigo não olha esta pasta.
         self.registradas = criar_subpasta_validada(self.diagnostico, 'entregas-v2')
         self.pasta: PublicadorPasta | None = None  # entrega pela pasta do escritório (Spec 03), criada com o banco
+        self._continuam: set[str] = set()  # pedidos que já começaram a ir para a pasta e pararam pelo tempo
         self.monitor: publicador_monitor.EntregaMonitor | None = None  # as notas dos monitores, com a mesma pasta
         self._suspensas_em = 0.0  # quando conferir de novo os pedidos guardados
         self._espera: dict[str, tuple[int, float]] = {}  # pedido -> (falhas seguidas, quando tentar de novo)
@@ -370,7 +371,7 @@ class EntregaDrive:
             log.warning('Notas dos monitores não entregues agora: %s', erro, exc_info=not isinstance(erro, (Pendente, OSError)))
 
     def _monitores(self, banco) -> None:
-        """As notas dos monitores, por último. Param assim que aparece um pedido que ainda não estava aqui."""
+        """As notas dos monitores, por último. Param assim que aparece um pedido que ainda não estava aqui, ou que é a vez de continuar um."""
         escritorios = {rota.split('/')[0] for rota in rotas_drive.ler(self.raiz) if rota.partition('/')[2] in rotas_drive.MONITORES}
         if not escritorios:
             return
@@ -380,7 +381,10 @@ class EntregaDrive:
         self._pasta(banco).conferir_destino()
         self.monitor = self.monitor or publicador_monitor.EntregaMonitor(self._pasta(banco))
         antes = pedidos()
-        self.monitor.ha_pedido = lambda: not pedidos() <= antes
+
+        def ha_pedido() -> bool:
+            return not pedidos() <= antes or any(self._espera.get(n, (0, 0.0))[1] <= time.monotonic() for n in self._continuam & antes)
+        self.monitor.ha_pedido = ha_pedido
         self.monitor.passada(escritorios)
 
     def antecipar(self, tarefa: dict, prontos: dict[str, dict[str, str]]) -> None:
@@ -521,6 +525,7 @@ class EntregaDrive:
         falhas = 0 if aviso in (PAUSADA, OCUPADA) else self._espera.get(caminho.name, (0, 0.0))[0] + 1
         teto = 300 if aviso in (SEM_PASTA, SEM_CODIGO_NFSE) else 3600  # quem acabou de confirmar a pasta está olhando a tela
         self._espera[caminho.name] = (falhas, time.monotonic() + min(teto, 30 * 2 ** min(falhas, 7)))
+        (self._continuam.add if aviso == OCUPADA else self._continuam.discard)(caminho.name)
 
     def sem_espera(self, tentativa: str) -> None:
         self._espera.pop(f'{tentativa}.json', None)

@@ -30,6 +30,7 @@ EMPRESAS, CONSULTA_NFSE, CONSULTA_MONITOR = "Empresas", "Consulta NFS-e", "Consu
 # em xml_pasta_meses, a NFS-e do mês tem dias próprios (o que fica em Empresas e o de consulta), e a consulta dos monitores também
 DIA_NFSE, DIA_CONSULTA, DIA_MONITOR = "02", "03", "04"
 INVISIVEL = 600  # segundos até dar por apagado de vez o que o Drive diz ter criado e não mostra
+EMITIDAS = ("nfe_saida", "nfce", "mon_emitidas", "mon_nfce")  # serviços em que a empresa é quem vendeu
 PRAZO = 120  # segundos de envio por vez: depois disso a vez passa a outro pedido, e este continua na passada seguinte
 SEPARADOS = "publicacao"  # em _diagnostico: os bytes de uma mudança decidida e ainda não terminada
 DOCUMENTOS, DACTES = "Documentos", "PDF CT-e"  # subpastas da competência: na raiz dela fica só o que a Domínio importa
@@ -462,15 +463,17 @@ class PublicadorPasta:
 
     def calcular(self, mes: _Mes, lidos: list[tuple[Lido, str]], documentos: Sequence[Documento] = (), avisos: dict | None = None,
                  incompletos: Collection[str] = (), copias: Sequence[tuple[Lido, str]] = (), tentativa: str | None = None,
-                 monitor: bool = False) -> dict | None:
+                 monitor: bool = False, resolvidas: Collection[str] = ()) -> dict | None:
+        """`resolvidas`: notas do aviso que a pasta já tem na versão nova."""
         try:
-            return self._calcular(mes, lidos, documentos, avisos or {}, incompletos, copias, tentativa, monitor)
+            return self._calcular(mes, lidos, documentos, avisos or {}, incompletos, copias, tentativa, monitor, resolvidas)
         except BaseException:  # nada foi decidido: os bytes já separados não servem a ninguém
             shutil.rmtree(self._separados(mes), ignore_errors=True)
             raise
 
     def _calcular(self, mes: _Mes, lidos: list[tuple[Lido, str]], documentos: Sequence[Documento], avisos: dict,
-                  incompletos: Collection[str], copias: Sequence[tuple[Lido, str]], tentativa: str | None, monitor: bool) -> dict | None:
+                  incompletos: Collection[str], copias: Sequence[tuple[Lido, str]], tentativa: str | None, monitor: bool,
+                  resolvidas: Collection[str]) -> dict | None:
         """A decisão no formato do banco. São três: de um pedido (com `tentativa`), em que volta o que o escritório apagou; do `monitor`, em que
         só vai o que é novo; e o recálculo da escolha da LotiVisse. Nulo: nada muda. O recálculo é gravado sempre: é ele que dá as escolhas
         por aplicadas."""
@@ -564,11 +567,15 @@ class PublicadorPasta:
                 presas.setdefault(lido.servico, set()).update({*avisos.get(lido.servico, {}).get("presas", ())} - {*lido.itens})
         avisos |= {servico: {**{k: v for k, v in avisos.get(servico, {}).items() if k != "presas"}, **({"presas": sorted(ids)} if ids else {})}
                    for servico, ids in presas.items()}
+        antes, agora = ({i.id: i for p in ps for i in p.itens} for ps in (atuais, publicados))
+        for servico, a in avisos.items():  # a que mudou, saiu ou foi cancelada não espera mais versão nenhuma
+            if a.get("presas"):
+                ficam = [i for i in a["presas"] if i in agora and agora[i] == antes.get(i) and i not in resolvidas and not fora(i)]
+                avisos[servico] = {**{k: v for k, v in a.items() if k != "presas"}, **({"presas": ficam} if ficam else {})}
         avisos["monitor"] = self._do_monitor(mes, publicadas, trazidos, publicados, saem_por, canceladas, ja_dizem)
         avisos = {servico: a for servico, a in avisos.items() if a}
         ficam = [atuais[p] for p in publicados if p in atuais and atuais[p]["id"] not in apagados]
         novos = [p for p in publicados if p not in atuais or atuais[p]["id"] in apagados]
-        antes = {i.id: i for p in atuais for i in p.itens}
         vivos = {i: a for i, a in docs.items() if a["id"] not in apagados}
         docs_novos = self._documentos(mes, vivos, documentos, antes, publicados, abertas, avisos, ausentes,
                                       lambda i: self._gerar_dacte(mes, i, publicados, fontes))
@@ -597,15 +604,20 @@ class PublicadorPasta:
     @staticmethod
     def _do_monitor(mes: _Mes, publicadas: list[dict], trazidos: list[tuple[Lido, str]], publicados: Sequence[Publicado], saem_por: dict[str, str],
                     canceladas: set[str], ja_dizem: set[str]) -> dict:
-        """O que o aviso do mês guarda do monitor: as canceladas que estiveram na pasta ou vieram no pedido, e as que foram para a pasta de
-        outra inscrição. Se a cancelada saiu ou continua num ZIP se vê na hora de escrever o aviso."""
+        """O que o aviso do mês guarda do monitor: as canceladas que estiveram na pasta, vieram no pedido ou esperavam a escolha da LotiVisse,
+        quais delas a empresa emitiu, e as que foram para a pasta de outra inscrição. Se a cancelada saiu ou continua num ZIP se vê na hora
+        de escrever o aviso."""
         antes = mes.d["avisos"].get("monitor", {})
-        vistas = {chave_de(i["id"]) for a in publicadas for i in a["itens"]} | {chave_de(i) for lido, _ in trazidos for i in (*lido.itens, *lido.divergentes)}
-        avisadas = {*antes.get("canceladas", ()), *(vistas & canceladas)} - ja_dizem
+        # chave -> serviço em que veio: pelo CNPJ não dá, na transferência entre inscrições ele é o mesmo dos dois lados
+        vistas = {chave_de(i): c["versoes"][0]["servico"] for i, c in mes.d["conferencias"].items() if c["vale"] is None}
+        vistas |= {chave_de(i): lido.servico for lido, _ in trazidos for i in (*lido.itens, *lido.divergentes)}
+        vistas |= {chave_de(i["id"]): a["servico"] for a in publicadas for i in a["itens"]}
+        avisadas = {*antes.get("canceladas", ()), *(vistas.keys() & canceladas)} - ja_dizem
+        emitidas = {c for c in avisadas if (vistas[c] in EMITIDAS if c in vistas else c in antes.get("emitidas", ()))}
         saem = {chave_de(a["itens"][0]["id"]) for a in publicadas if saem_por.get(a["id"]) == "outra_inscricao"}
         aqui = {chave_de(i.id) for p in publicados for i in p.itens}
         outra = {c: nome for c, nome in ({**antes.get("outra", {}), **{c: mes.d["em_outra"][c] for c in saem}}).items() if c not in aqui}
-        return {**({"canceladas": sorted(avisadas)} if avisadas else {}), **({"outra": outra} if outra else {})}
+        return {k: v for k, v in {"canceladas": sorted(avisadas), "emitidas": sorted(emitidas), "outra": outra}.items() if v}
 
     def _sem_devolver(self, mes: _Mes, lidos: list[tuple[Lido, str]], publicadas: list[dict],
                       abertas: dict[str, Conferencia]) -> list[tuple[Lido, str]]:
@@ -719,7 +731,7 @@ class PublicadorPasta:
         sem_pdf = [c for i in agora if i.startswith("nota:") and (c := i[5:])[20:22] == "57" and tem_dacte(c)
                    and f"doc:dacte:{c}" not in ficam] if arquivos.GERAR_PDF else []
         do_monitor = avisos.get("monitor", {})
-        canceladas = [{"chave": c, "valor": mes.d.get("canceladas", {}).get(c, {}).get("valor"), "propria": c[6:20] == mes.d.get("cnpj"),
+        canceladas = [{"chave": c, "valor": mes.d.get("canceladas", {}).get(c, {}).get("valor"), "propria": c in do_monitor.get("emitidas", ()),
                        "no_zip": f"nota:{c}" in agora} for c in do_monitor.get("canceladas", ())]
         texto = aviso_pasta.texto(mes.d["nome"], mes.competencia, {i: i in agora for i in em_conferencia}, avisos, ausentes, sem_pdf,
                                   canceladas, do_monitor.get("outra", {}))

@@ -582,3 +582,77 @@ test("ninguém do portal chama as funções do robô nem lê as tabelas", async 
   assert.equal(funcoes.length, 17);
   for (const t of ["xml_monitor_entregas", "xml_monitor_pendencias", "xml_nfe_notas_empresas"]) for (const papel of ["anon", "authenticated", "service_role"]) assert.equal(await um(`select has_table_privilege($1,$2,'select,insert,update,delete')`, [papel, t]), false, `${papel} ${t}`);
 });
+
+test("confirmar outro nome para a pasta da empresa leva junto a da consulta do monitor", async () => {
+  await db.exec(`delete from xml_pastas_drive; insert into xml_pastas_drive(org_id,caminho,drive_id) select '${A}', x || '/7-Padaria' || y, x || y from unnest(array['Empresas','Consulta NFS-e','Consulta Monitor Fiscal']) x, unnest(array['','/112026']) y;
+    insert into xml_pastas_drive(org_id,caminho,drive_id) values('${A}','Consulta Monitor Fiscal/7-Padaria Nova/112026','outra'); delete from xml_publicadores`);
+  await db.exec(`set t.uid='${ADMIN}'`);
+  try { assert.equal(await um("select xml_pasta_nomear($1,$2,'70','Padaria','7-Padaria')", [A, IE]), "ok"); } finally { await db.exec("reset t.uid"); }
+  assert.deepEqual((await db.query("select caminho from xml_pastas_drive order by 1")).rows.map((r) => r.caminho).sort(), ["Consulta Monitor Fiscal/7-Padaria Nova/112026",
+    ...["Consulta Monitor Fiscal", "Consulta NFS-e", "Empresas"].flatMap((x) => [`${x}/70-Padaria`, `${x}/70-Padaria/112026`])].sort());
+  await db.exec("delete from xml_pastas_drive");
+});
+
+test("ligar ou pausar outro monitor faz o mês ser conferido de novo", async () => {
+  await nota("nfe_recebidas", 1);
+  await monitor([arquivo("1.xml", [1])], [item(1)]);
+  const carimbo = async () => (await robo(() => um("select xml_monitor_retirar_meses($1)", [A])))[0].carimbo;
+  const vistos = [];
+  for (const r of [TODAS, { ...TODAS, nfe_emitidas: "pausada" }, { sefaz_pb: "nova", nfe_recebidas: "nova" }, { sefaz_pb: "nova", nfe_emitidas: "nova" }]) { await forcar(A, r); vistos.push(await carimbo()); }
+  assert.equal(new Set(vistos).size, 4, JSON.stringify(vistos));
+});
+
+test("rota fechada no meio do lote: o robô fica sabendo que é ela, e não a nota", async () => {
+  await nota("nfe_recebidas", 1);
+  const lido = () => robo(() => um("select xml_monitor_ler($1,$2,'nfe_recebidas',$3,$4)", [A, reserva, CNPJ, MES]));
+  assert.ok(await lido());
+  for (const r of [{ ...TODAS, nfe_recebidas: "pausada" }, { sefaz_pb: "nova", nfe_emitidas: "nova" }]) { await forcar(A, r); assert.equal(await lido(), null); }
+});
+
+test("transferência entre duas inscrições: a saída de uma é a entrada da outra, e as duas ficam", async () => {
+  await segundaInscricao();
+  await nota("nfe_recebidas", 1);
+  assert.equal(await monitor([arquivo("1.xml", [1])], [item(1)]), true);
+  await convergir();
+  const por = (nome, servico) => db.exec(`delete from xml_pasta_meses where pasta_id='${PASTA_2}'; insert into xml_pasta_meses(pasta_id,competencia) values('${PASTA_2}','${MES}');
+    insert into xml_publicacoes(pasta_id,competencia,subpasta,nome,servico,origem,caminho,solto,md5,tamanho,itens,drive_id,estado) select '${PASTA_2}','${MES}','','${nome}','${servico}',origem,caminho,true,md5,tamanho,itens,'drv-${nome}','publicada' from xml_publicacoes where nome='1.xml'`);
+  for (const s of ["nfe_saida", "mon_recebidas"]) { await por(`${s}.xml`, s); assert.deepEqual([(await ler()).em_outra, await retirar()], [{}, []], s); }
+  await por("e.xml", "nfe_entrada");
+  assert.deepEqual([(await ler()).em_outra, await retirar()], [{ [chave(1)]: "8-Filial" }, [IE]]);
+});
+
+test("nota em duas versões que nunca foi à pasta e foi cancelada: a pasta é revista até o aviso dizer", async () => {
+  await db.exec(`insert into xml_pasta_meses(pasta_id,competencia,versao) values('${PASTA}','${MES}',1);
+    insert into xml_pasta_conferencias(pasta_id,competencia,item,versoes) values('${PASTA}','${MES}','nota:${chave(1)}','[{"versao":"a"},{"versao":"b"}]')`);
+  await nota("nfe_recebidas", 1);
+  assert.deepEqual(await retirar(), []);
+  await nota("nfe_recebidas", 1, { situacao: "cancelada" });
+  assert.deepEqual(await retirar(), [IE]);
+  await db.query("update xml_pasta_meses set avisos=$1", [JSON.stringify({ monitor: { canceladas: [chave(1)] } })]);
+  await db.query(`insert into xml_pasta_meses(pasta_id,competencia,versao,avisos) values('${PASTA}','${CONSULTA}',1,$1)`, [JSON.stringify({ monitor: { sem_xml: [chave(1)] } })]);
+  assert.deepEqual(await retirar(), []);
+});
+
+test("a carta de correção vale com a nota que o ATF pôs na pasta, mesmo que o monitor não tenha o XML dela", async () => {
+  const ev = (n) => `evento:${chave(n)}:110110:1`, cce = (n) => ({ ...arquivo(`ev${n}.xml`, []), itens: [{ id: ev(n), conteudo: "e", situacao: "135" }] });
+  await nota("nfe_recebidas", 1, { pronta: false });
+  assert.equal(await monitor([cce(1)], [item(1, { item: ev(1) })]), false, "a nota não está na pasta");
+  assert.equal(await pedido([arquivo("a.zip", [1, 2], { servico: "nfe_entrada", solto: false })]), true);
+  await convergir();
+  const ficam = async () => (await ler()).arquivos.map((a) => ({ id: a.id }));
+  assert.equal(await monitor([...await ficam(), cce(1), cce(2)], [item(1, { item: ev(1) }), item(2, { item: ev(2) })]), true, "a segunda nem está na tabela do monitor");
+  await convergir();
+  await nota("nfe_recebidas", 2, { situacao: "cancelada" });
+  assert.equal(await monitor(null, [item(2, { item: ev(2) })]), false, "cancelada");
+  assert.equal(await monitor(null, [item(2)]), false, "a nota não entra por este caminho");
+});
+
+test("pendência gravada no meio da conferência não apaga as outras; a do fim, sim", async () => {
+  const gravar = (p, fim) => robo(() => um("select xml_monitor_pendencias_gravar($1,$2,'nfe_recebidas',$3,$4,$5,$6)", [A, reserva, CNPJ, MES, JSON.stringify(p), fim]));
+  const x = (quantidade) => ({ quantidade, exemplos: [] }), motivos = async () => um("select json_object_agg(motivo, quantidade) from xml_monitor_pendencias");
+  await gravar({ recusada: x(1), falhou: x(2) }, true);
+  await gravar({ sem_pasta: x(3), falhou: x(4) }, false);
+  assert.deepEqual(await motivos(), { recusada: 1, falhou: 4, sem_pasta: 3 });
+  await gravar({ sem_pasta: x(3) }, true);
+  assert.deepEqual(await motivos(), { sem_pasta: 3 });
+});

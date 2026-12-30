@@ -15,7 +15,7 @@ import robo_xml
 import rotas_drive
 from armazenamento import ContextoArmazenamento, abrir_empresa, criar_subpasta_validada, pasta_da_competencia
 from drive_de_mentira import DriveDeMentira
-from publicador_pasta import PublicadorPasta
+from publicador_pasta import Pendente, PublicadorPasta
 from test_spec02_entrega_e2e_pg import A, _agendar, amb, pg, pytestmark  # noqa: F401
 from test_spec03_publicador_pg import CNPJ, IE, OUTRO, zipar
 from util import chave, nfe
@@ -446,3 +446,25 @@ def test_sem_rota_de_monitor_nada_muda_e_o_defeito_dele_nao_para_a_entrega(com_m
     caplog.clear()
     c.passada()
     assert not caplog.records and not c.drive.arvore()
+
+
+def test_pedido_grande_que_ainda_nao_terminou_tem_a_vez_antes_do_monitor(com_monitor, monkeypatch):
+    c = com_monitor
+    c.coletar(nfe_saida=[("a.zip", zipar(c.nota(2)))])
+    entregar = c.amb.publicador.pasta.entregar
+
+    def continua(*a, **k):
+        raise Pendente("ocupado", "A pasta tem muitos arquivos e continua na próxima passada.")
+    monkeypatch.setattr(c.amb.publicador.pasta, "entregar", continua)
+    original = publicador_monitor.EntregaMonitor.passada
+
+    def demora(self, orgs):  # o que veio antes do monitor levou mais que a espera do pedido
+        for nome, (falhas, _) in list(c.amb.publicador._espera.items()):
+            c.amb.publicador._espera[nome] = falhas, 0.0
+        original(self, orgs)
+    monkeypatch.setattr(publicador_monitor.EntregaMonitor, "passada", demora)
+    c.passada()
+    assert not c.drive.arvore(), "a vez é do pedido que já começou"
+    monkeypatch.setattr(c.amb.publicador.pasta, "entregar", entregar)
+    c.passada()
+    assert set(c.vista()) == {"a.zip", f"{c.chave}.xml"}
