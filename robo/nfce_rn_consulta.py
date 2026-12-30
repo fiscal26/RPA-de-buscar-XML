@@ -392,19 +392,28 @@ class DoisCaptcha:
         self.ultimo_id = ""
         self.gasto = 0
 
+    def _chamar(self, pedir, rota: str, **k) -> dict:
+        """O erro da biblioteca traz o endereço, com a chave da API, e iria para o registro e para a mensagem do portal."""
+        try:
+            return pedir(f"{DOISCAPTCHA}/{rota}", **k).json()
+        except Exception as e:
+            falha = type(e).__name__
+        raise RuntimeError(f"sem contato com o 2Captcha ({falha})")
+
+    def _consultar(self, timeout: int = 60, **params) -> dict:
+        return self._chamar(self.http.get, "res.php", timeout=timeout, params={"key": self.chave_api, "json": 1, **params})
+
     def resolver(self, imagem: bytes, nome: str = "", numerico: bool = False) -> str:
-        r = self.http.post(f"{DOISCAPTCHA}/in.php", timeout=60, data={
+        d = self._chamar(self.http.post, "in.php", timeout=60, data={
             "key": self.chave_api, "method": "base64", "body": base64.b64encode(imagem).decode(), "json": 1,
             "min_len": 4, "max_len": 6, "language": 2, "lang": "pt", "numeric": 1 if numerico else 0})
-        d = r.json()
         if d.get("status") != 1:
             raise RuntimeError(f"2Captcha recusou o envio: {d.get('request')}")
         self.ultimo_id = d["request"]
         self.gasto += 1
         for _ in range(24):  # até ~2 minutos
             self.dormir(5)
-            d = self.http.get(f"{DOISCAPTCHA}/res.php", timeout=60, params={
-                "key": self.chave_api, "action": "get", "id": self.ultimo_id, "json": 1}).json()
+            d = self._consultar(action="get", id=self.ultimo_id)
             if d.get("status") == 1:
                 return str(d["request"]).strip()
             if d.get("request") != "CAPCHA_NOT_READY":
@@ -413,8 +422,7 @@ class DoisCaptcha:
 
     def saldo(self) -> float:
         """Saldo da conta do 2Captcha, em dólares (rota getbalance)."""
-        d = self.http.get(f"{DOISCAPTCHA}/res.php", timeout=30, params={
-            "key": self.chave_api, "action": "getbalance", "json": 1}).json()
+        d = self._consultar(timeout=30, action="getbalance")
         if d.get("status") != 1:
             raise RuntimeError(f"o 2Captcha recusou a chave da API ({d.get('request')}); confira a chave no config.json")
         return float(d["request"])
@@ -422,9 +430,8 @@ class DoisCaptcha:
     def errou(self) -> None:
         if self.ultimo_id:
             try:
-                self.http.get(f"{DOISCAPTCHA}/res.php", timeout=30, params={
-                    "key": self.chave_api, "action": "reportbad", "id": self.ultimo_id, "json": 1})
-            except Exception:
+                self._consultar(timeout=30, action="reportbad", id=self.ultimo_id)
+            except RuntimeError:
                 pass
 
 
