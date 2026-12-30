@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import arquivos
+import atf_pb
 from armazenamento import abrir_empresa
 from test_arquivos import CTX, EMPRESA, OUTRA
 from test_atf_contexto import CLIENTE, DONO, ORG_A, PASTA_CONTEXTOS, CaixaSimulada, cfg, linha, robo_com_caixa  # noqa: F401
@@ -132,7 +133,7 @@ def test_o_pedido_que_traz_a_nota_leva_o_evento_que_ja_estava_guardado(tmp_path,
 COM_IE = f"Tarefa executada. Inscrição Estadual: {IE_EMPRESA}"
 
 
-def _pela_caixa(cfg, monkeypatch, tipo, *leituras):
+def _pela_caixa(cfg, monkeypatch, tipos, *leituras, cnpj=DONO):
     """Roda o pedido com a caixa do ATF simulada: `leituras` são as mensagens que cada leitura encontra a mais."""
     caixa, atualizacoes = CaixaSimulada(cfg), {}
     robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
@@ -144,7 +145,7 @@ def _pela_caixa(cfg, monkeypatch, tipo, *leituras):
             caixa.publicar(f"m{next(n)}", [anexo], texto=texto)
         return listar(**k)
     caixa.listar_mensagens = ler
-    robo.processar([{**linha("A", ORG_A, tipos=[tipo]), "cnpj": DONO}])
+    robo.processar([{**linha("A", ORG_A, tipos=[tipos] if isinstance(tipos, str) else tipos), "cnpj": cnpj}])
     try:
         robo._repescar()
     except SystemExit:
@@ -183,7 +184,111 @@ def test_so_o_cancelamento_fica_guardado_e_o_pedido_diz_que_faltam_as_notas(cfg,
     assert na_empresa == [True] and not fora
 
 
-def test_cancelamento_de_entrada_em_mensagem_que_nao_diz_de_quem_e(cfg, monkeypatch):
+SEM_DONO = "Tarefa executada."
+
+
+@pytest.mark.parametrize("texto", [COM_IE, SEM_DONO])
+@pytest.mark.parametrize("cnpj", [DONO, ""])
+@pytest.mark.parametrize("ordem", ["evento antes", "juntos", "evento por último"])
+def test_com_entrada_e_saida_no_mesmo_pedido_o_cancelamento_segue_a_nota(cfg, monkeypatch, texto, cnpj, ordem):
+    """Os dois tipos usam a mesma tela do ATF: a mensagem só com o evento pode não dizer de qual consulta é."""
+    (evento_1, _), (notas, _) = _mensagens("nfe_entrada")
+    de_saida = ("s.xml", nfe(DONO, CLIENTE, 7, valor=30, ie_emit=IE_EMPRESA))
+    ev, *resto = (evento_1, texto), (notas, COM_IE), (de_saida, COM_IE)
+    leituras = {"evento antes": ([ev], resto), "juntos": ([ev, *resto],), "evento por último": ([*resto, ev],)}[ordem]
+    tarefa, na_empresa, _ = _pela_caixa(cfg, monkeypatch, ["nfe_saida", "nfe_entrada"], *leituras, cnpj=cnpj)
+    d = tarefa["detalhes"]
+    assert tarefa["status"] == "concluido", tarefa
+    assert [(d[t]["notas"], d[t]["valor"]) for t in ("nfe_entrada", "nfe_saida")] == [(1, 50.0), (1, 30.0)], d
+    assert na_empresa == [False, False, False, True]
+
+
+@pytest.mark.parametrize("cnpj, texto", [(DONO, SEM_DONO), ("", COM_IE), ("", SEM_DONO)])
+def test_cancelamento_sem_dono_e_sem_a_nota_vai_para_conferencia(cfg, monkeypatch, cnpj, texto):
     (anexo, _), _ = _mensagens("nfe_entrada")
-    tarefa, na_empresa, fora = _pela_caixa(cfg, monkeypatch, "nfe_entrada", [(anexo, "Tarefa executada.")])
+    tarefa, na_empresa, fora = _pela_caixa(cfg, monkeypatch, "nfe_entrada", [(anexo, texto)], cnpj=cnpj)
     assert tarefa["status"] == "erro" and na_empresa == [] and len(fora) == 1
+
+
+def test_zip_so_com_cancelamentos_de_donos_diferentes(cfg, monkeypatch):
+    """Só o que casa com uma nota entra na empresa. O arquivo inteiro fica para conferência."""
+    (_, ev), _ = _mensagens("nfe_entrada")[0]
+    alheio = evento(CLIENTE, arquivos.ler_xml(nfe(CLIENTE, "99999999000191", 88)).chave)
+    leituras = ([(("e.zip", z(ev, alheio)), SEM_DONO)], [_mensagens("nfe_entrada")[1]])
+    tarefa, na_empresa, fora = _pela_caixa(cfg, monkeypatch, "nfe_entrada", *leituras)
+    assert (tarefa["status"], tarefa["detalhes"]["nfe_entrada"]["valor"]) == ("concluido", 50.0), tarefa
+    assert na_empresa == [False, False, True] and len(fora) == 1
+
+
+def test_cancelamento_de_nota_de_outro_mes_nao_entra_no_mes_pedido(cfg, monkeypatch):
+    k = arquivos.ler_xml(nfe(CLIENTE, DONO, 1, ie_dest=IE_EMPRESA)).chave
+    agosto = evento(CLIENTE, k[:4] + "08" + k[6:])
+    tarefa, na_empresa, fora = _pela_caixa(cfg, monkeypatch, "nfe_entrada", [(("e.xml", agosto), COM_IE)])
+    assert tarefa["status"] == "erro" and na_empresa == [] and len(fora) == 1
+
+
+def _interromper(cfg, monkeypatch, onde):
+    """Para o robô depois de ler o evento: `onde` é o que falha a seguir."""
+    ev, _ = _mensagens("nfe_entrada")
+    caixa, atualizacoes = CaixaSimulada(cfg), {}
+    robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
+    listar, vez = caixa.listar_mensagens, iter(range(100))
+    cfg["atf"]["leituras_mensagens"] = 2
+
+    def ler(**k):
+        if caixa.consultas and next(vez) == 1 and onde != "queda":
+            raise onde("interrompido de propósito")
+        return listar(**k)
+    caixa.listar_mensagens = ler
+    caixa.ao_consultar = lambda: caixa.publicar("m0", [ev[0]], texto=ev[1])
+    try:
+        robo.processar([{**linha("A", ORG_A, tipos=["nfe_entrada"]), "cnpj": DONO}])
+    except (SystemExit, Exception) as e:  # noqa: BLE001
+        assert "interrompido" in str(e) or isinstance(e, SystemExit), e
+    pasta = Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS
+    return [arquivos.ler_xml(p.read_bytes()).evento for p in pasta.rglob("*") if p.is_file() and p.suffix == ".xml"]
+
+
+@pytest.mark.parametrize("onde", ["queda", atf_pb.SessaoExpirada, atf_pb.MensagensIndisponiveis])
+def test_interrompido_depois_do_cancelamento_ele_ja_esta_em_disco(cfg, monkeypatch, onde):
+    """"queda": a primeira passada termina e o robô não chega à releitura final."""
+    assert _interromper(cfg, monkeypatch, onde) == [True]
+
+
+def test_reserva_perdida_depois_do_cancelamento_guarda_para_conferencia(cfg, monkeypatch):
+    (ev, texto), _ = _mensagens("nfe_entrada")
+    caixa = CaixaSimulada(cfg)
+    robo = robo_com_caixa(cfg, monkeypatch, caixa, {})
+    caixa.ao_consultar = lambda: caixa.publicar("m0", [ev], texto=texto)
+    ler, valida = caixa.ler_consulta, [True]
+
+    def perder(*a):
+        valida[0] = False
+        return ler(*a)
+    caixa.ler_consulta = perder
+    monkeypatch.setattr(robo.portal, "atualizar_tarefa_reservada", lambda tarefa, dados: valida[0])
+    robo.processar([{**linha("A", ORG_A, tipos=["nfe_entrada"]), "cnpj": DONO}])
+    pasta = Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS
+    assert [p for p in pasta.rglob("*.xml")] == [p for p in (pasta / "_nao_identificados").rglob("*.xml")] != []
+
+
+def test_cancelamento_lido_numa_sessao_que_caiu_na_releitura_nao_entra_na_empresa(cfg, monkeypatch):
+    """A sessão que cai pode ter trocado de login: o que veio nela só entra depois de alguém conferir."""
+    (ev, texto), _ = _mensagens("nfe_entrada")
+    caixa, atualizacoes = CaixaSimulada(cfg), {}
+    robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
+    robo.processar([{**linha("A", ORG_A, tipos=["nfe_entrada"]), "cnpj": DONO}])
+    for m in ("m0", "m1"):
+        caixa.publicar(m, [ev], texto=texto)
+    ler, vez = caixa.ler_consulta, iter(range(9))
+
+    def cair(*a):
+        if next(vez):
+            raise atf_pb.SessaoExpirada("caiu de propósito")
+        return ler(*a)
+    caixa.ler_consulta = cair
+    with pytest.raises(SystemExit):
+        robo._repescar()
+    pasta = Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS
+    assert atualizacoes["A"]["status"] == "erro"
+    assert [p for p in pasta.rglob("*.xml")] == [p for p in (pasta / "_nao_identificados").rglob("*.xml")] != []

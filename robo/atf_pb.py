@@ -359,7 +359,8 @@ class Recolha:
     # Servem só para apontar divergência de chave, nunca como resposta conclusiva.
     versoes_a_conferir: dict[ConsultaATF, list[tuple[str, bytes]]] = field(default_factory=dict)
     # Mensagem só com cancelamento, sem nota nenhuma: não responde a consulta, que continua à espera das notas.
-    eventos: dict[ConsultaATF, list[tuple[str, bytes]]] = field(default_factory=dict)
+    # None: a mensagem não diz de qual consulta é. O cancelamento segue a nota de mesma chave, se ela vier.
+    eventos: dict[ConsultaATF | None, list[tuple[str, bytes]]] = field(default_factory=dict)
 
     def pendentes(self, consultas: dict[str, set[ConsultaATF]]) -> set[ConsultaATF]:
         return {chave for chaves in consultas.values() for chave in chaves if chave not in self.respostas}
@@ -1665,8 +1666,8 @@ class AtfPB:
                     if classe is RespostaATF.OUTRA_CONSULTA:
                         recolha.ignorados.extend(anexos)
                         continue
-                    if classe is RespostaATF.SO_EVENTOS and len(chaves) == 1 and not faltou_anexo:
-                        recolha.eventos.setdefault(*chaves, []).extend(anexos)
+                    if classe is RespostaATF.SO_EVENTOS and not faltou_anexo:
+                        recolha.eventos.setdefault(next(iter(chaves)) if len(chaves) == 1 else None, []).extend(anexos)
                         self._log("Mensagem só com cancelamento: a consulta continua à espera das notas")
                         continue
                     if classe is RespostaATF.AUSENCIA_AMBIGUA and not faltou_anexo:

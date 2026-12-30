@@ -511,25 +511,28 @@ class Executor:
                         return RespostaATF.SEM_DADOS, candidatas
                     return RespostaATF.AUSENCIA_AMBIGUA, candidatas
                 return RespostaATF.CONFERENCIA, candidatas
-            xmls, datas = [], []
+            xmls, datas, meses = [], [], set()
             for nome, dados in anexos:
                 lidos, incompleto = arquivos.inspecionar_anexo(dados, nome)
                 notas = [arquivos.ler_xml(xml) for _, xml in lidos]
                 if incompleto or not notas or None in notas:
                     return RespostaATF.CONFERENCIA, candidatas
                 datas.extend(nota.emissao for nota in notas if not nota.evento)
+                meses.update(f"20{nota.chave[2:4]}-{nota.chave[4:6]}" for nota in notas)
                 xmls.extend(lidos)
             if datas and any(not intervalo[0] <= data <= intervalo[1] for data in datas):
                 if all(not intervalo[0] <= data <= intervalo[1] for data in datas):
                     return RespostaATF.OUTRA_CONSULTA, set()
                 return RespostaATF.CONFERENCIA, candidatas
+            if not datas and not any(intervalo[0][:7] <= mes <= intervalo[1][:7] for mes in meses):
+                return RespostaATF.OUTRA_CONSULTA, set()  # só cancelamento, de nota de outro mês
             alvos_mensagem = [arquivos.Alvo(ie, por_ie[ie].cnpj, [tipo]) for ie, tipo in candidatas]
             # a mensagem que diz a inscrição e só serve a uma consulta é da empresa, mesmo que traga só o evento
             identificados, _ = arquivos.distribuir(xmls, alvos_mensagem, da_empresa=bool(documento) and len(candidatas) == 1)
             chaves = set(identificados)
-            if not chaves:
-                return RespostaATF.OUTRA_CONSULTA, set()
-            return RespostaATF.DOCUMENTOS if datas else RespostaATF.SO_EVENTOS, chaves
+            if not datas:
+                return RespostaATF.SO_EVENTOS, chaves
+            return (RespostaATF.DOCUMENTOS if chaves else RespostaATF.OUTRA_CONSULTA), chaves
         # as respostas chegam depois do clique em Consultar (hora do próprio ATF)
         horas = [e.hora for e in envios.values() if e.hora]
         desde = min(horas) if horas else datetime.now() - timedelta(minutes=1)
@@ -618,6 +621,28 @@ class Executor:
         # ou cancelou, e tudo o que foi pedido já chegou, nada mais virá: presa, a caixa bloquearia o login de vez.
         return not any(t.reserva_perdida and not t.parada_decidida and t.ie in ies_enviadas for t in trabalhos)
 
+    @staticmethod
+    def _eventos_por_consulta(recolha: Recolha):
+        """O cancelamento que veio sozinho segue a nota de mesma chave, em qualquer consulta da rodada. Sem a nota, fica com a
+        consulta que a mensagem identifica. Os arquivos com algum que não é de ninguém voltam à parte, para conferência."""
+        def ler(anexo):
+            nome, dados = anexo
+            return [(n, xml, arquivos.ler_xml(xml)) for n, xml in arquivos.inspecionar_anexo(dados, nome)[0]]
+        notas = {consulta: {info.chave for anexo in anexos for _, _, info in ler(anexo) if info and not info.evento}
+                 for consulta, anexos in recolha.respostas.items()} if recolha.eventos else {}
+        eventos, soltos = {}, []
+        for dona, anexos in recolha.eventos.items():
+            if dona:
+                eventos.setdefault(dona, []).extend(anexos)
+            for anexo in anexos:
+                for nome, xml, info in ler(anexo):
+                    das_notas = [consulta for consulta, chaves in notas.items() if info.chave in chaves and consulta != dona]
+                    for consulta in das_notas:
+                        eventos.setdefault(consulta, []).append((nome, xml))
+                    if not das_notas and not dona and anexo not in soltos:
+                        soltos.append(anexo)
+        return eventos, soltos
+
     def _salvar_recolha(self, trabalhos: list[Trabalho], alvos, recolha: Recolha, salvar_empresas: bool = True):
         """Salva os anexos de cada consulta e guarda os demais para conferência."""
         t0 = trabalhos[0]
@@ -625,9 +650,11 @@ class Executor:
         sem_empresa = list(recolha.ignorados)
         brutos = list(recolha.conferencia)
         alvos_por_ie = {alvo.ie: alvo for alvo in alvos}
-        for chave in recolha.respostas.keys() | recolha.eventos.keys():
+        eventos, soltos = self._eventos_por_consulta(recolha)
+        brutos.extend(soltos)
+        for chave in recolha.respostas.keys() | eventos.keys():
             # o cancelamento que veio em outra mensagem conta junto com as notas da consulta
-            anexos = [*recolha.respostas.get(chave, []), *recolha.eventos.get(chave, [])]
+            anexos = [*recolha.respostas.get(chave, []), *eventos.get(chave, [])]
             if anexos:
                 ie, tipo = chave
                 alvo = arquivos.Alvo(ie, alvos_por_ie[ie].cnpj, [tipo])
@@ -717,8 +744,8 @@ class Executor:
                 continue
             resposta = recolha.respostas.get(chave)
             baixados = por_destino.get(chave, []) if resposta else []
-            # Só o cancelamento chegou: fica na pasta da empresa, para valer quando a nota vier. O pedido continua sem as notas.
-            so_eventos = por_destino.get(chave, []) if not resposta and (final or chave not in faltam) else []
+            # Só o cancelamento chegou: fica logo na pasta da empresa, para valer quando a nota vier. O pedido continua sem as notas.
+            so_eventos = por_destino.get(chave, []) if not resposta else []
             incerta = chave in recolha.incertas
             # Na releitura ainda pode chegar um XML que contradiga uma ausência da caixa.
             sem = envio.ok and (envio.sem_notas or (resposta == [] and (final or not faltam)))
