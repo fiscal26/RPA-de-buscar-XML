@@ -213,6 +213,7 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
     except ErroNfce as e:
         partes.append(str(e))
         res.status, res.espera_minutos = "erro", 61
+    res.buscas = nfce.sem_as_da_queda(res)
     nfce.marcar_fora_da_sequencia(list(res.notas.values()), res.series)
     partes.insert(0, f"{len({c for s in res.series for c in s.achadas.values()} | set(procuradas))} NF-e nova(s)")
 

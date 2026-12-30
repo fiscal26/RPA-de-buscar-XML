@@ -129,6 +129,21 @@ def test_servico_fora_do_ar_nao_conta_como_tentativa_sem_resposta(tmp_path):
     assert [n["numero"] for n in r["notas"]] == [7000], "o que já foi achado não se perde"
 
 
+@pytest.mark.parametrize("quantas", [1, 2, 5])
+@pytest.mark.parametrize("modulo", ["nfce", "nfe_emitidas"])
+def test_a_queda_da_sefaz_nao_gasta_tentativa_nem_com_uma_busca_so(tmp_path, modulo, quantas):
+    class Fora(SvrsSeries):
+        def post(self, *a, **k):
+            self.forcado = {("001", n): "999" for n in range(1, 9999)}
+            return super().post(*a, **k)
+    buscas = [_pedido(7000 + n, i=f"b{n}") for n in range(quantas)]
+    if modulo == "nfce":
+        r = nfce.monitorar(_cliente(Fora({}), 500), {"nome": "Loja", "cnpj": CNPJ, "danfe": False, "series": [{"serie": "001", "chave_referencia": chave(2400)}], "buscas": buscas}, tmp_path, {})
+    else:
+        r = nfe_emitidas.monitorar(nfe_emitidas.ClienteSvrsNfe(Fora({}), intervalo=0, limite=500, dormir=lambda s: None), emit._empresa(buscas=buscas), tmp_path, {"pdf": False}, portal=emit.PortalFalso())
+    assert (r.status, r.espera_minutos, r.buscas) == ("erro", 61, [])
+
+
 def test_serie_que_o_monitor_nao_acompanha_tambem_e_procurada(tmp_path):
     banco = Banco({**_notas(), ("007", 12): chave(12, "2608", "007")})
     banco.rodada(tmp_path)
@@ -220,7 +235,7 @@ def test_recebida_que_vem_so_em_resumo_segue_o_caminho_da_ciencia(tmp_path, cert
 
 
 @pytest.mark.parametrize("cstat,desfecho", [("137", "nao_existe"), ("217", "nao_existe"), ("632", "prazo"), ("640", "sem_acesso"), ("653", "cancelada"), ("654", "denegada"),
-                                            ("236", "recusada"), ("138", "inconclusiva"), ("999", "inconclusiva")])
+                                            ("236", "recusada"), ("138", "ilegivel"), ("999", "inconclusiva")])
 def test_a_recusada_pela_sefaz_nao_vira_nota_no_acervo(tmp_path, cstat, desfecho):
     r = _receber(Ambiente({chave_recebida(7): cstat}), tmp_path, chave_recebida(7))
     assert r.notas == {} and [(b["id"], b["desfecho"]) for b in r.buscas] == [("b0", desfecho)]
@@ -236,7 +251,13 @@ def test_656_na_busca_para_as_consultas_e_deixa_todas_abertas(tmp_path):
 def test_a_busca_divide_a_cota_por_hora_com_as_outras_consultas(tmp_path):
     amb = Ambiente()
     r = _receber(amb, tmp_path, *(chave_recebida(n) for n in range(100, 115)), pendentes=[{"chave": chave_recebida(n), "manifestada": True} for n in range(200, 230)])
+    assert r.espera_minutos == nfe.ESPERA_SEFAZ_MINUTOS, "as cinco que não couberam vão na próxima hora"
     assert len(r.buscas) == nfe.BUSCAS_POR_RODADA and amb.consultas() == nfe.LIMITE_CONSULTAS_PONTUAIS
+
+
+def test_as_buscas_que_nao_couberam_vao_na_hora_seguinte(tmp_path):
+    r = _receber(Ambiente(), tmp_path, *(chave_recebida(n) for n in range(100, 100 + nfe.BUSCAS_POR_RODADA + 1)))
+    assert (len(r.buscas), r.espera_minutos) == (nfe.BUSCAS_POR_RODADA, nfe.ESPERA_SEFAZ_MINUTOS)
 
 
 def test_sem_contato_na_busca_volta_em_uma_hora_e_guarda_o_resto(tmp_path, monkeypatch):
@@ -249,6 +270,16 @@ def test_sem_contato_na_busca_volta_em_uma_hora_e_guarda_o_resto(tmp_path, monke
     r = _receber(Ambiente(), tmp_path, chave_recebida(7), chave_recebida(8))
     assert tentadas == [chave_recebida(7)], "caiu na primeira: não insiste na segunda"
     assert (r.notas, r.buscas, r.espera_minutos) == ({}, [], nfe.ESPERA_SEFAZ_MINUTOS) and "sem contato" in r.aviso
+
+
+@pytest.mark.parametrize("erro,respostas,espera", [(OSError("disco cheio"), [], 61), (nfe.IdentidadeArmazenamentoInvalida("caminho"), [("b0", "ilegivel")], 0)])
+def test_a_nota_que_veio_e_nao_foi_guardada_nao_e_dada_como_sem_resposta(tmp_path, monkeypatch, erro, respostas, espera):
+    def falha(*a, **k):
+        raise erro
+    monkeypatch.setattr(nfe, "salvar_nota", falha)
+    r = _receber(Ambiente(por_chave={chave_recebida(7): proc_nfe(7)}), tmp_path, chave_recebida(7))
+    assert r.notas == {} and [(b["id"], b["desfecho"]) for b in r.buscas] == respostas
+    assert r.espera_minutos == espera and r.aviso
 
 
 # ---------------------------------------------------------------- a linha do robô

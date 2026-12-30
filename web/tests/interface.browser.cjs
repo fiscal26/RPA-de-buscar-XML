@@ -1268,7 +1268,7 @@ async function acessivel(page, seletor = 'main') {
     await q.getByRole('alert').getByText('Não foi possível salvar agora. Tente de novo em alguns minutos.').waitFor();
     await pedir('2026-02', '02/2026');
     await q.getByText('Não havia nota nova nem apagada para entregar.', { exact: false }).waitFor();
-    await p.reload();
+    await p.reload({ waitUntil: 'networkidle' }); // o diálogo só abre com a página pronta
     assert.ok(await q.evaluate((d) => d.open), 'o quadro fica aberto quando o resultado acaba de chegar');
     await pedir('2026-11', '11/2026');
     await q.getByRole('status').getByText('Entrega de 11/2026 pedida.', { exact: false }).waitFor();
@@ -1326,6 +1326,9 @@ async function acessivel(page, seletor = 'main') {
     assert.equal(await oferta(p).count(), 0);
     await p.goto(`${url}/painel/monitor/nfce/nfce-1?q=padaria`);
     assert.equal(await oferta(p).count(), 0, 'texto não é número de nota');
+    await p.goto(`${url}/painel/monitor/nfce/nfce-1?q=11122233`);
+    assert.ok(await p.locator('table tbody tr').count() > 0);
+    assert.equal(await oferta(p).count(), 0, 'pedaço de CPF ou CNPJ com notas à vista não é número de nota');
     await p.context().close();
     p = await abrir(390, 'emitidas/emit-1?q=77');
     assert.equal(await oferta(p).getByLabel('Série').inputValue(), '1', 'a empresa só tem uma série');
@@ -1356,6 +1359,11 @@ async function acessivel(page, seletor = 'main') {
     await oferta(p).getByRole('button', { name: 'Procurar na SEFAZ' }).click();
     await p.getByRole('status').getByText('Busca da nota pedida.', { exact: false }).waitFor();
     await quadro(p).getByText(`Chave ${chave}`).waitFor();
+    await p.context().close();
+    const soCancelamento = Array.from({ length: 99 }, (_, i) => base.slice(0, 41) + String(i).padStart(2, '0')).map((c) => c + dv(c)).find((c) => c.endsWith('9'));
+    p = await abrir(390, `empresa-3?chave=${soCancelamento}`);
+    await p.getByText('Esta nota foi cancelada. Só o cancelamento dela chegou, sem o XML.').waitFor();
+    assert.equal(await oferta(p).count(), 0); assert.equal(await p.getByText('lista de outra empresa', { exact: false }).count(), 0);
     await p.context().close();
     p = await abrir(390, 'nfce/nfce-1?q=6', 'claro', 'monitor');
     await oferta(p).getByText('também entram na pasta da Domínio', { exact: false }).waitFor();

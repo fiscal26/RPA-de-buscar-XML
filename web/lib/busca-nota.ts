@@ -49,16 +49,20 @@ export function lerChaveRecebida(texto: string, cnpj: string): { chave?: string;
   return { chave };
 }
 
-/** Sem nenhuma resposta em mais de um dia, o robô está parado ou desatualizado. */
-export const buscaParada = (b: BuscaNota, agora: number) => !b.resultado && !b.tentativas && agora - Date.parse(b.pedida_em) > 25 * 3_600_000;
+/** Sem nenhuma resposta em mais de um dia, com a empresa em dia: o robô está parado ou desatualizado. */
+export const buscaParada = (b: BuscaNota, agora: number, status: string) => !["certificado", "referencia", "erro"].includes(status) && !b.resultado && !b.tentativas && agora - Date.parse(b.pedida_em) > 25 * 3_600_000;
+
+/** O evento de cancelamento chega sozinho, sem número nem data, quando a SEFAZ não entregou a nota antes. */
+export const SO_O_CANCELAMENTO = "Esta nota foi cancelada. Só o cancelamento dela chegou, sem o XML.";
 
 const mes = (iso: string | null) => (iso ? competenciaBR(mesDe(iso)) : "");
 
 /** O que aconteceu com uma busca, em frases curtas. `proxima`: quando o robô consulta a empresa de novo. */
-export function resultadoBusca(b: BuscaNota, o: { agora: number; proxima: string | null; consultando: boolean; origem: OrigemMonitor; avulsa: boolean }): string {
+export function resultadoBusca(b: BuscaNota, o: { agora: number; proxima: string | null; status: string; origem: OrigemMonitor; avulsa: boolean }): string {
   const em = b.encerrada_em ? ` (${dataHoraBR(b.encerrada_em)})` : "";
   switch (b.resultado) {
     case "achada":
+      if (!b.emissao && o.origem === "nfe_recebidas") return SO_O_CANCELAMENTO;
       return `Achada${b.emissao ? `. É de ${mes(b.emissao)}` : ""}.` + (b.na_lista ? "" : " Ela aparece na lista de outra empresa do escritório que também recebeu esta nota.")
         + (o.avulsa ? " Ela está fora da numeração que o robô acompanha: as notas vizinhas não são buscadas sozinhas. Procure cada uma pelo número." : "");
     case "nao_existe":
@@ -70,11 +74,15 @@ export function resultadoBusca(b: BuscaNota, o: { agora: number; proxima: string
     case "cancelada": return "Esta nota foi cancelada, e a SEFAZ não entrega mais o arquivo.";
     case "denegada": return "O uso desta nota foi denegado, e a SEFAZ não entrega o arquivo.";
     case "recusada": return `A SEFAZ recusou a consulta desta nota${em}. Confira os dados. Se estiverem certos, fale com a LotiVisse.`;
+    case "ilegivel": return `A SEFAZ entregou a nota, mas o arquivo não pôde ser lido ou guardado${em}. Fale com a LotiVisse.`;
     case "sem_resposta": return `A SEFAZ não respondeu sobre esta nota em três consultas${em}. A nota pode existir: confira com quem emitiu ou peça de novo.`;
     case "parou": return "Interrompida, porque o escritório foi suspenso ou a empresa saiu do monitor. Peça de novo quando voltar.";
   }
-  if (buscaParada(b, o.agora)) return "O robô não respondeu a esta busca em mais de um dia. Fale com a LotiVisse.";
-  const quando = o.consultando ? "O robô está consultando a empresa agora." : o.proxima && Date.parse(o.proxima) > o.agora + 60_000 ? `Próxima consulta do robô: ${dataHoraBR(o.proxima)}.` : "O robô consulta em alguns minutos.";
+  if (o.status === "certificado") return "Esperando um certificado A1 válido desta empresa. Envie em Certificados.";
+  if (o.status === "referencia") return "Esperando uma nota de referência desta empresa.";
+  if (buscaParada(b, o.agora, o.status)) return "O robô não respondeu a esta busca em mais de um dia. Fale com a LotiVisse.";
+  const quando = o.status === "processando" ? "O robô está consultando a empresa agora." : o.proxima && Date.parse(o.proxima) > o.agora + 60_000 ? `Próxima consulta do robô: ${dataHoraBR(o.proxima)}.` : "O robô consulta em alguns minutos.";
+  if (o.status === "erro") return `A última consulta desta empresa falhou. O robô tenta de novo. ${quando}`;
   return b.tentativas ? `A SEFAZ ainda não respondeu sobre esta nota. O robô tenta de novo. ${quando}` : `Na fila. ${quando}`;
 }
 

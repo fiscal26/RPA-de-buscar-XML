@@ -42,13 +42,13 @@ test('chave da recebida é conferida antes de gastar consulta', () => {
 
 const AGORA = Date.parse('2026-12-30T15:00:00Z');
 const b = (o = {}) => ({ id: 'b', serie: '001', numero: 5, chave: null, pedida_em: '2026-12-30T12:00:00Z', pedida_nome: 'Ana', tentativas: 0, encerrada_em: null, resultado: '', nota: null, emissao: null, na_lista: true, ...o });
-const diz = (busca, o = {}) => resultadoBusca(busca, { agora: AGORA, proxima: '2026-12-30T15:20:00Z', consultando: false, origem: 'nfce_monitor', avulsa: false, ...o });
+const diz = (busca, o = {}) => resultadoBusca(busca, { agora: AGORA, proxima: '2026-12-30T15:20:00Z', status: 'ok', origem: 'nfce_monitor', avulsa: false, ...o });
 
 test('cada resultado do banco tem frase própria, sem repetir', () => {
   const sql = fs.readFileSync(path.join(raiz, 'supabase/migrations/20261231180000_monitores_busca.sql'), 'utf8');
   const lista = sql.match(/desfecho in \(([^)]*)\)/)[1].match(/'[a-z_]+'/g).map((x) => x.slice(1, -1));
   assert.ok(lista.length >= 9);
-  const frases = [...lista, 'achada'].map((resultado) => diz(b({ resultado, encerrada_em: '2026-12-30T14:00:00Z' })));
+  const frases = [...lista, 'achada'].map((resultado) => diz(b({ resultado, emissao: resultado === 'achada' ? '2026-11-10T12:00:00Z' : null, encerrada_em: '2026-12-30T14:00:00Z' })));
   assert.equal(new Set(frases).size, frases.length);
   for (const f of frases) assert.doesNotMatch(f, /^Na fila|undefined|null/);
   const recusas = new Set([...sql.matchAll(/return '([a-z_]+)'/g)].map((m) => m[1]).filter((x) => x !== 'ok'));
@@ -58,11 +58,23 @@ test('cada resultado do banco tem frase própria, sem repetir', () => {
 test('em andamento: diz quando o robô consulta, e avisa quando ele não responde', () => {
   assert.equal(diz(b()), 'Na fila. Próxima consulta do robô: 30/12/2026, 12:20.');
   assert.equal(diz(b(), { proxima: '2026-12-30T14:59:00Z' }), 'Na fila. O robô consulta em alguns minutos.');
-  assert.equal(diz(b(), { consultando: true }), 'Na fila. O robô está consultando a empresa agora.');
+  assert.equal(diz(b(), { status: 'processando' }), 'Na fila. O robô está consultando a empresa agora.');
   assert.match(diz(b({ tentativas: 2 })), /ainda não respondeu sobre esta nota\. O robô tenta de novo/);
   const velha = b({ pedida_em: '2026-12-29T13:59:00Z' });
-  assert.ok(buscaParada(velha, AGORA) && !buscaParada({ ...velha, tentativas: 1 }, AGORA) && !buscaParada(b({ pedida_em: '2026-12-29T14:01:00Z' }), AGORA));
+  assert.ok(buscaParada(velha, AGORA, 'ok') && !buscaParada({ ...velha, tentativas: 1 }, AGORA, 'ok') && !buscaParada(b({ pedida_em: '2026-12-29T14:01:00Z' }), AGORA, 'ok'));
   assert.match(diz(velha), /não respondeu a esta busca em mais de um dia/);
+});
+
+test('sem certificado, sem referência ou com a SEFAZ fora do ar, a culpa não é do robô', () => {
+  const velha = b({ pedida_em: '2026-12-28T12:00:00Z' });
+  for (const [status, texto] of [['certificado', /certificado A1 válido/], ['referencia', /nota de referência/], ['erro', /consulta desta empresa falhou\. O robô tenta de novo\. Próxima consulta/]]) {
+    assert.match(diz(velha, { status }), texto); assert.equal(buscaParada(velha, AGORA, status), false);
+  }
+});
+
+test('recebida de que só chegou o cancelamento', () => {
+  assert.match(diz(b({ resultado: 'achada' }), { origem: 'nfe_recebidas' }), /Só o cancelamento dela chegou/);
+  assert.equal(diz(b({ resultado: 'achada' })), 'Achada.');
 });
 
 test('achada: o mês, o aviso da avulsa e a nota que aparece em outra empresa', () => {

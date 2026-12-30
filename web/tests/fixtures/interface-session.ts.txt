@@ -328,6 +328,7 @@ function buscaRpc(nome: string, p: Record<string, any>) {
     b("b1", 9001, "", { tentativas: 1 }), b("b2", 9002, "", { pedida_em: hora(30) }), b("b3", nota.numero, "achada", { nota: nota.chave, emissao: nota.emissao }),
     b("b4", 9004, "nao_existe"), b("b5", 9005, "sem_chave"), b("b6", 9006, "recusada"), b("b7", 9007, "sem_resposta"), b("b8", 9008, "parou")] };
   const buscas = g.__buscas[`${p.p_origem}:${p.p_cnpj}`] ??= [];
+  if (nome === "xml_monitor_procurar" && recebida && p.p_chave?.endsWith("9")) return { data: { notas: [{ chave: p.p_chave, serie: "", numero: "", emissao: null, situacao: "cancelada", na_lista: true }], outras: [], avulsas: [], buscas }, error: null };
   const notas = dados[tabela].filter((n) => n.cnpj === p.p_cnpj && (p.p_chave ? n.chave === p.p_chave : p.p_numero && n.numero === p.p_numero && (!p.p_serie || n.serie === p.p_serie)));
   if (nome === "xml_monitor_procurar") return { data: { notas: notas.map((n) => ({ chave: n.chave, serie: n.serie, numero: String(n.numero), emissao: n.emissao, situacao: n.situacao, na_lista: true })),
     outras: recebida && p.p_chave ? ["Mercado Sol Filial"] : [], avulsas: recebida ? [] : buscas.filter((x) => x.id === "b3").map((x) => ({ serie: x.serie, numero: x.numero })), buscas }, error: null };

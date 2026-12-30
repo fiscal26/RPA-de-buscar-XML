@@ -864,7 +864,8 @@ def _reler_lacunas(cliente: ClienteNfe, res: ResultadoMonitor, resumos, destino,
 
 
 # o que cada resposta da SEFAZ diz da nota pedida pela chave; as outras são recusa
-BUSCA_PELA_CHAVE = {"137": "nao_existe", "217": "nao_existe", XML_FORA_PRAZO: "prazo", "640": "sem_acesso", "653": "cancelada", "654": "denegada"}
+BUSCA_PELA_CHAVE = {"137": "nao_existe", "217": "nao_existe", XML_FORA_PRAZO: "prazo", "640": "sem_acesso", "653": "cancelada", "654": "denegada",
+                     "138": "ilegivel"}  # o documento veio, mas não abriu ou não pôde ser guardado
 BUSCAS_POR_RODADA = 10
 
 
@@ -872,7 +873,10 @@ def _procurar_pedidas(cliente: ClienteNfe, buscas: list[dict], feitas: int, res:
     """As notas que o escritório mandou procurar pela chave (PO-78-47). Só entra no acervo a que veio em documento: a recusada não vira
     nota. Devolve quantas consultas fez, porque a cota por hora é a mesma das outras consultas pela chave."""
     consultas = 0
-    for b in [] if res.espera_minutos else buscas[:max(0, min(BUSCAS_POR_RODADA, LIMITE_CONSULTAS_PONTUAIS - feitas))]:
+    limite = 0 if res.espera_minutos else max(0, min(BUSCAS_POR_RODADA, LIMITE_CONSULTAS_PONTUAIS - feitas))
+    if len(buscas) > limite:
+        res.espera_minutos = res.espera_minutos or ESPERA_SEFAZ_MINUTOS  # as que não couberam vão na próxima hora
+    for b in buscas[:limite]:
         chave = b["chave"]
         if chave in res.notas:
             continue  # chegou pela distribuição nesta mesma rodada
@@ -886,10 +890,12 @@ def _procurar_pedidas(cliente: ClienteNfe, buscas: list[dict], feitas: int, res:
         if r.cstat == "656":
             _avisar_bloqueio(res, r)
             return LIMITE_CONSULTAS_PONTUAIS  # nenhuma outra consulta nesta rodada
-        for doc in r.documentos:
-            _guardar_documento(doc, res, resumos, destino, contexto, pdf, confirmar)
+        if not all([_guardar_documento(doc, res, resumos, destino, contexto, pdf, confirmar) for doc in r.documentos]):
+            _avisar(res, "nota pedida pela chave não gravada; fica para a próxima consulta")  # disco ou pasta em uso
+            res.espera_minutos = ESPERA_SEFAZ_MINUTOS
+            break
         if chave not in res.notas:
-            sem_resposta = r.cstat == "138" or r.cstat in ("", "108", "109", "999")  # 138: o documento veio, mas não abriu ou não foi gravado
+            sem_resposta = r.cstat in ("", "108", "109", "999")
             res.buscas.append({"id": b["id"], "desfecho": "inconclusiva" if sem_resposta else BUSCA_PELA_CHAVE.get(r.cstat, "recusada"),
                                "motivo": f"{r.cstat} {r.motivo}".strip()})
     return consultas

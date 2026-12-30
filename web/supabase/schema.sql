@@ -10254,7 +10254,7 @@ create table if not exists public.xml_monitor_buscas (
   pedida_nome  text not null default '',
   tentativas   integer not null default 0,   -- vezes em que a SEFAZ não respondeu sobre esta nota
   encerrada_em timestamptz,
-  desfecho     text not null default '' check (desfecho in ('', 'nao_existe', 'sem_chave', 'prazo', 'sem_acesso', 'cancelada', 'denegada', 'recusada', 'sem_resposta', 'parou')),
+  desfecho     text not null default '' check (desfecho in ('', 'nao_existe', 'sem_chave', 'prazo', 'sem_acesso', 'cancelada', 'denegada', 'recusada', 'ilegivel', 'sem_resposta', 'parou')),
   motivo       text not null default '',     -- o que a SEFAZ escreveu, para a LotiVisse conferir
   check ((encerrada_em is null) = (desfecho = '')),
   check (case when origem = 'nfe_recebidas' then chave is not null and serie is null and numero is null
@@ -10433,7 +10433,7 @@ begin
          desfecho = case when r.desfecho <> 'inconclusiva' then r.desfecho when b.tentativas >= 2 then 'sem_resposta' else '' end
     from public.xml_monitor_busca_vigente(p_origem, p_id, p_tentativa) m, jsonb_to_recordset(coalesce(p_respostas, '[]'::jsonb)) as r(id uuid, desfecho text, motivo text)
    where b.id = r.id and b.org_id = m.org_id and b.cnpj = m.cnpj and b.origem = p_origem and b.encerrada_em is null
-     and r.desfecho in ('nao_existe', 'sem_chave', 'prazo', 'sem_acesso', 'cancelada', 'denegada', 'recusada', 'inconclusiva');
+     and r.desfecho in ('nao_existe', 'sem_chave', 'prazo', 'sem_acesso', 'cancelada', 'denegada', 'recusada', 'ilegivel', 'inconclusiva');
   get diagnostics v_quantas = row_count;
   return v_quantas;
 end $$;

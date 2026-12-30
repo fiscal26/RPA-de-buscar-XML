@@ -591,11 +591,7 @@ def procurar_pedidas(cliente: ClienteSvrs, series: list[EstadoSerie], buscas: li
         serie, numero = b["serie"], int(b["numero"])
         s = por_serie.get(serie)
         r = cliente.achar((s or series[0]).referencia, serie, numero)
-        try:
-            inconclusiva = exigir_conclusiva(r, f"se o número {numero} da série {serie} existe", cliente)
-        except Inconclusiva:  # o serviço caiu: não conta como tentativa sem resposta destas notas
-            respostas[:] = [x for x in respostas if x["desfecho"] != "inconclusiva"]
-            raise
+        inconclusiva = exigir_conclusiva(r, f"se o número {numero} da série {serie} existe", cliente)
         if r.chave:
             if s and s.maior_numero and (s.menor_consultado or int(s.referencia[25:34])) <= numero <= s.maior_numero:
                 s.achadas[numero] = r.chave
@@ -611,6 +607,11 @@ def procurar_pedidas(cliente: ClienteSvrs, series: list[EstadoSerie], buscas: li
         else:
             desfecho = "sem_chave" if r.cstat in EXISTE_COM_OUTRA_CHAVE else "nao_existe" if r.cstat in SEM_NOTA else "recusada"
             respostas.append({"id": b["id"], "desfecho": desfecho, "motivo": f"{r.cstat} {r.motivo}".strip()})
+
+
+def sem_as_da_queda(res) -> list[dict]:
+    """O serviço caiu nesta rodada: a busca sem resposta não gasta tentativa."""
+    return [b for b in res.buscas if res.status != "erro" or b["desfecho"] != "inconclusiva"]
 
 
 # ====================================================================== resultado
@@ -812,6 +813,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
     except ErroNfce as e:
         partes.append(str(e))
         res.status, res.espera_minutos = "erro", 61
+    res.buscas = sem_as_da_queda(res)
     marcar_fora_da_sequencia(list(res.notas.values()), res.series)
     partes.insert(0, f"{len({c for s in res.series for c in s.achadas.values()} | set(procuradas))} NFC-e nova(s)")
 

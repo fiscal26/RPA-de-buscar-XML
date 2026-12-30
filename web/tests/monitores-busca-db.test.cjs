@@ -189,6 +189,16 @@ test("o robô responde só o que não achou; três vezes sem resposta da SEFAZ e
   assert.equal(await buscar(ANA, { numero: 1 }), "ok", "o número pode chegar depois: dá para pedir de novo");
 });
 
+test("cada resultado que o robô sabe dizer é aceito e chega à tela", async () => {
+  await serie("nfce_monitor", await monitor("nfce_monitor"));
+  const robo = ["nfe.py", "nfce.py"].map((f) => fs.readFileSync(require("node:path").join(__dirname, "../../robo", f), "utf8")).join();
+  const desfechos = ["nao_existe", "sem_chave", "prazo", "sem_acesso", "cancelada", "denegada", "recusada", "ilegivel"];
+  for (const d of desfechos) { assert.ok(robo.includes(`"${d}"`), d); assert.equal(await buscar(ANA, { numero: 900 + desfechos.indexOf(d) }), "ok"); }
+  const m = await pegar("nfce_monitor"), pedidas = await abertas("nfce_monitor", m);
+  assert.equal(await responder("nfce_monitor", m, pedidas.map((b) => ({ id: b.id, desfecho: desfechos[b.numero - 900] }))), desfechos.length);
+  assert.deepEqual((await tela(ANA)).buscas.map((b) => [b.numero, b.resultado]).sort(), desfechos.map((d, i) => [900 + i, d]));
+});
+
 test("suspender ou tirar a empresa do monitor encerra a busca, e a volta exige pedido novo", async () => {
   const parar = async (origem, sql, volta) => {
     const id = await monitor(origem); if (SERIES[origem]) await serie(origem, id);
