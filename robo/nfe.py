@@ -893,7 +893,7 @@ def _procurar_pedidas(cliente: ClienteNfe, buscas: list[dict], feitas: int, res:
         if not all([_guardar_documento(doc, res, resumos, destino, contexto, pdf, confirmar) for doc in r.documentos]):
             _avisar(res, "nota pedida pela chave não gravada; fica para a próxima consulta")  # disco ou pasta em uso
             res.espera_minutos = ESPERA_SEFAZ_MINUTOS
-            break
+            continue  # a que nunca grava volta sempre na frente: não pode prender as outras
         if chave not in res.notas:
             sem_resposta = r.cstat in ("", "108", "109", "999")
             res.buscas.append({"id": b["id"], "desfecho": "inconclusiva" if sem_resposta else BUSCA_PELA_CHAVE.get(r.cstat, "recusada"),

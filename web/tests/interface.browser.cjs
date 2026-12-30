@@ -1326,7 +1326,7 @@ async function acessivel(page, seletor = 'main') {
     assert.equal(await oferta(p).count(), 0);
     await p.goto(`${url}/painel/monitor/nfce/nfce-1?q=padaria`);
     assert.equal(await oferta(p).count(), 0, 'texto não é número de nota');
-    await p.goto(`${url}/painel/monitor/nfce/nfce-1?q=11122233`);
+    await p.goto(`${url}/painel/monitor/nfce/nfce-1?q=11122233`); // o trecho de um protocolo que está na lista
     assert.ok(await p.locator('table tbody tr').count() > 0);
     assert.equal(await p.getByText('já consta', { exact: false }).count(), 0, 'a nota já está na lista: não repete');
     assert.equal(await oferta(p).count(), 0, 'pedaço de CPF ou CNPJ com notas à vista não é número de nota');

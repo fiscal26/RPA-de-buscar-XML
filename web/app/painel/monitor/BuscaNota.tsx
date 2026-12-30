@@ -10,7 +10,7 @@ const A_VISTA = 5;
 
 /** Embaixo da busca da tela: a nota que está em outro mês, a oferta de procurar a que não consta e o resultado das últimas buscas (PO-78-47). */
 export default function BuscaNota({ acervo, alvo, naTela, empresa, origem, entrega }: {
-  acervo: AcervoBusca | "falha" | null; alvo: { serie?: string | null; numero?: number | null; chave?: string | null } | null; naTela: string[];
+  acervo: AcervoBusca | "falha" | null; alvo: { serie?: string | null; numero?: number | null; chave?: string | null; pedaco?: boolean } | null; naTela: string[];
   empresa: { id: string; org_id: string; cnpj: string; status: string; proxima_consulta: string; ciencia?: boolean }; origem: OrigemMonitor; entrega: EntregaMonitor | "falha" | null;
 }) {
   if (!acervo) return null;
@@ -19,8 +19,8 @@ export default function BuscaNota({ acervo, alvo, naTela, empresa, origem, entre
   const visiveis = new Set(naTela), foraDaTela = alvo && !acervo.notas.some((n) => visiveis.has(n.chave)) ? acervo.notas : [];
   const consta = acervo.notas.length > 0;
   const pedida = !!alvo && acervo.buscas.some((b) => !b.resultado && (alvo.chave ? b.chave === alvo.chave : b.numero === alvo.numero && (!alvo.serie || b.serie === alvo.serie)));
-  // 8 dígitos ou mais com notas à vista: é pedaço de CNPJ, de CPF ou de protocolo, e não número de nota
-  const outroNumero = !!alvo?.numero && alvo.numero >= 10_000_000 && naTela.length > 0;
+  // com notas à vista, é pedaço de CNPJ, de CPF ou de protocolo, e não número de nota
+  const outroNumero = !!alvo?.pedaco && naTela.length > 0;
   const abertas = acervo.buscas.filter((b) => !b.resultado), avulsas = new Set(acervo.avulsas.map((a) => `${a.serie}:${a.numero}`));
   const recente = acervo.buscas.some((b) => b.encerrada_em && agora - Date.parse(b.encerrada_em) < 86_400_000) || acervo.buscas.some((b) => b.resultado === "achada" && agora - Date.parse(b.pedida_em) < 86_400_000);
   const lista = [...abertas, ...acervo.buscas.filter((b) => b.resultado)];
@@ -34,7 +34,7 @@ export default function BuscaNota({ acervo, alvo, naTela, empresa, origem, entre
     </li>;
   };
   return <div className="busca-nota">
-    <AutoRefresh ativo={abertas.some((b) => !buscaParada(b, agora, empresa.status))} segundos={30} />
+    <AutoRefresh ativo={abertas.some((b) => !buscaParada(b, agora, ""))} segundos={30} />
     {foraDaTela.map((n) => {
       if (recebida && !n.emissao) return <p key={n.chave} className="faixa neutra">{SO_O_CANCELAMENTO}</p>;
       const link = n.na_lista ? linkDaNota(base, origem, n) : null;

@@ -21,6 +21,8 @@ test('número da nota: só dígitos, com a série do filtro ou a única da empre
   assert.deepEqual(lerNumero('1234', '2', ['001', '002'], CNPJ, '65'), { serie: '002', numero: 1234 });
   assert.deepEqual(lerNumero('1234', '', ['001', '002'], CNPJ, '65'), { serie: null, numero: 1234 }, 'com duas séries, a tela pergunta');
   assert.deepEqual(lerNumero('1234', '', [], CNPJ, '65'), { serie: null, numero: 1234 });
+  for (const t of ['01122233', '11222333', '222333000', '01.122.233']) assert.equal(lerNumero(t, '', ['001'], CNPJ, '65').pedaco, true, t);
+  for (const t of ['1122233', '000112223', '000.112.223']) assert.equal(lerNumero(t, '', ['001'], CNPJ, '65').pedaco, undefined, t);
   for (const t of ['', 'padaria', '12a', '0', '000', '1234567890', '11222333000181']) assert.equal(lerNumero(t, '', ['001'], CNPJ, '65'), null, t);
 });
 

@@ -28,7 +28,7 @@ export const FALHA_BUSCA = "Não foi possível pedir a busca. Atualize a página
 export const nomeNota = (serie: string | null, numero: number | string | null) => `nota ${numero}${serie ? `, série ${Number(serie)}` : ""}`;
 
 /** Lê a série e o número do campo Buscar: um número de nota ou a chave de uma nota da empresa. Outro texto não é busca de nota. */
-export function lerNumero(termo: string, serie: string, series: string[], cnpj: string, modelo: "55" | "65"): { serie: string | null; numero: number } | null {
+export function lerNumero(termo: string, serie: string, series: string[], cnpj: string, modelo: "55" | "65"): { serie: string | null; numero: number; pedaco?: boolean } | null {
   const texto = termo.trim().replace(/[\s.]/g, "");
   if (!/^\d+$/.test(texto)) return null;
   if (texto.length === 44) {
@@ -36,7 +36,9 @@ export function lerNumero(termo: string, serie: string, series: string[], cnpj: 
   }
   if (texto.length > 9 || !Number(texto)) return null;
   const escolhida = serie ? serie.padStart(3, "0") : new Set(series).size === 1 ? series[0] : null;
-  return { serie: escolhida, numero: Number(texto) };
+  // 8 dígitos, com ou sem zero na frente, é a raiz de um CNPJ; 9 com zeros é o número como sai no DANFE
+  const pedaco = texto.length === 8 || Number(texto) >= 10_000_000;
+  return { serie: escolhida, numero: Number(texto), ...(pedaco && { pedaco }) };
 }
 
 /** Confere a chave de uma NF-e recebida antes de gastar uma consulta da SEFAZ. */

@@ -371,6 +371,19 @@ def test_a_nota_que_veio_e_nao_foi_guardada_nao_e_dada_como_sem_resposta(tmp_pat
     assert r.espera_minutos == espera and r.aviso
 
 
+def test_a_que_nao_grava_nao_prende_as_outras_buscas(tmp_path, monkeypatch):
+    gravar = nfe.salvar_nota
+
+    def so_a_primeira_falha(*a, **k):
+        if any(chave_recebida(7) in str(x) for x in (*a, *k.values())):
+            raise OSError("sem permissão nesta pasta")
+        return gravar(*a, **k)
+    monkeypatch.setattr(nfe, "salvar_nota", so_a_primeira_falha)
+    r = _receber(Ambiente({chave_recebida(9): "217"}, por_chave={chave_recebida(n): proc_nfe(n) for n in (7, 8)}), tmp_path, *(chave_recebida(n) for n in (7, 8, 9)))
+    assert list(r.notas) == [chave_recebida(8)] and [(b["id"], b["desfecho"]) for b in r.buscas] == [("b2", "nao_existe")]
+    assert r.espera_minutos == 61 and r.aviso.count("não gravada") == 1
+
+
 # ---------------------------------------------------------------- a linha do robô
 @pytest.mark.parametrize("origem,linha,executar,concluir", [
     ("nfe_recebidas", "_um_monitor", "executar_monitor", "xml_nfe_concluir"),
