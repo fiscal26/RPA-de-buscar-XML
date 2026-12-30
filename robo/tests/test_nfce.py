@@ -229,15 +229,15 @@ class SvrsRecusa(SvrsFalsa):
         return Resposta(_ret(self.cstat, "Rejeicao: motivo da recusa.", enviada)) if len(self.pedidos) >= self.desde and (not self.quais or enviada in self.quais) else r
 
 
-@pytest.mark.parametrize(("desde", "conferidas"), [(1, 0), (4, 3)])
-def test_recusa_que_vem_em_todas_e_do_servico_e_nao_da_nota_por_conferida(tmp_path, desde, conferidas):
+@pytest.mark.parametrize(("desde", "conferidas", "provas"), [(1, 0, 3), (4, 3, 1)])  # sem nenhuma resposta na rodada, a prova usa até três notas
+def test_recusa_que_vem_em_todas_e_do_servico_e_nao_da_nota_por_conferida(tmp_path, desde, conferidas, provas):
     """286: o certificado não pôde ser verificado. Sem isto o pedido fechava, e um cancelamento deixava de ser visto em silêncio."""
     notas = {n: {"chave": chave(n)} for n in range(2572, 2582)}
     svrs = SvrsRecusa(notas, "286", desde=desde)
     empresa = _reconsulta({n["chave"]: False for n in notas.values()}) | {"reconsultar": True, "danfe": False}
     r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 0, "tolerancia": 0})
     assert (r.status, r.espera_minutos, r.reconsultado, sum(n.situacao_consultada for n in r.notas.values())) == ("erro", 61, False, conferidas)
-    assert "recusou as consultas (Rejeicao: motivo da recusa)" in r.mensagem and "286" not in r.mensagem and len(svrs.pedidos) == conferidas + 2
+    assert "recusou as consultas (Rejeicao: motivo da recusa)" in r.mensagem and "286" not in r.mensagem and len(svrs.pedidos) == conferidas + 1 + provas
 
 
 def test_recusa_geral_na_busca_nao_da_numero_por_vago(tmp_path):
@@ -253,7 +253,65 @@ def test_recusa_de_algumas_chaves_nao_para_as_outras(tmp_path, recusadas):
     empresa = _reconsulta({n["chave"]: False for n in notas.values()}) | {"reconsultar": True, "danfe": False}
     r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 0, "tolerancia": 0})
     assert (r.status, r.reconsultado) == ("ok", True) and all(n.situacao_consultada and n.situacao == "autorizada" for n in r.notas.values())
-    assert len(svrs.pedidos) == 5, "a prova é uma por código"
+    assert len(svrs.pedidos) == 5, "uma prova para as duas recusas seguidas"
+
+
+class SvrsPorChave(SvrsFalsa):
+    """`codigos`: recusa por chave. `geral`: a partir de tal consulta, a mesma recusa para todas."""
+
+    def __init__(self, notas, codigos, geral=(10**6, "")):
+        super().__init__(notas)
+        self.codigos, self.geral = codigos, geral
+
+    def post(self, url, data, headers, timeout):
+        r, enviada = super().post(url, data, headers, timeout), self.pedidos[-1]
+        cstat = self.geral[1] if len(self.pedidos) >= self.geral[0] else self.codigos.get(enviada)
+        return Resposta(_ret(cstat, "Rejeicao: motivo da recusa.", enviada)) if cstat else r
+
+
+@pytest.mark.parametrize("da_referencia", ["526", "236", "619", "598"])
+def test_referencia_recusada_nao_prende_a_empresa(tmp_path, da_referencia):
+    """A chave de referência envelhece e só muda quando alguém envia outro XML: ela sozinha não pode dizer que o serviço recusa tudo."""
+    notas = {n: {"chave": chave(n)} for n in range(2570, 2582)}
+    svrs = SvrsPorChave(notas, {chave(2570): "619", chave(2581): da_referencia})
+    empresa = _reconsulta({chave(n): n == 2570 for n in range(2570, 2581)}) | {"reconsultar": True, "danfe": False}
+    r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 0, "tolerancia": 0})
+    assert (r.status, r.reconsultado, sum(n.situacao_consultada for n in r.notas.values())) == ("ok", True, 12)
+
+
+@pytest.mark.parametrize(("da_referencia", "status"), [("526", "ok"), ("280", "erro")])
+def test_sem_outra_nota_conhecida_so_a_recusa_da_propria_chave_mostra_que_o_servico_responde(tmp_path, da_referencia, status):
+    """526 é daquela chave, com certeza. Dois códigos desconhecidos diferentes não provam nada: 280 e 286 são os dois do certificado."""
+    svrs = SvrsPorChave({2581: {"chave": chave(2581)}}, {chave(2570): "286", chave(2581): da_referencia})
+    empresa = _reconsulta({chave(2570): True}) | {"danfe": False}
+    r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 0, "tolerancia": 0})
+    assert (r.status, chave(2570) in {c for c, n in r.notas.items() if n.situacao_consultada}) == (status, status == "ok")
+
+
+def test_recusa_isolada_que_vira_geral_no_meio_para_a_rodada(tmp_path):
+    notas = {n: {"chave": chave(n)} for n in range(2560, 2582)}
+    svrs = SvrsPorChave(notas, {chave(2561): "286"}, (6, "286"))
+    empresa = _reconsulta({n["chave"]: False for n in notas.values()}) | {"reconsultar": True, "danfe": False}
+    r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 0, "tolerancia": 0})
+    assert (r.status, r.espera_minutos, r.reconsultado) == ("erro", 61, False)
+    assert sorted(c for c, n in r.notas.items() if n.situacao_consultada) == [chave(n) for n in range(2560, 2564)], "só as respondidas antes"
+
+
+def test_recusa_que_vira_geral_na_busca_nao_da_numero_por_vago(tmp_path):
+    notas = {n: {"chave": chave(n)} for n in range(2560, 2582)}
+    svrs = SvrsPorChave(notas, {chave(2561): "286"}, (4, "286"))
+    r = nfce.monitorar(_cliente(svrs), _reconsulta({chave(2561): True}) | {"danfe": False}, tmp_path, {"historico": 10, "tolerancia": 0})
+    respondidos = [n for n, e in r.series[0].vagos_estado.items() if not e.get("novo")]
+    assert r.status == "erro" and r.series[0].vagos and not respondidos, "ficam como nunca consultados"
+
+
+def test_recusa_seguida_de_muitas_chaves_consulta_pouco_a_mesma(tmp_path):
+    """A SVRS bloqueia por uma hora quem repete a mesma chave muitas vezes."""
+    notas = {n: {"chave": chave(n)} for n in range(2480, 2582)}
+    svrs = SvrsPorChave(notas, {chave(n): "619" for n in range(2481, 2581)})
+    empresa = _reconsulta({n["chave"]: False for n in notas.values()}) | {"reconsultar": True, "danfe": False}
+    r = nfce.monitorar(_cliente(svrs, limite=1000), empresa, tmp_path, {"historico": 0, "tolerancia": 0})
+    assert r.reconsultado and max(svrs.pedidos.count(c) for c in set(svrs.pedidos)) <= 8
 
 
 @pytest.mark.parametrize(("quantas", "fecha", "espera"), [(499, True, 0), (500, False, 15)])

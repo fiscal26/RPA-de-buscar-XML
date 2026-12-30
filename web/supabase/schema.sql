@@ -9120,16 +9120,22 @@ $$;
 -- Um mês de um monitor: a situação de cada nota, o que já foi tratado e as pastas da empresa. Nulo: a reserva do escritório não vale mais, ou a rota fechou
 create or replace function public.xml_monitor_ler(p_org uuid, p_reserva uuid, p_origem text, p_cnpj text, p_mes date) returns jsonb
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_pastas text[];
 begin
   if not public.xml_publicador_travar(p_org, p_reserva) or not exists (select 1 from public.organizacoes o where o.id = p_org and o.drive_rotas->>p_origem = 'nova') then return null; end if;
+  select coalesce(array_agg(p.ie order by p.ie), '{}') into v_pastas from public.xml_pastas_entrega p
+   where p.org_id = p_org and (p.ie = p_cnpj or p.ie in (select e.ie from public.xml_empresas e where e.org_id = p_org and e.cnpj = p_cnpj));
   return jsonb_build_object(
-    'notas', coalesce((select jsonb_object_agg(n.chave, jsonb_build_object('presa', n.presa, 'motivo', n.motivo, 'salva', n.salva,
+    'notas', coalesce((select jsonb_object_agg(n.chave, jsonb_build_object('presa', n.presa, 'motivo', case when o.chave is null then n.motivo else '' end, 'salva', n.salva,
         'situacao', case when c.chave is null then n.situacao else 'cancelada' end))  -- só o monitor de quem emitiu pode saber do cancelamento
-      from public.xml_monitor_notas(p_org, p_origem, p_cnpj, p_mes) n left join public.xml_notas_canceladas(p_org, p_mes) c on c.chave = n.chave), '{}'::jsonb),
+      from public.xml_monitor_notas(p_org, p_origem, p_cnpj, p_mes) n left join public.xml_notas_canceladas(p_org, p_mes) c on c.chave = n.chave
+      left join (  -- a NFC-e cujo XML original o ATF já entregou não depende mais do montado
+        select distinct split_part(i->>'id', ':', 2) as chave from public.xml_pastas_entrega p join public.xml_publicacoes a on a.pasta_id = p.id
+         cross join jsonb_array_elements(a.itens) i where p_origem = 'nfce_monitor' and p.org_id = p_org and p.ie = any(v_pastas) and a.competencia = p_mes
+           and a.estado = 'publicada' and i->>'id' like 'nota:%' and (i->>'qualidade')::integer > 0) o on o.chave = n.chave), '{}'::jsonb),
     'itens', coalesce((select jsonb_object_agg(e.item, e.md5) from public.xml_monitor_entregas e
       where e.org_id = p_org and e.origem = p_origem and e.cnpj = p_cnpj and e.competencia = p_mes), '{}'::jsonb),
-    'pastas', coalesce((select jsonb_agg(p.ie order by p.ie) from public.xml_pastas_entrega p
-      where p.org_id = p_org and (p.ie = p_cnpj or p.ie in (select e.ie from public.xml_empresas e where e.org_id = p_org and e.cnpj = p_cnpj))), '[]'::jsonb));
+    'pastas', to_jsonb(v_pastas));
 end $$;
 
 -- `p_pendencias`: {motivo: {"quantidade", "exemplos"}}. No fim da conferência do mês (`p_fim`), o que não vier foi resolvido
@@ -9217,14 +9223,14 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   with n as materialized (select e.key as chave, e.value as ie from jsonb_each_text(p_notas) e),
   c as materialized (select coalesce(array_agg(e.ie order by e.ie), '{}') as ies from public.xml_empresas e where e.org_id = p_org and e.cnpj = p_cnpj),
   sem_cnpj as (select e.ie from public.xml_empresas e where e.org_id = p_org and e.cnpj = ''),  -- cadastro incompleto: vale a inscrição do XML
-  na_pasta as materialized (
+  na_pasta as materialized (  -- no mesmo sentido: a que a outra inscrição recebeu não foi entregue como saída. Vale também a pasta aberta pelo CNPJ
     select distinct on (i->>'id') i->>'id' as item, p.ie from c
-      join public.xml_pastas_entrega p on p.org_id = p_org and p.ie = any(c.ies) and cardinality(c.ies) > 1
-      join public.xml_publicacoes a on a.pasta_id = p.id and a.estado in ('criar', 'publicada')
+      join public.xml_pastas_entrega p on p.org_id = p_org and p.ie = any(c.ies || p_cnpj) and cardinality(c.ies) > 0
+      join public.xml_publicacoes a on a.pasta_id = p.id and a.estado in ('criar', 'publicada') and (a.servico in ('nfe_entrada', 'mon_recebidas')) <> p_emitente
        and a.competencia in (select distinct to_date('20' || substr(n.chave, 3, 4), 'YYYYMM') from n)
       cross join jsonb_array_elements(a.itens) i where i->>'id' like 'nota:%' order by i->>'id', a.ordem),
   destino as (
-    select n.chave, case when n.ie = any(c.ies) or n.ie in (select s.ie from sem_cnpj s) then n.ie when cardinality(c.ies) = 0 then p_cnpj when cardinality(c.ies) = 1 and (n.ie = '' or not p_emitente) then c.ies[1]
+    select n.chave, case when a.ie = p_cnpj then p_cnpj when n.ie = any(c.ies) or n.ie in (select s.ie from sem_cnpj s) then n.ie when cardinality(c.ies) = 0 then p_cnpj when cardinality(c.ies) = 1 and (n.ie = '' or not p_emitente) then c.ies[1]
              else coalesce(a.ie, (select p.ie from public.xml_pastas_entrega p where p.org_id = p_org and p.monitor_cnpj = p_cnpj and p.ie = any(c.ies))) end as ie
       from n cross join c left join na_pasta a on a.item = 'nota:' || n.chave)
   select coalesce(jsonb_object_agg(d.chave, jsonb_build_object('ie', d.ie, 'motivo', case when d.ie is null then 'monitor_inscricao'

@@ -154,6 +154,39 @@ def test_nfce_entregue_que_depois_nao_fecha_a_conta_continua_na_pasta_e_fica_dit
     assert e.lab.notas() == Counter("1") and e.pendencias() == {"conta_nao_fechou": 1}
 
 
+def test_nfce_que_o_atf_entregou_nao_fica_dita_por_falta_do_xml_montado(e):
+    o = "nfce_monitor"
+    e.anotar(o, 1, xml=False)
+    e.anotar(o, 2, xml=False, conferencia="os itens não fecham com o total")
+    e.anotar(o, 3, xml=False)
+    e.passar()
+    assert e.pendencias() == {"sem_xml": 2, "conta_nao_fechou": 1}
+    e.lab.entregar(("a.zip", zipar(nota(o, 1, montado=False), nota(o, 2, montado=False))), servico="nfce")
+    e.novo_robo()
+    assert e.pendencias() == {"sem_xml": 1}
+    quieto(e)
+
+
+@pytest.mark.parametrize("com_montada", [True, False])
+def test_dois_originais_que_divergem_esperam_a_lotivisse_mesmo_com_a_montada_na_pasta(e, com_montada):
+    """PO-78-33: nenhuma das duas entra antes da escolha. O aviso diz que continua a que já estava, e tem de ser verdade."""
+    o = "nfce_monitor"
+    e.gravar(o, *([nota(o, 1)] if com_montada else []), nota(o, 2))
+    e.passar()
+    antes = e.lab.visivel()
+    a, b = (nota(o, 1, montado=False, valor=v) for v in (70.0, 90.0))
+    e.lab.entregar(("a.zip", zipar(a, nota(o, 4, montado=False))), ("b.zip", zipar(b, nota(o, 6, montado=False))), servico="nfce")
+    assert e.lab.visivel() == antes | {f"{c(o, n)}.xml": nota(o, n, montado=False) for n in (4, 6)}
+    assert "MUDARAM DE VALOR" not in e.aviso() and e.lab.sql("select count(*) from xml_pasta_conferencias where vale is null") == "1"
+    quieto(e)
+    e.lab.entregar(("c.zip", zipar(b)), servico="nfce")  # a mesma versão de novo não decide nada
+    assert e.lab.visivel().get(f"{c(o, 1)}.xml") == antes.get(f"{c(o, 1)}.xml")
+    e.lab.sql("""select xml_pasta_escolher_versao(pasta_id, competencia, item, (select v->>'versao' from jsonb_array_elements(versoes) v where v->>'qualidade' <> '0' limit 1),
+        array(select v->>'versao' from jsonb_array_elements(versoes) v)) from xml_pasta_conferencias""")
+    e.lab.robo.retomar()
+    assert e.lab.visivel()[f"{c(o, 1)}.xml"] in (a, b) and ("MUDARAM DE VALOR" in e.aviso()) == com_montada
+
+
 @pytest.mark.parametrize("valor", [100.0, 300.0])
 def test_xml_montado_cede_ao_original_e_nunca_o_substitui(e, valor):
     o = "nfce_monitor"
@@ -244,4 +277,33 @@ def test_copia_da_cancelada_com_o_nome_do_atf_e_achada_na_lixeira(e):
     e.cancelar(1)
     e.passar(2)
     assert e.lab.notas() == Counter("2") and e.consulta() == {f"Canceladas/{ch(1)}.xml": rec(1)}
+    quieto(e)
+
+
+def test_nota_recebida_na_outra_inscricao_nao_conta_como_saida_entregue(e):
+    """A transferência é saída de uma inscrição e entrada da outra. A inscrição de quem emitiu não está no cadastro: a LotiVisse precisa indicar."""
+    o = "nfe_emitidas"
+    e.lab.sql(f"""insert into xml_empresas(org_id,ie,cnpj,nome) values('{A}','{IE_2}','{CNPJ}','Filial');
+        insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('{A}','{IE_2}','8','Filial')""")
+    x = nota(o, 1, ie="999", dest=CNPJ, ie_dest=IE_2)
+    e.salvar(x)
+    e.passar()
+    assert e.arvore("Empresas/8-Filial/092026") == {f"{c(o, 1)}.xml": x} and e.pendencias() == {}
+    e.gravar(o, x)
+    e.passar()
+    assert e.pendencias() == {"monitor_inscricao": 1}
+
+
+def test_nota_na_pasta_do_cnpj_continua_nela_quando_aparecem_duas_inscricoes(e):
+    """Relida com outro valor, não pode ficar com dois valores em duas pastas da mesma empresa."""
+    o = "nfce_monitor"
+    e.lab.sql(f"delete from xml_empresas; update xml_pastas_entrega set ie='{CNPJ}'")
+    e.gravar(o, nota(o, 1), nota(o, 2))
+    e.passar()
+    e.lab.sql(f"""insert into xml_empresas(org_id,ie,cnpj,nome) values('{A}','{IE}','{CNPJ}','Padaria'),('{A}','{IE_2}','{CNPJ}','Filial');
+        insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('{A}','{IE}','8','Padaria'),('{A}','{IE_2}','9','Filial')""")
+    e.gravar(o, nota(o, 1, valor=300.0), nota(o, 3))
+    e.passar()
+    assert e.lab.visivel() == {f"{c(o, 1)}.xml": nota(o, 1, valor=300.0), f"{c(o, 2)}.xml": nota(o, 2)} and "de R$ 100,00 para R$ 300,00" in e.aviso()
+    assert e.arvore("Empresas/8-Padaria/092026") == {f"{c(o, 3)}.xml": nota(o, 3)}
     quieto(e)

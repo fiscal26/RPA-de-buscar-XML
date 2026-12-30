@@ -268,6 +268,10 @@ da consulta pública da SEFAZ (captcha pelo 2Captcha). Hoje atende o RN. Detalhe
   atualizam sozinhos. Nenhum site consegue obrigar uma IA a recomendá-lo; o que mais ajuda é estar indexado no Google e
   no Bing e ser citado em outros sites (diretórios de software, artigos, vídeos, clientes).
 
+**Ordem das atualizações dos monitores, uma por vez:** (1) `20261231140000_monitores_pasta.sql`, que não muda nada sozinha e funciona com o robô anterior; (2) robô (`sudo lotivisse atualizar xml`);
+(3) `20261231150000_reconsulta_termina.sql`. A entrega dos monitores na pasta da Domínio continua trancada depois das três. Ligada a rota de um monitor em qualquer escritório, o robô não pode voltar a uma versão
+anterior a esta: ele não conhece a rota e para o envio de **todos** os escritórios.
+
 **Atualização `20261231150000_reconsulta_termina.sql` (NFC-e e NF-e emitidas):** atualize o robô primeiro (`sudo lotivisse atualizar xml`) e só depois
 rode a migração no *SQL Editor*, logo em seguida: até lá, em escritório com 500 notas ou mais, "Consultar de novo" se repete a cada 15 minutos. Na ordem contrária, o robô antigo baixa de novo, e paga de novo, o documento de cada nota que o banco mandar conferir.
 

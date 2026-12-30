@@ -522,7 +522,8 @@ class PublicadorPasta:
                         vistas = abertas[item.id].vistas if item.id in abertas else ()
                         abertas[item.id] = Conferencia(tuple(dict.fromkeys((*vistas, item))))
                         versoes.setdefault((item.id, item.versao), _versao(item, p.origem, atuais[p]["caminho"], p.servico))
-            na_pasta = {i.id for p in publicados for i in p.itens}
+            # o XML montado cede o lugar a um original, mas não a um de dois que divergem entre si
+            na_pasta = {i.id for p in publicados for i in p.itens if i.qualidade != selecao.MONTADO}
             lidos = [(selecao.segurar(lido, em_conferencia - na_pasta), caminho) for lido, caminho in lidos]
             pasta = Lido("", "", {i.id: i for p in publicados for i in p.itens}, {}, {}, 0, 0, ())
             divergem = selecao.em_conflito([*todos, *vistas_na_coleta, pasta], abertas)

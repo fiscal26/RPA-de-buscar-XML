@@ -9,7 +9,7 @@ import nfe_emitidas as ne
 import nfe_svrs_portal as ps
 from armazenamento import ContextoArmazenamento, abrir_empresa
 from nfce import dv
-from test_nfce import SvrsFalsa
+from test_nfce import SvrsFalsa, SvrsPorChave
 from test_nfse import _pfx, chaves  # noqa: F401 (fixture)
 
 CNPJ = "11222333000181"
@@ -131,6 +131,14 @@ def test_autorizada_que_a_sefaz_recusa_conta_como_conferida_e_a_sem_resposta_nao
     assert {c: (n.situacao, n.situacao_consultada) for c, n in r.notas.items()} == {
         chave(6995): ("pendente", True), chave(6996): ("autorizada", True), chave(6998): ("autorizada", True)}
     assert portal.pedidos == [chave(6996)]
+
+
+def test_referencia_recusada_nao_prende_a_empresa(tmp_path):
+    notas = {n: {"chave": chave(n)} for n in (6996, 6997, 6998)}
+    svrs = SvrsPorChave(notas, {chave(6996): "619", chave(6998): "619"})
+    empresa = _empresa(conhecidos={"001": [*notas]}, situacao=[{"chave": chave(n), "pendente": n == 6996} for n in notas])
+    r = ne.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 0, "tolerancia": 0, "pdf": False}, portal=PortalFalso())
+    assert r.status == "ok" and {c for c, n in r.notas.items() if n.situacao_consultada} == {chave(n) for n in notas}
 
 
 def test_recusa_que_vem_em_todas_e_do_servico_e_nao_da_nota_por_conferida(tmp_path, monkeypatch):

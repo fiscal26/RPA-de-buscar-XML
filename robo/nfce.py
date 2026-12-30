@@ -24,6 +24,7 @@ import logging
 import random
 import re
 import time
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
@@ -91,19 +92,27 @@ def resposta_boa(r) -> bool:
     return bool(r.chave) or r.cstat in SEM_NOTA
 
 
+def _recusa_geral(cliente, cstat: str) -> bool:
+    """A recusa de código desconhecido vem também para chaves que a SVRS sabe responder? Uma que já respondeu nesta rodada decide sozinha; sem
+    nenhuma, até três notas conhecidas da empresa, porque a de referência pode ser antiga ou recusada pelo mesmo motivo."""
+    seguidas = cliente.recusas_seguidas[1] + 1 if cliente.recusas_seguidas[0] == cstat else 1
+    provas = [cliente.ultima_boa] if cliente.ultima_boa else list(dict.fromkeys(filter(None, (cliente.referencia, *cliente.conhecidas))))[:3]
+    geral = False
+    if seguidas & (seguidas + 1) == 0:  # na 1ª, 3ª, 7ª, 15ª... em seguida: a SVRS limita quantas vezes a mesma chave é consultada
+        geral = bool(provas) and not any(resposta_boa(p) or p.cstat in RECUSA_DA_CHAVE for p in map(cliente.situacao, provas))
+    cliente.recusas_seguidas = cstat, seguidas  # a resposta da prova não encerra a sequência
+    return geral
+
+
 def exigir_conclusiva(r, o_que: str, cliente) -> bool:
     """True quando a resposta é inconclusiva e a consulta deve ser PULADA; zera a contagem quando a SVRS responde de verdade.
     Só falha TRANSITÓRIA do serviço (vazio, 108, 109, 999) conta. Uma rejeição fixa da chave (DV, chave antiga) é resposta da SEFAZ
     sobre aquela chave; a que vem também para uma chave boa é do serviço, e para a rodada (`Inconclusiva`). Um número ou uma chave isolada que a SVRS nunca responde é pulado, para não travar
     a empresa; `LIMITE_INCONCLUSIVAS` seguidas indicam serviço fora do ar e param a rodada (`Inconclusiva`)."""
     if r.chave or r.cstat not in TRANSITORIAS:
-        if not r.chave and r.cstat not in SEM_NOTA | RECUSA_DA_CHAVE | cliente.recusas_da_chave:
-            # um código como o 286 (certificado) fala do serviço e viria em todas: a chave que a SVRS sabe responder desempata, uma vez por código
-            prova = cliente.situacao(cliente.ultima_boa or cliente.referencia) if cliente.ultima_boa or cliente.referencia else None
-            if prova and not resposta_boa(prova):
-                log.warning("   a SVRS respondeu cStat %s %s a %s", r.cstat, r.motivo[:80], o_que)
-                raise Inconclusiva(f"a SVRS recusou as consultas ({(r.motivo or '').strip(' .')[:80] or 'sem motivo'}); a consulta recomeça deste ponto")
-            cliente.recusas_da_chave.add(r.cstat)
+        if not resposta_boa(r) and r.cstat not in RECUSA_DA_CHAVE and _recusa_geral(cliente, r.cstat):  # como o 286, do certificado
+            log.warning("   a SVRS respondeu cStat %s %s a %s", r.cstat, r.motivo[:80], o_que)
+            raise Inconclusiva(f"a SVRS recusou as consultas ({(r.motivo or '').strip(' .')[:80] or 'sem motivo'}); a consulta recomeça deste ponto")
         cliente.inconclusivas = 0
         return False
     cliente.inconclusivas = cliente.inconclusivas + 1
@@ -190,7 +199,8 @@ class ClienteSvrs:
         self.referencia = ""  # nota conhecida da empresa, para saber se o serviço está no ar (ver servico_responde)
         self.ultima_respondida = ""
         self.ultima_boa = ""  # a última chave com `resposta_boa`
-        self.recusas_da_chave: set[str] = set()  # códigos que nesta rodada se viu serem da chave, e não do serviço
+        self.conhecidas: Collection[str] = ()  # outras notas da empresa, para a prova de _recusa_geral
+        self.recusas_seguidas = ("", 0)  # código e quantas vezes veio sem uma `resposta_boa` no meio
 
     def consultar(self, chave: str) -> Resposta:
         if self.consultas >= self.limite:
@@ -215,7 +225,7 @@ class ClienteSvrs:
         if resposta.chave or resposta.cstat not in TRANSITORIAS:
             self.ultima_respondida = chave
         if resposta_boa(resposta):
-            self.ultima_boa = chave
+            self.ultima_boa, self.recusas_seguidas = chave, ("", 0)
         return resposta
 
     def achar(self, base: str, serie: str, numero: int) -> Resposta:
@@ -716,6 +726,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
     partes: list[str] = []
     cliente.referencia = res.series[0].referencia if res.series else ""
     pedidas = {d["chave"]: d.get("pendente", False) for d in (empresa.get("situacao") or [])}
+    cliente.conhecidas = [*(s.referencia for s in res.series), *reversed(pedidas)]  # a que está sendo consultada é das primeiras
 
     def consultar_situacao(chave, *, pendente):
         r = cliente.situacao(chave)
