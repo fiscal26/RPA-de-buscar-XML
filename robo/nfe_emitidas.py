@@ -212,10 +212,12 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
         contexto = ContextoArmazenamento("portal", empresa["org_id"], ORIGEM, "cnpj", empresa["cnpj"],
                                          empresa.get("nome") or "", empresa.get("codigo") or "", empresa.get("org_nome") or "")
         pendentes = {d["chave"]: d.get("xml") for d in (empresa.get("documentos") or [])}
-        for chave, n in res.notas.items():
-            if n.situacao == "autorizada" and chave not in pendentes:
-                pendentes[chave] = None
         limite = int(opcoes.get("xml_por_rodada", 30))
+        cheia = len(pendentes) >= min(limite, nfce.FILA_DO_BANCO)  # o banco pode ter mais
+        # a nota só reconsultada fica de fora: se o XML dela falta, o banco já a pôs em `documentos`. Cada XML é pago
+        for chave, n in res.notas.items():
+            if n.situacao == "autorizada" and chave not in pendentes and pedidas.get(chave, True):
+                pendentes[chave] = None
         feitos, problemas, fila = 0, [], list(pendentes.items())
         baixar = bool(empresa.get("baixar_xml", True)) and portal is not None
         for chave, xml_texto in janela_rodizio(fila, limite, opcoes.get("rodizio")):
@@ -253,6 +255,7 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
         restantes = max(0, len(fila) - limite)
         if restantes and baixar:
             partes.append(f"{restantes} XML na próxima rodada")
+        if restantes and baixar or feitos and cheia:
             res.espera_minutos = res.espera_minutos or 15
     vagos = sum(len(s.vagos) for s in res.series)
     if vagos:

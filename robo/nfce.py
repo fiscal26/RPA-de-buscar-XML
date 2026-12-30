@@ -40,6 +40,7 @@ SVRS = {"1": "https://nfce.svrs.rs.gov.br/ws/NfeConsulta/NfeConsulta4.asmx",
 _ACAO = "http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4/nfeConsultaNF"
 UFS_ATENDIDAS = {"24": "RN"}  # descoberta pela SVRS e documentos pela consulta pública já testados
 PASTA_EMITIDAS = "NFC-e Emitidas"
+FILA_DO_BANCO = 30  # quantos documentos o banco oferece por rodada
 AUTORIZADA = {"100", "150"}
 CANCELADA = {"101", "151", "155"}
 EXISTE_COM_OUTRA_CHAVE = {"613", "562"}
@@ -754,9 +755,10 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
                     modelo = xi.modelo_emitente(empresa["xml_referencia"].encode("utf-8"))
                 except Exception as e:
                     partes.append(f"XML de referência inválido ({e}); o XML de importação não foi montado")
-            fila = {c: None for c, n in res.notas.items() if n.situacao == "autorizada"}
-            fila.update(dict.fromkeys(d["chave"] for d in (empresa.get("documentos") or [])
-                                     if d["chave"] not in res.notas))
+            # a nota só reconsultada fica de fora: se o documento dela falta, o banco já a pôs em `documentos`. Cada PDF custa um captcha
+            esperam = [d["chave"] for d in (empresa.get("documentos") or [])]
+            fila = {c: None for c, n in res.notas.items() if n.situacao == "autorizada" and pedidas.get(c, True)}
+            fila.update((c, None) for c in esperam if c not in res.notas or res.notas[c].situacao == "autorizada")
             feitas, problemas = 0, []
             limite = int(opcoes.get("documentos_por_rodada", 30))
             for chave in janela_rodizio(list(fila), limite, opcoes.get("rodizio")):
@@ -782,6 +784,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
             restantes = max(0, len(fila) - limite)
             if restantes:
                 partes.append(f"{restantes} DANFE(s) na próxima rodada")
+            if restantes or feitas and len(esperam) >= min(limite, FILA_DO_BANCO):  # o banco pode ter mais
                 res.espera_minutos = res.espera_minutos or 15
     vagos = sum(len(s.vagos) for s in res.series)
     if vagos:

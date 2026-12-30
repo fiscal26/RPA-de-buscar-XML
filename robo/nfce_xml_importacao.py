@@ -27,7 +27,6 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
-from datetime import datetime
 
 NS = "http://www.portalfiscal.inf.br/nfe"
 ET.register_namespace("", NS)
@@ -128,7 +127,7 @@ def _ratear(total: float, valores: list[float]) -> list[float]:
     return partes
 
 
-def montar_xml(d: dict, modelo: dict, cstat: str = "", consultado_em: datetime | None = None) -> tuple[bytes, list[str]]:
+def montar_xml(d: dict, modelo: dict, cstat: str = "") -> tuple[bytes, list[str]]:
     """(XML de importação, avisos). `d` é o que nfce_rn_consulta.ler_pdf devolve."""
     avisos: list[str] = []
     ch = d["chave"]
@@ -228,9 +227,9 @@ def montar_xml(d: dict, modelo: dict, cstat: str = "", consultado_em: datetime |
     if troco > 0:
         _sub(pag, "vTroco", _v(troco))
 
-    quando = (consultado_em or datetime.now()).strftime("%d/%m/%Y %H:%M")
+    # sem a hora da consulta: ela faria de cada releitura uma versão nova da mesma nota na pasta da Domínio
     _sub(_sub(inf, "infAdic"), "infCpl",
-         f"ARQUIVO DE IMPORTACAO: dados da NFC-e obtidos na consulta publica da SEFAZ-RN em {quando}. "
+         "ARQUIVO DE IMPORTACAO: dados da NFC-e obtidos na consulta publica da SEFAZ-RN. "
          "Nao e o XML autorizado da NFC-e (sem assinatura digital).")
 
     supl = _sub(nfe, "infNFeSupl")

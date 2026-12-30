@@ -102,6 +102,23 @@ def test_xml_enviado_pelo_escritorio_e_salvo_sem_ir_ao_portal(tmp_path):
     assert portal.pedidos == [] and [n["arquivos"] for n in p["notas"] if n["chave"] == chave(6998)] == [True]
 
 
+def test_conferir_a_situacao_nao_baixa_de_novo_o_xml_que_ja_existe(tmp_path):
+    """Cada XML é pago. A nota sem arquivo vem na lista de documentos do banco; a que estava pendente, não."""
+    portal, notas = PortalFalso(), {n: {"chave": chave(n)} for n in (6996, 6997, 6998)}
+    empresa = _empresa(conhecidos={"001": [*notas]}, documentos=[{"chave": chave(6998)}],
+                       situacao=[{"chave": chave(n), "pendente": n == 6996} for n in notas])
+    r = ne.monitorar(_cliente(SvrsFalsa(notas)), empresa, tmp_path, {"historico": 0, "tolerancia": 1, "pdf": False}, portal=portal)
+    assert set(r.notas) == {chave(n) for n in notas} and sorted(portal.pedidos) == [chave(6996), chave(6998)]
+
+
+@pytest.mark.parametrize(("quantas", "falham", "espera"), [(30, False, 15), (29, False, 0), (30, True, 0)])
+def test_fila_de_xml_cheia_continua_logo_enquanto_houver_progresso(tmp_path, quantas, falham, espera):
+    fila = [chave(n) for n in range(6000, 6000 + quantas)]
+    r = ne.monitorar(_cliente(SvrsFalsa({})), _empresa(documentos=[{"chave": c} for c in fila]), tmp_path,
+                     {"historico": 0, "tolerancia": 1, "pdf": False}, portal=PortalFalso(falhar=set(fila if falham else ())))
+    assert (r.status, r.espera_minutos) == ("ok", espera)
+
+
 def test_sem_download_entrega_so_chave_situacao_e_protocolo(tmp_path):
     p = ne.monitorar(_cliente(SvrsFalsa({6998: {"chave": chave(6998)}})), _empresa(baixar_xml=False), tmp_path,
                      {"historico": 0, "tolerancia": 1}, portal=PortalFalso()).para_portal()

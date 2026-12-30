@@ -175,6 +175,30 @@ def test_rodada_completa_com_documentos(tmp_path, monkeypatch):
     assert "3 NFC-e nova(s)" in p["mensagem"] and "2 DANFE(s) baixado(s)" in p["mensagem"]
 
 
+def _reconsulta(notas, documentos=()):
+    return {"id": "x", "org_id": ORG, "nome": "Loja Exemplo", "cnpj": CNPJ, "codigo": "7", "danfe": True, "xml_referencia": _modelo_xml().decode(),
+            "series": [{"serie": "001", "chave_referencia": chave(2581)}], "conhecidos": {"001": [int(c[25:34]) for c in notas]},
+            "documentos": [{"chave": c} for c in documentos], "situacao": [{"chave": c, "pendente": p} for c, p in notas.items()]}
+
+
+def test_conferir_a_situacao_nao_baixa_de_novo_o_documento_que_ja_existe(tmp_path, monkeypatch):
+    """Cada PDF custa um captcha. A nota sem documento vem na lista de documentos do banco; a que estava pendente, não."""
+    lidas = []
+    monkeypatch.setattr(nfce, "baixar_documentos", lambda nota, *a, **k: lidas.append(nota.chave) or "")
+    svrs = SvrsFalsa({n: {"chave": chave(n)} for n in (2579, 2580, 2581)})
+    empresa = _reconsulta({chave(2579): True, chave(2580): False, chave(2581): False}, [chave(2581)])
+    r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 0, "tolerancia": 1}, captcha=object())
+    assert set(r.notas) == {chave(n) for n in (2579, 2580, 2581)} and sorted(lidas) == [chave(2579), chave(2581)]
+
+
+@pytest.mark.parametrize(("quantas", "problema", "espera"), [(30, "", 15), (29, "", 0), (30, "não abriu", 0)])
+def test_fila_de_documentos_cheia_continua_logo_enquanto_houver_progresso(tmp_path, monkeypatch, quantas, problema, espera):
+    monkeypatch.setattr(nfce, "baixar_documentos", lambda nota, *a, **k: problema)
+    empresa = _reconsulta({}, [chave(n) for n in range(2000, 2000 + quantas)])
+    r = nfce.monitorar(_cliente(SvrsFalsa({})), empresa, tmp_path, {"historico": 0, "tolerancia": 1}, captcha=object())
+    assert (r.status, r.espera_minutos) == ("ok", espera)
+
+
 def test_sem_chave_do_2captcha_entrega_chaves_e_avisa(tmp_path):
     svrs = SvrsFalsa({2581: {"chave": chave(2581)}})
     empresa = {"nome": "Loja", "cnpj": CNPJ, "danfe": True, "series": [{"serie": "001", "chave_referencia": chave(2581)}]}
