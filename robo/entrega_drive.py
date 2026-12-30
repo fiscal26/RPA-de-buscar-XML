@@ -22,7 +22,9 @@ import arquivos
 from armazenamento import (ArmazenamentoOcupado, ContextoArmazenamento, abrir_empresa, arquivo_validado, criar_subpasta_validada,
                            gravar_json_atomico, subpasta_existente_validada, trava_exclusiva)
 import drive_api
+import publicador_monitor
 import publicador_nfse
+import rotas_drive
 import drive_pdfs
 from publicador_pasta import AindaNao, Pendente, PublicadorPasta
 from drive_pdfs import reconciliacao_pendente, substituicao_pendente
@@ -178,6 +180,7 @@ class EntregaDrive:
         # Pedidos já no registro de entrega do banco (PO-78-31). O robô antigo não olha esta pasta.
         self.registradas = criar_subpasta_validada(self.diagnostico, 'entregas-v2')
         self.pasta: PublicadorPasta | None = None  # entrega pela pasta do escritório (Spec 03), criada com o banco
+        self.monitor: publicador_monitor.EntregaMonitor | None = None  # as notas dos monitores, com a mesma pasta
         self._suspensas_em = 0.0  # quando conferir de novo os pedidos guardados
         self._espera: dict[str, tuple[int, float]] = {}  # pedido -> (falhas seguidas, quando tentar de novo)
         self.antecipadas: dict[str, dict] = {}  # tentativa em coleta -> serviços que já terminaram (P07). Só na memória
@@ -304,7 +307,7 @@ class EntregaDrive:
             log.warning('Configuração do Drive não lida: %s', erro)
             return
         if destino and destino != self.destino:
-            self.destino, self.pasta = destino, None
+            self.destino, self.pasta, self.monitor = destino, None, None
             self._espera.clear()
 
     def processar(self, atualizar, motivo=None, banco=None) -> None:
@@ -361,6 +364,24 @@ class EntregaDrive:
             self._pasta(banco).retomar()  # mudança pela metade e versões que a LotiVisse escolheu
         except Exception as erro:
             log.warning('Pastas pendentes do Drive não conferidas: %s', erro)
+        try:
+            self._monitores(banco)
+        except Exception as erro:
+            log.warning('Notas dos monitores não entregues agora: %s', erro, exc_info=not isinstance(erro, (Pendente, OSError)))
+
+    def _monitores(self, banco) -> None:
+        """As notas dos monitores, por último. Param assim que aparece um pedido que ainda não estava aqui."""
+        escritorios = {rota.split('/')[0] for rota in rotas_drive.ler(self.raiz) if rota.partition('/')[2] in rotas_drive.MONITORES}
+        if not escritorios:
+            return
+
+        def pedidos() -> set[str]:
+            return {caminho.name for pasta in (self.fila, self.registradas) for caminho in pasta.glob('*.json')}
+        self._pasta(banco).conferir_destino()
+        self.monitor = self.monitor or publicador_monitor.EntregaMonitor(self._pasta(banco))
+        antes = pedidos()
+        self.monitor.ha_pedido = lambda: not pedidos() <= antes
+        self.monitor.passada(escritorios)
 
     def antecipar(self, tarefa: dict, prontos: dict[str, dict[str, str]]) -> None:
         """P07: os serviços que já terminaram vão à pasta enquanto o pedido espera os outros. Vive só na memória: se o robô cair, o fim

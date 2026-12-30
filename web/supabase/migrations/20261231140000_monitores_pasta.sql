@@ -203,7 +203,7 @@ end $$;
 -- ------------------------------------------------------------------------------------------------ o que o robô lê
 -- Os meses de cada monitor ligado (PO-78-44): do mês anterior à ligação em diante; antes disso, só o que recebeu nota nova depois dela. O mais
 -- antigo também abre quando é pedido no ATF, e só para a inscrição pedida (`ies`). `carimbo`: enquanto não muda, não há o que reler.
-create or replace function public.xml_monitor_meses(p_org uuid) returns table (origem text, cnpj text, competencia date, ies text[], carimbo text)
+create or replace function public.xml_monitor_meses(p_org uuid) returns jsonb
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   with r as (
     select x.origem, x.tipo, (o.drive_rotas_desde->>x.origem)::timestamptz as desde from public.organizacoes o
@@ -229,7 +229,8 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   pastas as (
     select c.cnpj, string_agg(concat_ws('=', p.ie, p.monitor_cnpj), ',' order by p.ie) as pastas from (select distinct n.cnpj from notas n) c
       join public.xml_pastas_entrega p on p.org_id = p_org and (p.ie = c.cnpj or p.ie in (select e.ie from public.xml_empresas e where e.org_id = p_org and e.cnpj = c.cnpj)) group by 1)
-  select n.origem, n.cnpj, m.mes, a.ies, concat_ws('|', n.n, n.valem, n.canceladas, n.ultima, t.n, t.ultima, f.pastas, a.ies::text)
+  select coalesce(jsonb_agg(jsonb_build_object('origem', n.origem, 'cnpj', n.cnpj, 'competencia', m.mes, 'ies', a.ies,
+           'carimbo', concat_ws('|', n.n, n.valem, n.canceladas, n.ultima, t.n, t.ultima, f.pastas, a.ies::text)) order by m.mes desc, n.origem, n.cnpj), '[]'::jsonb)
     from notas n join r on r.origem = n.origem
     cross join lateral (select to_date('20' || n.mes, 'YYYYMM') as mes) m
     left join pedidos d on d.origem = n.origem and d.cnpj = n.cnpj and d.mes = m.mes
@@ -237,7 +238,7 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
     left join pastas f on f.cnpj = n.cnpj
     cross join lateral (select m.mes >= date_trunc('month', r.desde at time zone 'America/Fortaleza')::date - interval '1 month' or n.ultima >= r.desde as todo) x
     cross join lateral (select case when not x.todo then d.ies end as ies) a
-   where x.todo or d.ies is not null order by m.mes desc, n.origem, n.cnpj;
+   where x.todo or d.ies is not null;
 $$;
 
 -- Um mês de um monitor: a situação de cada nota, o que já foi tratado e as pastas da empresa. Nulo: a reserva do escritório não vale mais
@@ -281,9 +282,10 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
 $$;
 
 -- Os meses em que pode haver nota a retirar. Enquanto o carimbo não muda, não há o que procurar
-create or replace function public.xml_monitor_retirar_meses(p_org uuid) returns table (competencia date, carimbo text)
+create or replace function public.xml_monitor_retirar_meses(p_org uuid) returns jsonb
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-  select m.competencia, concat_ws('|', sum(m.versao), max(c.n))
+  select coalesce(jsonb_agg(jsonb_build_object('competencia', x.competencia, 'carimbo', x.carimbo) order by x.competencia desc), '[]'::jsonb) from (
+  select m.competencia, concat_ws('|', sum(m.versao), max(c.n)) as carimbo
     from public.organizacoes o join public.xml_pastas_entrega p on p.org_id = o.id join public.xml_pasta_meses m on m.pasta_id = p.id and extract(day from m.competencia) = 1
     left join (
       select x.mes, count(*) as n from (
@@ -291,12 +293,12 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
         union all select substr(n.chave, 3, 4) from public.xml_nfe_emit_notas n where n.org_id = p_org and n.situacao = 'cancelada'
         union all select substr(n.chave, 3, 4) from public.xml_nfce_notas n where n.org_id = p_org and n.situacao = 'cancelada') x group by 1) c on c.mes = to_char(m.competencia, 'YYMM')
    where o.id = p_org and o.ativo and o.drive_rotas->>'sefaz_pb' = 'nova' and 'nova' in (o.drive_rotas->>'nfe_recebidas', o.drive_rotas->>'nfe_emitidas', o.drive_rotas->>'nfce_monitor')
-   group by 1 having bool_or(m.versao > 0) order by 1 desc;
+   group by 1 having bool_or(m.versao > 0)) x;
 $$;
 
 -- As pastas do mês em que há: cancelada solta ou o evento dela; cancelada em ZIP ainda sem aviso; cancelada avisada ainda sem o XML em Canceladas; ou nota
 -- do monitor que já está na pasta de outra inscrição. A nota cujo próprio XML já diz cancelada não conta
-create or replace function public.xml_monitor_retirar(p_org uuid, p_mes date) returns table (ie text)
+create or replace function public.xml_monitor_retirar(p_org uuid, p_mes date) returns jsonb
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   with c as materialized (select c.chave from public.xml_notas_canceladas(p_org, p_mes) c),
   i as materialized (
@@ -307,6 +309,7 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
     select p.id, p.ie, coalesce(m.avisos->'monitor'->'canceladas', '[]'::jsonb) as canceladas, coalesce(k.avisos->'monitor'->'sem_xml', '[]'::jsonb) as sem_xml
       from public.xml_pastas_entrega p join public.xml_pasta_meses m on m.pasta_id = p.id and m.competencia = p_mes
       left join public.xml_pasta_meses k on k.pasta_id = p.id and k.competencia = p_mes + 3 where p.org_id = p_org)
+  select coalesce(jsonb_agg(x.ie order by x.ie), '[]'::jsonb) from (
   select i.ie from i join c on c.chave = i.chave join avisos v on v.id = i.id
    where (i.avulso or i.nota and not v.canceladas ? i.chave) and not exists (select 1 from i j where j.id = i.id and j.chave = i.chave and j.nota and j.ja_diz)
   union
@@ -315,8 +318,7 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
                                               and a.itens->0->>'id' = 'doc:Canceladas/' || x || '.xml')
   union
   select g.ie from (select distinct i.id, i.ie from i where i.servico like 'mon\_%') g cross join lateral public.xml_notas_em_outra(g.id, p_mes) o
-   where exists (select 1 from i where i.id = g.id and i.chave = o.chave and i.servico like 'mon\_%')
-  order by 1;
+   where exists (select 1 from i where i.id = g.id and i.chave = o.chave and i.servico like 'mon\_%')) x;
 $$;
 
 -- A pasta de cada nota: {chave: inscrição que está no XML} vira {chave: {"ie", "motivo"}}. `ie`: como o robô abre a pasta (a inscrição, ou o CNPJ

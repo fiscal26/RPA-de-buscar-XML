@@ -1,0 +1,558 @@
+"""Spec 03, etapa 7c-c: as notas recebidas do monitor na pasta da Domínio, contra o banco real e um Drive de mentira. Dados fictícios."""
+from __future__ import annotations
+
+import json
+import os
+import time
+from collections import Counter
+
+import pytest
+
+import nfe as motor
+import publicador_monitor
+from armazenamento import ContextoArmazenamento
+from publicador_monitor import EntregaMonitor
+from publicador_pasta import Pendente
+from test_spec03_publicador_pg import (A, BASE, CNPJ, IE, MES, OUTRO, Queda, Vigia, _escolher, amb, lab, pg, pytestmark, zipar)  # noqa: F401
+from util import chave, evento, nfe
+
+IE_2, TERCEIRO, MES_DB = "160100011", "44555666000181", "2026-09-01"
+AVISO = "Aviso do Sistema.txt"
+
+
+def rec(n, emit=OUTRO, dest=CNPJ, status="100", **k):
+    return nfe(emit, dest, n, **k).replace(b"<cStat>100", f"<cStat>{status}".encode())
+
+
+def ch(n, emit=OUTRO):
+    return chave(emit, numero=n)
+
+
+def cce(n, tipo="110110", retorno="135", seq=1):
+    x = evento(OUTRO, ch(n)).replace(b"110111", tipo.encode()).replace(b"</tpEvento>", f"</tpEvento><nSeqEvento>{seq}</nSeqEvento>".encode())
+    return x.replace(b"</evento>", f"</evento><retEvento><infEvento><cStat>{retorno}</cStat><chNFe>{ch(n)}</chNFe><tpEvento>{tipo}</tpEvento></infEvento></retEvento>".encode())
+
+
+class Monitor:
+    """O escritório com o monitor das recebidas ligado, o que ele salva e o que registra."""
+
+    def __init__(self, lab):
+        self.lab, self.entrega = lab, EntregaMonitor(lab.robo)
+        self.ligar({"sefaz_pb": "nova", "nfe_recebidas": "nova"})
+        lab.sql(f"insert into xml_empresas(org_id,ie,cnpj,nome) values('{A}','{IE}','{CNPJ}','Padaria') on conflict (org_id,ie) do update set cnpj=excluded.cnpj")
+
+    def ligar(self, rotas, desde="2026-09-05T12:00:00Z"):
+        self.lab.sql(f"""set session_replication_role=replica; update organizacoes set drive_rotas='{json.dumps(rotas)}',
+            drive_rotas_desde='{json.dumps({o: desde for o in rotas})}' where id='{A}'""")
+
+    def contexto(self, cnpj=CNPJ):
+        return ContextoArmazenamento("portal", A, "nfe_recebidas", "cnpj", cnpj, "Padaria", "7", "Contábil")
+
+    def salvar(self, *xmls, cnpj=CNPJ, pdf=False, registrar=True):
+        for x in xmls:
+            nota = motor.ler_nota(x)
+            arq = motor.salvar_nota(self.lab.raiz, self.contexto(cnpj), nota, x, pdf=False)
+            if pdf:
+                arq.with_suffix(".pdf").write_bytes(b"%PDF " + nota.chave[25:34].encode())
+            if registrar:
+                self.registrar(nota.chave, cnpj)
+
+    def evento(self, n, dados, tipo="110110"):
+        motor.salvar_evento(self.lab.raiz, self.contexto(), ch(n), tipo, dados, "2026-09-15")
+
+    def registrar(self, chave_, cnpj=CNPJ, situacao="autorizada", completa=True):
+        self.lab.sql(f"""insert into xml_nfe_notas(org_id,chave,cnpj,situacao,numero,serie,valor,encontrada_em,completa) values('{A}','{chave_}','{cnpj}','{situacao}','{int(chave_[25:34])}','1',100,
+            '2026-09-15T12:00:00Z',{completa}) on conflict (org_id,chave) do update set situacao=excluded.situacao, completa=excluded.completa""")
+
+    def cancelar(self, *notas, emit=OUTRO):
+        for n in notas:
+            self.registrar(ch(n, emit), situacao="cancelada")
+
+    def passar(self, vezes=1):
+        for _ in range(vezes):
+            self.entrega._ver_em.clear()  # sem esperar os 5 minutos
+            self.entrega.passada({A})
+        return self
+
+    def novo_robo(self):
+        self.entrega = EntregaMonitor(self.lab.robo)
+        return self.passar()
+
+    def arvore(self, topo):
+        base = f"{BASE}/{topo}/"
+        saida = {c.removeprefix(base): d for c, d in self.lab.real.arvore().items() if c.startswith(base)}
+        assert all(len(d) == 1 for d in saida.values()), "dois arquivos com o mesmo nome"
+        return {c: d[0] for c, d in saida.items()}
+
+    def consulta(self):
+        return self.arvore("Consulta Monitor Fiscal/7-Padaria/092026")
+
+    def aviso(self, pasta="7-Padaria"):
+        return self.arvore(f"Empresas/{pasta}/092026").get(AVISO, b"").decode("utf-8-sig")
+
+    def pendencias(self):
+        return json.loads(self.lab.sql("select coalesce(json_object_agg(motivo, quantidade), '{}') from xml_monitor_pendencias"))
+
+    def anotadas(self):
+        return dict(linha.split("|") for linha in self.lab.sql("select item||'|'||destino from xml_monitor_entregas order by 1").splitlines())
+
+    def apagar(self, nome):
+        self.lab.real.f[self.lab.real.achar(nome)]["lixeira"] = True
+
+
+@pytest.fixture
+def m(lab):  # noqa: F811
+    return Monitor(lab)
+
+
+def quieto(m):
+    """Mais uma passada, até de um robô que acabou de ligar, não mexe em nada."""
+    m.passar(2)
+    versoes, criados = m.lab.sql("select sum(versao) from xml_pasta_meses"), m.lab.vigia.nomes.count("criar")
+    m.passar().novo_robo()
+    assert (m.lab.sql("select sum(versao) from xml_pasta_meses"), m.lab.vigia.nomes.count("criar")) == (versoes, criados)
+
+
+# ------------------------------------------------------------------------------------------------ entrega
+def test_notas_novas_vao_para_a_pasta_e_o_danfe_para_a_consulta(m):
+    m.salvar(rec(1), rec(2), pdf=True)
+    m.evento(1, cce(1))
+    m.passar()
+    assert m.lab.visivel() == {f"{ch(1)}.xml": rec(1), f"{ch(2)}.xml": rec(2), f"{ch(1)}-110110-1.xml": cce(1)}
+    assert m.consulta() == {f"{ch(1)}.pdf": b"%PDF 000000001", f"{ch(2)}.pdf": b"%PDF 000000002"}
+    assert m.anotadas() == {f"nota:{ch(1)}": "pasta", f"nota:{ch(2)}": "pasta", f"evento:{ch(1)}:110110:1": "pasta"}
+    assert not m.aviso() and m.pendencias() == {}
+    quieto(m)
+    m.salvar(rec(3))
+    m.passar()
+    assert m.lab.notas() == Counter("123")
+
+
+def test_so_a_carta_de_correcao_vai_e_ela_espera_a_nota(m):
+    for tipo in ("110111", "210210", "210200"):
+        m.evento(1, cce(1, tipo), tipo)
+    m.evento(1, cce(1, seq=2), "110110")
+    m.evento(9, cce(9))  # evento de nota que a empresa emitiu: nunca haverá a nota aqui
+    m.salvar(rec(2))
+    m.registrar(ch(1), completa=False)
+    m.passar()
+    assert list(m.lab.visivel()) == [f"{ch(2)}.xml"] and m.pendencias() == {}
+    m.salvar(rec(1))
+    m.passar()
+    assert sorted(m.lab.visivel()) == sorted([f"{ch(2)}.xml", f"{ch(1)}.xml", f"{ch(1)}-110110-2.xml"])
+
+
+def test_o_que_o_escritorio_apagou_nao_volta_e_a_versao_nova_do_danfe_troca(m):
+    m.salvar(rec(1), rec(2), pdf=True)
+    m.passar()
+    m.apagar(f"{ch(1)}.xml")
+    m.apagar(f"{ch(1)}.pdf")
+    m.salvar(rec(3))
+    m.passar().novo_robo()
+    assert m.lab.notas() == Counter("23") and f"{ch(1)}.pdf" not in m.consulta()
+    pdf = next(m.lab.raiz.rglob(f"{ch(2)}.pdf"))
+    pdf.unlink()
+    pdf.write_bytes(b"%PDF novo")
+    m.passar()
+    assert m.consulta()[f"{ch(2)}.pdf"] == b"%PDF novo"
+
+
+def test_so_vai_a_nota_em_que_a_empresa_e_a_destinataria_e_na_pasta_da_inscricao_certa(m):
+    m.lab.sql(f"""insert into xml_empresas(org_id,ie,cnpj,nome) values('{A}','{IE_2}','{CNPJ}','Filial');
+        insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('{A}','{IE_2}','8','Filial')""")
+    m.salvar(rec(1, dest=TERCEIRO), rec(2, ie_dest=IE), rec(3, ie_dest=IE_2), rec(4))
+    m.passar()
+    assert m.lab.notas() == Counter("2") and list(m.arvore("Empresas/8-Filial/092026")) == [f"{ch(3)}.xml"]
+    assert m.pendencias() == {"monitor_inscricao": 1}
+    m.lab.sql(f"update xml_pastas_entrega set monitor_cnpj='{CNPJ}' where ie='{IE_2}'")
+    m.passar()
+    assert sorted(m.arvore("Empresas/8-Filial/092026")) == [f"{ch(3)}.xml", f"{ch(4)}.xml"] and m.pendencias() == {}
+
+
+def test_sem_pasta_confirmada_espera_e_diz_e_vai_assim_que_confirmam(m):
+    m.lab.sql("delete from xml_pastas_entrega")
+    m.salvar(rec(1), rec(2))
+    m.passar()
+    assert m.pendencias() == {"sem_pasta": 2} and not m.lab.visivel()
+    m.lab.sql(f"insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('{A}','{IE}','7','Padaria')")
+    m.passar()
+    assert m.lab.notas() == Counter("12") and m.pendencias() == {}
+
+
+def test_o_que_nao_pode_ir_fica_dito_com_o_motivo(m):
+    m.salvar(rec(1), rec(2), rec(3), rec(4))
+    next(m.lab.raiz.rglob(f"{ch(1)}.xml")).unlink()
+    next(m.lab.raiz.rglob(f"{ch(2)}.xml")).write_bytes(b"<quebrado")
+    m.salvar(rec(5), rec(6), registrar=False)
+    velho = time.time() - 4 * 86400
+    os.utime(next(m.lab.raiz.rglob(f"{ch(5)}.xml")), (velho, velho))
+    m.registrar(ch(7), completa=False)
+    m.salvar(rec(8), registrar=False)
+    m.registrar(ch(8), situacao="denegada")
+    m.passar()
+    assert m.lab.notas() == Counter("34")
+    assert m.pendencias() == {"sem_arquivo": 1, "nao_abre": 1, "fora_da_tabela": 1}, "a 6 acabou de chegar; 7 e 8 não são para ir"
+    m.registrar(ch(6))
+    m.passar()
+    assert m.lab.notas() == Counter("346")
+
+
+def test_nota_que_entra_na_tabela_so_depois_e_revista_mesmo_sem_mais_nada_mudar(m, monkeypatch):
+    m.salvar(rec(1))
+    m.salvar(rec(2), registrar=False)
+    m.passar(2)
+    leituras = m.lab.vigia.nomes.count("xml_monitor_ler")
+    m.passar(3)
+    assert m.lab.vigia.nomes.count("xml_monitor_ler") == leituras, "nada mudou: não relê"
+    agora = time.monotonic()
+    monkeypatch.setattr(publicador_monitor.time, "monotonic", lambda: agora + publicador_monitor.REVER + 1)
+    m.passar()
+    assert m.lab.vigia.nomes.count("xml_monitor_ler") == leituras + 1
+
+
+def test_a_rota_fechada_o_escritorio_suspenso_e_o_mes_antigo_nao_entregam(m):
+    m.salvar(rec(1))
+    for rotas in ({"sefaz_pb": "nova"}, {"sefaz_pb": "nova", "nfe_recebidas": "pausada"}, {"sefaz_pb": "pausada", "nfe_recebidas": "nova"}):
+        m.ligar(rotas)
+        m.passar()
+    m.ligar({"sefaz_pb": "nova", "nfe_recebidas": "nova"}, desde="2026-12-05T12:00:00Z")
+    m.passar()
+    m.ligar({"sefaz_pb": "nova", "nfe_recebidas": "nova"})
+    m.lab.sql(f"update organizacoes set ativo=false where id='{A}'")
+    m.passar()
+    assert not m.lab.visivel()
+    m.lab.sql(f"update organizacoes set ativo=true where id='{A}'")
+    m.passar()
+    assert m.lab.notas() == Counter("1")
+
+
+def test_mes_antigo_pedido_no_atf_leva_so_as_da_inscricao_pedida(m):
+    m.lab.sql(f"""insert into xml_empresas(org_id,ie,cnpj,nome) values('{A}','{IE_2}','{CNPJ}','Filial');
+        insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('{A}','{IE_2}','8','Filial')""")
+    m.ligar({"sefaz_pb": "nova", "nfe_recebidas": "nova"}, desde="2026-12-05T12:00:00Z")
+    m.salvar(rec(1, ie_dest=IE), rec(2, ie_dest=IE_2), rec(3))
+    m.lab.sql("update xml_agendamentos set competencia='2026-09-01'")
+    m.lab.sql(f"update xml_tarefas set status='concluido', concluido_em='2026-12-06T12:00:00Z', tipos='{{nfe_entrada}}' where id='{m.lab.tarefa['id']}'")
+    m.passar()
+    assert m.lab.notas() == Counter("1") and not m.arvore("Empresas/8-Filial/092026")
+
+
+# ------------------------------------------------------------------------------------------------ junto com o ATF
+def test_zip_do_atf_cobre_as_soltas_e_o_que_ele_ja_tem_so_se_anota(m):
+    m.salvar(rec(1), rec(2))
+    m.passar()
+    assert m.lab.entregar(("a.zip", zipar(rec(1), rec(2), rec(3))), servico="nfe_entrada") == []
+    assert list(m.lab.visivel()) == ["a.zip"]
+    m.salvar(rec(3), rec(4))
+    versao = int(m.lab.sql("select versao from xml_pasta_meses where competencia='2026-09-01'"))
+    m.passar()
+    assert sorted(m.lab.visivel()) == sorted(["a.zip", f"{ch(4)}.xml"]) and len(m.anotadas()) == 4
+    assert int(m.lab.sql("select versao from xml_pasta_meses where competencia='2026-09-01'")) == versao + 1, "a 3 só foi anotada"
+    quieto(m)
+
+
+def test_zip_apagado_pelo_escritorio_nao_volta_em_pedacos(m):
+    sem_protocolo = rec(1).replace(b"<cStat>100</cStat>", b"")
+    m.lab.entregar(("a.zip", zipar(sem_protocolo, rec(2))), servico="nfe_entrada")
+    m.apagar("a.zip")
+    m.salvar(rec(1), rec(3))
+    m.passar()
+    assert m.lab.notas() == Counter("3")
+
+
+def test_versao_melhor_desfaz_o_zip_que_esta_la(m):
+    m.lab.entregar(("a.zip", zipar(rec(1).replace(b"<cStat>100</cStat>", b""), rec(2))), servico="nfe_entrada")
+    m.salvar(rec(1))
+    m.passar()
+    assert m.lab.notas() == Counter("12") and m.lab.visivel()[f"{ch(1)}.xml"] == rec(1)
+    quieto(m)
+
+
+def test_zip_perdido_segura_so_a_nota_que_o_desfaria(m):
+    m.lab.entregar(("a.zip", zipar(rec(1).replace(b"<cStat>100</cStat>", b""), rec(2))), servico="nfe_entrada")
+    next(m.lab.raiz.rglob("a.zip")).unlink()
+    m.lab.real.f[m.lab.real.achar("a.zip")]["dados"] = b"alterado pelo escritorio"
+    m.salvar(rec(1), rec(3))
+    m.passar()
+    assert sorted(m.lab.visivel()) == sorted(["a.zip", f"{ch(3)}.xml"])
+    assert m.pendencias() == {"zip_perdido": 1} and ch(1) in m.aviso() and f"nota:{ch(1)}" not in m.anotadas()
+    m.salvar(rec(4))
+    m.passar()
+    assert ch(1) in m.aviso(), "outro lote não apaga o aviso"
+
+
+def test_duas_versoes_abrem_conferencia_e_a_escolhida_entra(m):
+    m.lab.entregar(("a.zip", zipar(rec(1))), servico="nfe_entrada")
+    m.salvar(rec(1, valor=300.0), rec(2))
+    m.passar()
+    assert m.lab.notas() == Counter("12") and "DUAS VERSÕES" in m.aviso()
+    quieto(m)
+    _escolher(m.lab, 1, ch(1))
+    m.lab.robo.retomar()
+    assert m.lab.notas() == Counter("12") and any(b"300.00" in d for d in m.lab.visivel().values()) and not m.aviso()
+    quieto(m)
+
+
+def test_nota_em_conferencia_e_fora_da_pasta_nao_entra_pelo_monitor(m):
+    m.lab.entregar(("a.zip", zipar(rec(1), rec(1, valor=300.0), rec(2))), servico="nfe_entrada")
+    assert m.lab.notas() == Counter("2")
+    m.salvar(rec(1))
+    m.passar()
+    assert m.lab.notas() == Counter("2") and m.anotadas() == {f"nota:{ch(1)}": "conferencia"}
+    quieto(m)
+
+
+def test_acervo_do_atf_ainda_nao_levado_vai_com_o_primeiro_pedido(m):
+    m.lab.acervo("NF-e Entrada 2026-09.zip", zipar(rec(5)), "NF-e Entrada")
+    m.salvar(rec(1))
+    m.passar()
+    assert m.lab.notas() == Counter("1") and m.lab.sql("select acervo_atf from xml_pasta_meses where competencia='2026-09-01'") == "f"
+    m.lab.entregar(("b.zip", zipar(rec(2))), servico="nfe_entrada")
+    assert m.lab.notas()["1"] == m.lab.notas()["2"] == 1
+
+
+# ------------------------------------------------------------------------------------------------ canceladas (PO-78-43 e 49)
+def test_cancelada_sai_com_aviso_e_vai_para_canceladas(m):
+    m.salvar(rec(1), rec(2), pdf=True)
+    m.evento(1, cce(1))
+    m.passar()
+    m.evento(1, cce(1, "110111", "155"), "110111")
+    m.cancelar(1)
+    m.passar()
+    assert list(m.lab.visivel()) == [f"{ch(2)}.xml"]
+    assert m.consulta() == {f"{ch(2)}.pdf": b"%PDF 000000002", f"Canceladas/{ch(1)}.xml": rec(1), f"Canceladas/{ch(1)}.pdf": b"%PDF 000000001",
+                            f"Canceladas/{ch(1)}-110111-1.xml": cce(1, "110111", "155")}
+    assert f"número 1, série 1, R$ 100,00, chave {ch(1)}" in m.aviso() and "RECEBIDAS POR ESTA EMPRESA" in m.aviso()
+    quieto(m)
+
+
+def test_cancelada_antes_de_ir_nao_vai_nem_avisa(m):
+    m.salvar(rec(1), rec(2))
+    m.cancelar(1)
+    m.passar()
+    assert m.lab.notas() == Counter("2") and not m.aviso() and not m.consulta()
+
+
+def test_cancelada_sai_da_pasta_do_emitente_e_o_aviso_diz_que_ela_emitiu(m):
+    """PO-78-49. A nota chegou à pasta pelo ATF; quem soube do cancelamento foi o monitor de quem comprou."""
+    m.lab.entregar((f"{ch(1, CNPJ)}.xml", rec(1, CNPJ, TERCEIRO)), ("b.xml", rec(2, CNPJ, TERCEIRO)))
+    m.registrar(ch(1, CNPJ), TERCEIRO, "cancelada")
+    m.passar()
+    assert m.lab.notas() == Counter("2") and "EMITIDAS POR ESTA EMPRESA" in m.aviso() and ch(1, CNPJ) in m.aviso()
+    assert list(m.consulta()) == [f"Canceladas/{ch(1, CNPJ)}.xml"], "o XML saiu do que o ATF mandou"
+    quieto(m)
+
+
+def test_zip_ja_entregue_com_cancelada_fica_e_so_avisa(m):
+    m.lab.entregar(("a.zip", zipar(rec(1), rec(2))), servico="nfe_entrada")
+    m.cancelar(1)
+    m.passar()
+    assert m.lab.notas() == Counter("12") and "DENTRO DE UM ZIP" in m.aviso() and list(m.consulta()) == [f"Canceladas/{ch(1)}.xml"]
+    quieto(m)
+    # desfeito por outro motivo, ela não acompanha as demais, e o aviso muda sozinho
+    m.lab.entregar(("b.zip", zipar(rec(2, status="101"))), servico="nfe_entrada")
+    assert m.lab.notas() == Counter("2") and "DENTRO DE UM ZIP" not in m.aviso() and "RECEBIDAS POR ESTA EMPRESA" in m.aviso()
+
+
+def test_zip_novo_do_atf_com_cancelada_entra_desmontado(m):
+    m.cancelar(1)
+    [fora] = m.lab.entregar(("a.zip", zipar(rec(1), cce(1), rec(2), rec(3))), servico="nfe_entrada")
+    assert fora.endswith("a.zip")
+    assert sorted(m.lab.visivel()) == sorted([f"{ch(2)}.xml", f"{ch(3)}.xml"]) and ch(1) in m.aviso()
+    assert "NÃO SÃO DESTA PASTA" not in m.aviso() and "NÃO VIERAM" not in m.aviso()
+    m.passar()
+    assert list(m.consulta()) == [f"Canceladas/{ch(1)}.xml"]
+
+
+def test_zip_apagado_e_pedido_de_novo_volta_sem_a_cancelada(m):
+    a = ("a.zip", zipar(rec(1), rec(2), rec(3)))
+    m.lab.entregar(a, servico="nfe_entrada")
+    m.apagar("a.zip")
+    m.cancelar(1)
+    m.lab.entregar(a, servico="nfe_entrada")
+    assert m.lab.notas() == Counter("23")
+    # pedido que traz só uma delas: o original volta, desmontado e sem a cancelada
+    for n in (2, 3):
+        m.apagar(f"{ch(n)}.xml")
+    m.lab.entregar(("b.zip", zipar(rec(2), rec(4))), servico="nfe_entrada")
+    assert m.lab.notas()["2"] == 1 and "1" not in m.lab.notas()
+
+
+def test_zip_apagado_volta_do_original_sem_a_cancelada_quando_o_pedido_so_traz_parte(m):
+    m.lab.entregar(("a.zip", zipar(rec(1), rec(2), rec(3))), servico="nfe_entrada")
+    m.apagar("a.zip")
+    m.cancelar(1)
+    m.lab.entregar(("b.zip", zipar(rec(2))), servico="nfe_entrada")
+    assert m.lab.notas() == Counter("23")
+
+
+def test_escolha_de_nota_que_foi_cancelada_nao_fica_tentando_para_sempre(m):
+    m.lab.entregar(("a.xml", rec(1)), ("b.xml", rec(1, valor=300.0)), servico="nfe_entrada")
+    m.lab.sql(f"update xml_pasta_conferencias set vale=versoes->1->>'versao' where item='nota:{ch(1)}'")
+    m.cancelar(1)
+    m.lab.robo.retomar()
+    assert not m.lab.notas() and m.lab.sql("select aplicada from xml_pasta_conferencias") == "t"
+    assert ch(1) in m.aviso() and "DUAS VERSÕES" not in m.aviso()
+
+
+def test_xml_que_ja_diz_cancelada_fica_com_os_eventos_dela(m):
+    m.lab.entregar(("a.xml", rec(1, status="101")), ("e.xml", cce(1, "110111")), servico="nfe_entrada")
+    m.cancelar(1)
+    m.passar()
+    assert sorted(m.lab.visivel()) == ["a.xml", "e.xml"] and not m.aviso()
+    quieto(m)
+
+
+def test_cancelada_do_zip_que_nao_existe_mais_no_servidor_nao_segura_as_outras(m):
+    m.lab.entregar(("a.zip", zipar(rec(1), rec(2).replace(b"<cStat>100</cStat>", b""))), servico="nfe_entrada")
+    next(m.lab.raiz.rglob("a.zip")).unlink()
+    m.lab.real.f[m.lab.real.achar("a.zip")]["dados"] = b"alterado pelo escritorio"
+    m.salvar(rec(2))
+    m.cancelar(1)
+    m.passar()
+    assert f"{ch(2)}.xml" in m.lab.visivel()
+    assert m.pendencias() == {} and m.lab.sql("select avisos->'monitor'->>'sem_xml' from xml_pasta_meses where competencia='2026-09-04'") == f'["{ch(1)}"]'
+    quieto(m)
+
+
+def test_nota_que_o_atf_entregou_na_outra_inscricao_sai_e_o_aviso_diz_para_onde(m):
+    m.salvar(rec(1), rec(2), pdf=True)
+    m.passar()
+    m.lab.sql(f"""insert into xml_empresas(org_id,ie,cnpj,nome) values('{A}','{IE_2}','{CNPJ}','Filial');
+        insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('{A}','{IE_2}','8','Filial');
+        insert into xml_pasta_meses(pasta_id,competencia,versao) select id,'2026-09-01',1 from xml_pastas_entrega where ie='{IE_2}';
+        insert into xml_publicacoes(pasta_id,competencia,nome,servico,origem,caminho,solto,md5,tamanho,itens,drive_id,estado)
+          select p.id,'2026-09-01','x.zip','nfe_entrada',a.origem,a.caminho,false,a.md5,a.tamanho,a.itens,'drv-x','publicada' from xml_publicacoes a, xml_pastas_entrega p
+           where p.ie='{IE_2}' and a.nome='{ch(1)}.xml'""")
+    m.passar()
+    assert m.lab.notas() == Counter("2") and f"chave {ch(1)}: pasta 8-Filial" in m.aviso() and list(m.consulta()) == [f"{ch(2)}.pdf"]
+    quieto(m)
+
+
+# ------------------------------------------------------------------------------------------------ vez, defeito e queda
+def test_o_monitor_para_no_meio_quando_chega_um_pedido_e_continua_depois(m, monkeypatch):
+    monkeypatch.setattr(publicador_monitor, "LOTE", 2)
+    m.salvar(*(rec(n) for n in range(1, 6)))
+    m.entrega.ha_pedido = lambda: m.lab.vigia.nomes.count("criar") >= 3
+    m.passar()
+    assert m.lab.vigia.nomes.count("criar") == 3 and m.lab.pendentes() == "1"
+    m.lab.entregar(("a.zip", zipar(rec(9))), servico="nfe_entrada")
+    m.entrega.ha_pedido = lambda: False
+    m.passar()
+    assert m.lab.notas() == Counter("123459")
+
+
+def test_o_tempo_da_passada_acaba_e_o_escritorio_volta_na_seguinte_depois_dos_outros(m, monkeypatch):
+    monkeypatch.setattr(publicador_monitor, "PASSADA", -1)
+    m.salvar(rec(1))
+    m.entrega.passada({A})
+    assert not m.lab.visivel()
+    monkeypatch.setattr(publicador_monitor, "PASSADA", 60)
+    visto = []
+    monkeypatch.setattr(m.entrega, "_escritorio", lambda org, reserva: visto.append(org))
+    outro = "00000000-0000-4000-8000-0000000000b2"
+    m.entrega._ver_em = {A: time.monotonic() - 1, outro: time.monotonic() - 50}
+    monkeypatch.setattr(m.entrega.p, "_reserva", _sempre)
+    m.entrega.passada({A, outro})
+    assert visto == [outro, A]
+    m.entrega.passada({A, outro})
+    assert visto == [outro, A], "nada a fazer: só daqui a 5 minutos"
+
+
+class _sempre:
+    def __init__(self, org):
+        pass
+
+    def __enter__(self):
+        return "r"
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_um_item_ruim_nao_barra_os_outros_e_espera_cada_vez_mais(m, monkeypatch):
+    m.salvar(*(rec(n) for n in range(1, 8)))
+    ruim, original = f"nota:{ch(3)}", m.lab.robo.calcular
+
+    def calcular(mes, lidos, *a, **k):
+        if any(ruim in lido.itens for lido, _ in lidos):
+            raise RuntimeError("defeito")
+        return original(mes, lidos, *a, **k)
+    monkeypatch.setattr(m.lab.robo, "calcular", calcular)
+    m.passar()
+    assert m.lab.notas() == Counter("124567") and m.pendencias() == {"recusada": 1}
+    tentativas = m.entrega._recusados[A, ruim]
+    m.entrega._feitos.clear()
+    m.passar()
+    assert m.entrega._recusados[A, ruim] == tentativas and m.pendencias() == {"recusada": 1}, "ainda não é hora de tentar de novo"
+    monkeypatch.setattr(m.lab.robo, "calcular", original)
+    m.novo_robo()
+    assert m.lab.notas() == Counter("1234567") and m.pendencias() == {}
+
+
+def test_banco_fora_do_ar_nao_poe_a_culpa_nas_notas(m, monkeypatch):
+    m.salvar(rec(1), rec(2))
+    rpc, fora = m.lab.rpc, []
+
+    def caiu(funcao, **k):
+        if funcao == "xml_pasta_decidir_monitor":
+            fora.append(1)
+        if fora and funcao != "xml_publicador_soltar":
+            raise RuntimeError("POST -> 503")
+        return rpc(funcao, **k)
+    monkeypatch.setattr(m.lab, "rpc", caiu)
+    m.passar()
+    assert fora == [1] and not m.entrega._recusados
+    monkeypatch.setattr(m.lab, "rpc", rpc)
+    m.passar()
+    assert m.lab.notas() == Counter("12") and m.pendencias() == {}
+
+
+def test_o_defeito_de_um_mes_nao_para_os_outros(m):
+    m.salvar(rec(1))
+    m.salvar(rec(2, data="2026-10-15"))
+    pasta = next(m.lab.raiz.rglob("102026"))
+    (pasta.parent / "2026-10").mkdir()  # duas pastas do mesmo mês: o armazenamento recusa
+    m.passar()
+    assert m.lab.notas() == Counter("1")
+
+
+def test_nota_cancelada_no_meio_do_calculo_nao_entra(m):
+    m.salvar(rec(1), rec(2))
+    m.lab.antes["xml_pasta_decidir_monitor"] = lambda: m.cancelar(1)
+    m.passar(2)
+    assert m.lab.notas() == Counter("2") and m.pendencias() == {}
+
+
+@pytest.mark.parametrize("depois", [False, True], ids=["antes", "depois"])
+def test_queda_em_qualquer_chamada_chega_ao_mesmo_resultado(m, depois):
+    m.salvar(rec(1), rec(2), pdf=True)
+    m.passar()
+    cai = 0
+    m.salvar(rec(3), pdf=True)
+    m.cancelar(1)
+    while True:
+        cai += 1
+        m.lab.vigia = vigia = Vigia()
+        vigia.cai, vigia.depois = cai, depois
+        try:
+            m.novo_robo()
+        except Queda:
+            m.lab.vigia = Vigia()
+            m.lab.sql("delete from xml_publicadores")
+            continue
+        break
+    m.lab.vigia = Vigia()
+    m.novo_robo()
+    assert set(m.lab.visivel()) == {f"{ch(2)}.xml", f"{ch(3)}.xml"}
+    assert set(m.consulta()) == {f"{ch(2)}.pdf", f"{ch(3)}.pdf", f"Canceladas/{ch(1)}.xml", f"Canceladas/{ch(1)}.pdf"}
+    assert ch(1) in m.aviso() and m.lab.pendentes() == "0" and cai > 10
+
+
+def test_escritorio_ocupado_por_outro_robo_espera(m):
+    m.salvar(rec(1))
+    with m.lab.robo._reserva(A):
+        m.passar()
+        assert not m.lab.visivel()
+        with pytest.raises(Pendente):
+            m.lab.robo._reserva(A).__enter__()

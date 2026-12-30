@@ -22,7 +22,7 @@ from itertools import combinations
 import arquivos
 
 MONTADO, SEM_PROTOCOLO, COM_PROTOCOLO = range(3)
-AUTORIZADA, _CANCELADA = ("100", "150"), ("101", "151", "155")
+AUTORIZADA, CANCELADA = ("100", "150"), ("101", "151", "155")
 _APLICATIVO_DO_ROBO = "LOTIVISSE-CONSULTA"  # verAplic do XML que o robô monta para a importação da NFC-e
 _PROFUNDIDADE = 5
 
@@ -211,9 +211,9 @@ def comparar(atual: Item, novo: Item, conferencia: Conferencia | None = None) ->
         return "melhor" if novo.qualidade > atual.qualidade else "pior"
     if atual.situacao == novo.situacao:
         return "igual"
-    if novo.situacao in _CANCELADA and atual.situacao in AUTORIZADA:  # cancelamento não se desfaz
+    if novo.situacao in CANCELADA and atual.situacao in AUTORIZADA:  # cancelamento não se desfaz
         return "melhor"
-    if atual.situacao in _CANCELADA and novo.situacao in AUTORIZADA:
+    if atual.situacao in CANCELADA and novo.situacao in AUTORIZADA:
         return "pior"
     if atual.recebido_em and novo.recebido_em and atual.recebido_em != novo.recebido_em:
         return "melhor" if novo.recebido_em > atual.recebido_em else "pior"
@@ -286,6 +286,15 @@ def segurar(lido: Lido, presos: set[str]) -> Lido:
     return replace(lido, itens={i: item for i, item in lido.itens.items() if i not in seguros},
                    divergentes={**lido.divergentes, **{i: (item,) for i, item in seguros.items()}},
                    xmls_divergentes={**lido.xmls_divergentes, **{(i, item.versao): lido.xmls[i] for i, item in seguros.items()}})
+
+
+def sem(lido: Lido, fora: Callable[[str], bool]) -> Lido:
+    """O mesmo arquivo sem os itens que não podem ir à pasta. Se havia algum, ele vai desmontado: inteiro, levaria o item junto."""
+    itens = {i: item for i, item in lido.itens.items() if not fora(i)}
+    divergentes = {i: v for i, v in lido.divergentes.items() if not fora(i)}
+    if len(itens) == len(lido.itens) and len(divergentes) == len(lido.divergentes):
+        return lido
+    return replace(lido, itens=itens, divergentes=divergentes, de_fora=lido.de_fora + 1)
 
 
 def receber(publicados: Sequence[Publicado], novo: Lido, conferencias: Mapping[str, Conferencia] | None = None) -> Decisao:

@@ -1187,6 +1187,7 @@ class Portal:
             "/rest/v1/rpc/xml_entrega_anotar_falha",
             "/rest/v1/rpc/xml_entrega_rota", "/rest/v1/rpc/xml_entrega_encerrar", "/rest/v1/rpc/xml_pastas_pendentes",
             "/rest/v1/rpc/xml_tarefa_adiar", "/rest/v1/rpc/xml_tarefa_confirmar_parada",
+            "/rest/v1/rpc/xml_monitor_meses", "/rest/v1/rpc/xml_monitor_retirar_meses",
         ):
             raise ContratoPortalIndisponivel(f"Função {caminho.rsplit('/', 1)[-1]} indisponível. Confira o banco e a migração de integração.")
         if r.status_code >= 300:

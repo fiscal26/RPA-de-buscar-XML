@@ -41,7 +41,8 @@ const convergir = async () => {
   for (const a of (await db.query("select id from xml_publicacoes where estado='retirar'")).rows) assert.equal(await um("select xml_publicacao_retirada($1,$2,$3,'')", [A, reserva, a.id]), true);
 };
 const naPasta = async (mes = MES, pasta = PASTA) => (await db.query("select i->>'id' id from xml_publicacoes a, jsonb_array_elements(a.itens) i where estado='publicada' and competencia=$1 and pasta_id=$2 order by 1", [mes, pasta])).rows.map((r) => Number(r.id.slice(30, 39)));
-const retirar = async (mes = MES) => (await robo(() => db.query("select ie from xml_monitor_retirar($1,$2)", [A, mes]))).rows.map((r) => r.ie);
+const retirar = async (mes = MES) => robo(() => um("select xml_monitor_retirar($1,$2)", [A, mes]));
+const mesesDe = (org = A) => robo(() => um("select xml_monitor_meses($1)", [org]));
 const linhas = async () => Object.fromEntries((await ler()).arquivos.map((a) => [a.nome, a]));
 
 before(async () => {
@@ -327,7 +328,7 @@ test("a mesma nota recebida vista por duas empresas do escritório vale para as 
   const lida = async (cnpj) => Object.keys((await robo(() => um("select xml_monitor_ler($1,$2,'nfe_recebidas',$3,$4)", [A, reserva, cnpj, MES]))).notas);
   assert.deepEqual([await lida(CNPJ), await lida(Y)], [[chave(1)], [chave(1)]]);
   assert.equal(await monitor([arquivo("1.xml", [1])], [item(1, { cnpj: Y })], { pasta: PASTA_2, ie: IE_2 }), true);
-  assert.deepEqual((await robo(() => db.query("select cnpj from xml_monitor_meses($1)", [A]))).rows.map((r) => r.cnpj).sort(), [CNPJ, Y].sort());
+  assert.deepEqual((await mesesDe()).map((r) => r.cnpj).sort(), [CNPJ, Y].sort());
   await db.exec("delete from xml_nfe_monitor");
   await nota("nfe_recebidas", 1, { org: B, situacao: "cancelada" });  // comprador e vendedor em escritórios diferentes
   assert.equal((await robo(() => um("select xml_monitor_ler($1,$2,'nfe_recebidas',$3,$4)", [A, reserva, CNPJ, MES]))).notas[chave(1)].situacao, "autorizada");
@@ -365,7 +366,7 @@ test("o evento de cancelamento homologado fora do prazo (155) sai com a nota, em
 });
 
 test("onde há nota a retirar: solta, dentro de ZIP sem aviso e avisada ainda sem o XML em Canceladas", async () => {
-  const meses = async () => (await robo(() => db.query("select to_char(competencia,'YYYY-MM-DD') m, carimbo c from xml_monitor_retirar_meses($1)", [A]))).rows;
+  const meses = async () => (await robo(() => um("select xml_monitor_retirar_meses($1)", [A]))).map((r) => ({ m: r.competencia, c: r.carimbo }));
   const naOutra = (arqs) => um("select xml_pasta_decidir($1,$2,$3,$4,$5,$6,0,$7)", [A, reserva, TAREFA, TENTATIVA, PASTA_2, MES, JSON.stringify(arqs)]);
   assert.deepEqual(await meses(), []);
   assert.equal(await pedido([arquivo("a.zip", [1, 2], { servico: "nfe_entrada", solto: false }), arquivo("3.xml", [3], { servico: "nfe_entrada", itens: [{ id: `nota:${chave(3)}`, conteudo: "c", situacao: "101" }] }),
@@ -434,7 +435,7 @@ test("as canceladas são do escritório e do mês, nas três origens", async () 
   await forcar(A, TODAS, Object.fromEntries(ORIGENS.map((o) => [o, "2026-12-01T01:30:00Z"])));
   await db.exec(`delete from xml_nfe_notas where org_id='${A}'; delete from xml_nfe_notas_empresas where org_id='${A}'; delete from xml_nfe_emit_notas where org_id='${A}'; delete from xml_nfce_notas where org_id='${A}'`);
   for (const [i, o] of ORIGENS.entries()) await nota(o, 50 + i, { org: B });
-  assert.deepEqual((await robo(() => db.query("select * from xml_monitor_meses($1)", [A]))).rows, [], "nota de outro escritório não abre mês");
+  assert.deepEqual(await mesesDe(), [], "nota de outro escritório não abre mês");
 });
 
 test("a decisão do monitor espera a anterior chegar ao Drive", async () => {
@@ -481,7 +482,7 @@ test("PO-78-44: do mês anterior à ligação em diante; o mais antigo só com n
   for (const [n, mes, em, o] of [[1, "2612", depois], [2, "2611", antes], [3, "2610", antes], [4, "2609", antes], [5, "2608", depois], [6, "2607", antes], [7, "2606", depois, { pronta: false }]]) {
     await nota("nfe_recebidas", n, { chave: chave(n, mes), em, ...o });
   }
-  const meses = async (org = A) => (await robo(() => db.query("select origem, to_char(competencia,'YYMM') m from xml_monitor_meses($1)", [org]))).rows.map((r) => r.m);
+  const meses = async (org = A) => (await mesesDe(org)).map((r) => r.competencia.slice(2, 7).replace("-", ""));
   assert.deepEqual(await meses(), ["2612", "2611", "2610", "2608"]);
   await db.exec("update xml_nfe_notas set pronta_em=null");  // como a coluna nasce
   await db.exec("update xml_nfe_notas set emitente_nome='x'");
@@ -506,7 +507,7 @@ test("o mês antigo pedido no ATF abre só para a inscrição pedida e só com p
   await forcar(A, TODAS, Object.fromEntries(ORIGENS.map((o) => [o, "2027-02-10T12:00:00Z"])));
   await segundaInscricao();
   for (const o of ORIGENS) await nota(o, 1);
-  const abertos = async () => (await robo(() => db.query("select origem o, ies i from xml_monitor_meses($1) order by 1", [A]))).rows.map((r) => [r.o, r.i]);
+  const abertos = async () => (await mesesDe()).map((r) => [r.origem, r.ies]).sort();
   const terminou = (campos) => db.exec(`update xml_tarefas set ${campos}`);
   await terminou("status='concluido', concluido_em='2027-02-11T00:00:00Z', tipos='{fatura}'");
   assert.deepEqual(await abertos(), []);
@@ -520,7 +521,7 @@ test("o mês antigo pedido no ATF abre só para a inscrição pedida e só com p
 
 test("o carimbo do mês muda com o que obriga a reler, e só com isso", async () => {
   await nota("nfe_recebidas", 1); await nota("nfe_emitidas", 9);
-  const carimbo = async () => (await robo(() => db.query("select carimbo c from xml_monitor_meses($1) where origem='nfe_recebidas'", [A]))).rows[0].c;
+  const carimbo = async () => (await mesesDe()).find((r) => r.origem === "nfe_recebidas").carimbo;
   const muda = async (motivo, f) => { const antes = await carimbo(); await f(); assert.notEqual(await carimbo(), antes, motivo); };
   assert.equal(await carimbo(), await carimbo());
   await muda("nota nova", () => nota("nfe_recebidas", 2));

@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping
 import arquivos
 
 NOME = "Aviso do Sistema.txt"
+CANCELADAS = "Consulta Monitor Fiscal, na pasta Canceladas deste mês"
 # chave em `avisos` -> título e explicação
 _ARQUIVOS = {
     "ilegiveis": ("ARQUIVOS QUE NÃO ABRIRAM",
@@ -21,13 +22,26 @@ _ARQUIVOS = {
 
 
 def texto(empresa: str, competencia: str, conferencias: Mapping[str, bool], avisos: Mapping[str, Mapping[str, list[str]]],
-          ausentes: Mapping[str, int], sem_pdf: Iterable[str]) -> str:
-    """`conferencias`: item -> se há uma versão dele na pasta. Vazio: não há o que avisar."""
+          ausentes: Mapping[str, int], sem_pdf: Iterable[str], canceladas: Iterable[Mapping] = (), outra: Mapping[str, str] | None = None) -> str:
+    """`conferencias`: item -> se há uma versão dele na pasta. `canceladas`: {"chave", "valor", "propria", "no_zip"}. `outra`: chave -> pasta
+    para onde a nota foi. Vazio: não há o que avisar."""
+    canceladas = list(canceladas)
     blocos = []
 
     def bloco(titulo: str, explicacao: str, linhas: Iterable[str]) -> None:
         if linhas := sorted(linhas):
             blocos.append("\n".join((titulo, explicacao, *(f"- {linha}" for linha in linhas))))
+    onde = f"Quando há o XML, ele fica em {CANCELADAS}."
+    bloco("NOTAS CANCELADAS EMITIDAS POR ESTA EMPRESA", f"Foram canceladas depois de autorizadas e não estão mais nesta pasta. {onde} Lance o "
+          "cancelamento na Domínio. Se a nota já foi importada, corrija o lançamento.",
+          (_cancelada(c) for c in canceladas if c["propria"] and not c["no_zip"]))
+    bloco("NOTAS CANCELADAS RECEBIDAS POR ESTA EMPRESA", f"O emitente cancelou estas notas, e elas não estão mais nesta pasta. {onde} Se a nota já foi "
+          "importada, corrija o lançamento na Domínio.", (_cancelada(c) for c in canceladas if not c["propria"] and not c["no_zip"]))
+    bloco("NOTAS CANCELADAS DENTRO DE UM ZIP DESTA PASTA", "O ZIP já tinha sido entregue e não é alterado. Quem importar o ZIP vai lançar estas notas "
+          f"como válidas: corrija o lançamento na Domínio. {onde}",
+          (f"{_cancelada(c)}{', emitida por esta empresa' if c['propria'] else ''}" for c in canceladas if c["no_zip"]))
+    bloco("NOTAS QUE ESTÃO NA PASTA DE OUTRA INSCRIÇÃO", "São de outra inscrição estadual do mesmo CNPJ e saíram desta pasta.",
+          (f"chave {chave}: pasta {pasta}" for chave, pasta in (outra or {}).items()))
     for entregue, situacao in ((False, "Nenhuma das versões foi colocada nesta pasta."),
                                (True, "Nesta pasta continua a versão que já tinha sido entregue.")):
         bloco("NOTAS EM DUAS VERSÕES", "A mesma nota chegou com conteúdos diferentes. A LotiVisse vai conferir qual delas vale. "
@@ -47,6 +61,12 @@ def texto(empresa: str, competencia: str, conferencias: Mapping[str, bool], avis
         return ""
     mes = f"{competencia[5:7]}/{competencia[:4]}"
     return "\n\n".join(("AVISO DO SISTEMA", f"Empresa: {empresa}\nCompetência: {mes}", *blocos)) + "\n"
+
+
+def _cancelada(c: Mapping) -> str:
+    chave, valor = c["chave"], c["valor"]
+    reais = "" if valor is None else ", R$ " + f"{valor:,.2f}".translate(str.maketrans(",.", ".,"))
+    return f"número {int(chave[25:34])}, série {int(chave[22:25])}{reais}, chave {chave}"
 
 
 def _descrever(item: str) -> str:

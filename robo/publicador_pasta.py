@@ -26,17 +26,15 @@ from armazenamento import (PASTA_CONTEXTOS, arquivo_validado, normalizar_id_cont
 from selecao import Conferencia, Item, Lido, Publicado
 
 log = logging.getLogger("robo")
-EMPRESAS, CONSULTA_NFSE = "Empresas", "Consulta NFS-e"  # as duas pastas que o robô mantém na do escritório
-DIA_NFSE, DIA_CONSULTA = "02", "03"  # em xml_pasta_meses, a NFS-e do mês tem dias próprios: o que fica em Empresas e o de consulta
+EMPRESAS, CONSULTA_NFSE, CONSULTA_MONITOR = "Empresas", "Consulta NFS-e", "Consulta Monitor Fiscal"  # as que o robô mantém na do escritório
+# em xml_pasta_meses, a NFS-e do mês tem dias próprios (o que fica em Empresas e o de consulta), e a consulta dos monitores também
+DIA_NFSE, DIA_CONSULTA, DIA_MONITOR = "02", "03", "04"
 INVISIVEL = 600  # segundos até dar por apagado de vez o que o Drive diz ter criado e não mostra
 PRAZO = 120  # segundos de envio por vez: depois disso a vez passa a outro pedido, e este continua na passada seguinte
 SEPARADOS = "publicacao"  # em _diagnostico: os bytes de uma mudança decidida e ainda não terminada
 DOCUMENTOS, DACTES = "Documentos", "PDF CT-e"  # subpastas da competência: na raiz dela fica só o que a Domínio importa
 AVISO = "doc:aviso"
 _TODOS = ["nfe_saida", "nfe_entrada", "nfce", "cte_rem", "cte_dest"]
-
-
-ORIGEM_ATF = "sefaz_pb"
 
 
 class Pendente(Exception):
@@ -49,6 +47,16 @@ class Pendente(Exception):
 
 def _md5(dados: bytes) -> str:
     return hashlib.md5(dados, usedforsecurity=False).hexdigest()  # o que o Drive informa, sem função de segurança
+
+
+def chave_de(item: str) -> str:
+    """A chave da nota de um item `nota:` ou `evento:`; nos outros, algo que não é chave."""
+    return item.split(":")[1]
+
+
+def avulso(a: dict) -> bool:
+    """Um XML só: pode sair da pasta sem levar outra nota."""
+    return a["nome"].lower().endswith(".xml")
 
 
 def _nome_do_solto(item: Item) -> str:
@@ -116,12 +124,13 @@ class _Mes:
         self.no_lugar: dict[str, bool] = {}  # pasta do Drive -> está abaixo da configurada
         self.anual = competencia.endswith("-12-31")
         self.carona: set[str] = set()  # arquivos do acervo que o pedido levou sem ter pedido
+        self.parar: Callable[[], bool] = lambda: False  # entre um arquivo e outro: o monitor cede a vez a quem pediu
         self.ler()
 
     @property
     def sem_acervo_do_atf(self) -> bool:
         """O primeiro pedido do mês ainda não levou o que o acervo já tinha. Sem a coluna no banco, vale a versão."""
-        return ORIGEM_ATF not in self.d.get("acervos", [ORIGEM_ATF] if self.d["versao"] else [])
+        return not self.d.get("acervo_atf", self.d["versao"] > 0)
 
     def rpc(self, funcao: str, **k):
         return self.p.banco.rpc(funcao, p_org=self.org, p_reserva=self.reserva, **k)
@@ -139,6 +148,16 @@ class _Mes:
 
     def conferencias(self) -> dict[str, Conferencia]:
         return {i: Conferencia.do_banco(c) for i, c in self.d["conferencias"].items()}
+
+    def canceladas(self, lidos: Sequence[tuple[Lido, str]]) -> tuple[set[str], set[str]]:
+        """As chaves que o monitor sabe canceladas e cujo XML ainda diz que valem (PO-78-43), e as que têm um XML, na pasta ou chegando,
+        que já diz cancelada: estas seguem como sempre."""
+        if not (canceladas := self.d.get("canceladas")):
+            return set(), set()
+        chegam = (v for lido, _ in lidos for v in (*lido.itens.values(), *(v for vs in lido.divergentes.values() for v in vs)))
+        situacoes = [(v.id, v.situacao) for v in chegam] + [(i["id"], i["situacao"]) for a in self.no_estado("publicada") for i in a["itens"]]
+        ja_dizem = {chave_de(i) for i, situacao in situacoes if i.startswith("nota:") and situacao in selecao.CANCELADA}
+        return {*canceladas} - ja_dizem, ja_dizem
 
 
 class PublicadorPasta:
@@ -242,6 +261,8 @@ class PublicadorPasta:
                  if i.id in mes.d["conferencias"] and i not in versoes}
         presas = {i for a in mes.d["avisos"].values() for i in a.get("presas", ())}
         fora |= {caminho for lido, caminho in lidos if presas & {*lido.itens, *lido.divergentes}}
+        ids_na_pasta = {i for i, _ in na_pasta}
+        fora |= {caminho for lido, caminho in lidos if any(i not in ids_na_pasta and chave_de(i) in mes.d.get("canceladas", {}) for i in lido.itens)}
         fora |= {d.caminho for d in documentos if (d.id, d.sha256) not in na_pasta}
         return {c: {"estado": "ausente" if c in sumiram else "so_na_vps" if c in fora else "confirmada", "md5": sorted(md5s[c])}
                 for c in do_pedido}
@@ -426,11 +447,7 @@ class PublicadorPasta:
 
     def _tentar(self, mes: _Mes, lidos: list[tuple[Lido, str]], tarefa: dict | None, documentos: Sequence[Documento] = (),
                 avisos: dict | None = None, incompletos: Collection[str] = (), copias: Sequence[tuple[Lido, str]] = ()) -> bool:
-        try:
-            decisao = self._calcular(mes, lidos, documentos, avisos or {}, incompletos, copias, tarefa and tarefa["tentativa_id"])
-        except BaseException:  # nada foi decidido: os bytes já separados não servem a ninguém
-            shutil.rmtree(self._separados(mes), ignore_errors=True)
-            raise
+        decisao = self.calcular(mes, lidos, documentos, avisos, incompletos, copias, tarefa and tarefa["tentativa_id"])
         if decisao is None:
             return True
         gravou = self._gravar(mes, decisao, tarefa)
@@ -443,18 +460,40 @@ class PublicadorPasta:
         return mes.rpc("xml_pasta_decidir", p_tarefa=tarefa and tarefa["id"], p_tentativa=tarefa and tarefa["tentativa_id"],
                        p_pasta=mes.d["pasta_id"], p_competencia=mes.competencia, p_versao=mes.d["versao"], **decisao)
 
+    def calcular(self, mes: _Mes, lidos: list[tuple[Lido, str]], documentos: Sequence[Documento] = (), avisos: dict | None = None,
+                 incompletos: Collection[str] = (), copias: Sequence[tuple[Lido, str]] = (), tentativa: str | None = None,
+                 monitor: bool = False) -> dict | None:
+        try:
+            return self._calcular(mes, lidos, documentos, avisos or {}, incompletos, copias, tentativa, monitor)
+        except BaseException:  # nada foi decidido: os bytes já separados não servem a ninguém
+            shutil.rmtree(self._separados(mes), ignore_errors=True)
+            raise
+
     def _calcular(self, mes: _Mes, lidos: list[tuple[Lido, str]], documentos: Sequence[Documento], avisos: dict,
-                  incompletos: Collection[str], copias: Sequence[tuple[Lido, str]], tentativa: str | None) -> dict | None:
-        """A decisão no formato do banco. Nulo: o pedido não muda nada. O recálculo é gravado sempre: é ele que dá as escolhas
+                  incompletos: Collection[str], copias: Sequence[tuple[Lido, str]], tentativa: str | None, monitor: bool) -> dict | None:
+        """A decisão no formato do banco. São três: de um pedido (com `tentativa`), em que volta o que o escritório apagou; do `monitor`, em que
+        só vai o que é novo; e o recálculo da escolha da LotiVisse. Nulo: nada muda. O recálculo é gravado sempre: é ele que dá as escolhas
         por aplicadas."""
-        recalculo = tentativa is None
+        pedido, recalculo = tentativa is not None, tentativa is None and not monitor
         publicadas = mes.no_estado("publicada")
-        atuais = {_publicado(a): a for a in publicadas if not a["itens"][0]["id"].startswith("doc:")}
+        trazidos, (canceladas, ja_dizem) = lidos, mes.canceladas(lidos)
+
+        def fora(item: str) -> bool:
+            return chave_de(item) in canceladas
+        # saem antes de tudo: a conta do resto da pasta não pode esperar por elas
+        saem_por = {a["id"]: "cancelada" for a in publicadas if avulso(a) and fora(a["itens"][0]["id"])}
+        saem_por |= {a["id"]: "outra_inscricao" for a in publicadas if avulso(a) and a["servico"].startswith("mon_") and a["id"] not in saem_por
+                     and chave_de(a["itens"][0]["id"]) in mes.d.get("em_outra", {})}
+        lidos, copias = ([(selecao.sem(lido, fora), caminho) for lido, caminho in arqs] for arqs in (lidos, copias))
+        atuais = {_publicado(a): a for a in publicadas if a["id"] not in saem_por and not a["itens"][0]["id"].startswith("doc:")}
         docs = {a["itens"][0]["id"]: a for a in publicadas if a["itens"][0]["id"].startswith("doc:")}
-        abertas = mes.conferencias()
+        abertas = {i: c for i, c in mes.conferencias().items() if not fora(i)}
         versoes = {(i, v["versao"]): v for i, c in mes.d["conferencias"].items() for v in c["versoes"]}
-        publicados, apagados, sem_original, do_pedido = tuple(atuais), set(), [], lidos
-        if not recalculo:
+        publicados, apagados, sem_original = tuple(atuais), set(), []
+        if monitor:  # a nota que espera a LotiVisse não entra por outro caminho
+            esperam = {i for i, c in abertas.items() if c.vale is None} - {i.id for p in publicados for i in p.itens}
+            lidos = [(selecao.segurar(lido, esperam), caminho) for lido, caminho in lidos]
+        if pedido:
             lidos = self._sem_devolver(mes, lidos, publicadas, abertas)
             todos = [lido for lido, _ in lidos]
             vieram = {i for lido in todos for i in lido.itens} | {d.id for d in documentos} | {AVISO}
@@ -465,11 +504,16 @@ class PublicadorPasta:
             apagados -= {a["id"] for a in publicadas if a.get("coleta") == tentativa}
             vistas_na_coleta = [lido for lido, _ in copias]
             em_conferencia = selecao.em_conflito([*todos, *vistas_na_coleta], abertas) | {i for i, c in abertas.items() if c.vale is None}
-            volta = {p: self._como_volta(mes, p, a, todos, abertas, em_conferencia) for p, a in atuais.items() if a["id"] in apagados}
-            publicados = tuple(p for p in atuais if volta.get(p, "original") == "original")
+            volta = {p: self._como_volta(mes, p, a, todos, abertas, em_conferencia, fora) for p, a in atuais.items() if a["id"] in apagados}
+            publicados = ()
+            for p in atuais:
+                if volta.get(p) == "original" and any(fora(i.id) for i in p.itens):  # o ZIP não volta com a cancelada dentro: voltam as outras
+                    publicados += tuple(Publicado(p.origem, p.servico, True, (i,)) for i in p.itens if not fora(i.id))
+                elif volta.get(p, "original") == "original":
+                    publicados += (p,)
             sem_original = [atuais[p]["id"] for p, como in volta.items() if como == "nenhum"]
             for p in (p for p, como in volta.items() if como == "nenhum"):
-                for item in p.itens:  # a que foi entregue se perdeu: outra só entra no lugar se não for pior nem duvidosa
+                for item in (i for i in p.itens if not fora(i.id)):  # a que foi entregue se perdeu: outra só entra no lugar se não for pior nem duvidosa
                     vieram = {v for lido in todos for v in (*filter(None, [lido.itens.get(item.id)]), *lido.divergentes.get(item.id, ()))}
                     if any(selecao.comparar(item, v, abertas.get(item.id)) in ("pior", "divergente") for v in vieram):
                         em_conferencia.add(item.id)
@@ -488,7 +532,7 @@ class PublicadorPasta:
         presas: dict[str, set[str]] = {}
         for lido, caminho in lidos:
             antes_dele = publicados
-            decisao, presos = self._receber(mes, publicados, lido, abertas, fontes, abertos)
+            decisao, presos = self._receber(mes, publicados, lido, abertas, fontes, abertos, fora)
             if presos and recalculo:
                 raise _ZipPreso(presos)
             if presos:
@@ -503,18 +547,25 @@ class PublicadorPasta:
                         versoes[i, v.versao] = (_versao(v, dono.origem, fontes[dono.origem], dono.servico) if dono
                                                 else _versao(v, lido.sha256, caminho, lido.servico))
                 conferencias[i] = [versoes[i, v.versao] for v in vistas]
+        publicados = tuple(p for p in publicados if p in atuais or not (p.solto and fora(p.itens[0].id)))  # a do ZIP que se desfez
         conferencias = {i: self._com_campos(mes, vistas, abertos) for i, vistas in conferencias.items()}
 
         ausentes = dict(mes.d["ausentes"])
-        for servico in () if recalculo else {lido.servico for lido, _ in do_pedido if any(i.startswith("nota:") for i in (*lido.itens, *lido.divergentes))} - {*incompletos, *mes.d["ja_refeitos"]}:
-            vieram = {i for lido, _ in do_pedido if lido.servico == servico for i in (*lido.itens, *lido.divergentes)}
+        for servico in () if not pedido else {lido.servico for lido, _ in trazidos if any(i.startswith("nota:") for i in (*lido.itens, *lido.divergentes))} - {*incompletos, *mes.d["ja_refeitos"]}:
+            vieram = {i for lido, _ in trazidos if lido.servico == servico for i in (*lido.itens, *lido.divergentes)}
             faltam = {i.id for p in atuais if p.servico == servico for i in p.itens if i.id.startswith("nota:")} - vieram
             ausentes.pop(servico, None)
             if faltam:
                 ausentes[servico] = len(faltam)
 
-        avisos = {servico: a for servico, a in {**mes.d["avisos"], **avisos}.items() if a}
-        avisos |= {servico: {**avisos.get(servico, {}), "presas": sorted(ids)} for servico, ids in presas.items()}
+        avisos = {**mes.d["avisos"], **avisos}
+        if monitor:  # um lote não responde pelos anteriores: só resolve as que trouxe
+            for lido, _ in lidos:
+                presas.setdefault(lido.servico, set()).update({*avisos.get(lido.servico, {}).get("presas", ())} - {*lido.itens})
+        avisos |= {servico: {**{k: v for k, v in avisos.get(servico, {}).items() if k != "presas"}, **({"presas": sorted(ids)} if ids else {})}
+                   for servico, ids in presas.items()}
+        avisos["monitor"] = self._do_monitor(mes, publicadas, trazidos, publicados, saem_por, canceladas, ja_dizem)
+        avisos = {servico: a for servico, a in avisos.items() if a}
         ficam = [atuais[p] for p in publicados if p in atuais and atuais[p]["id"] not in apagados]
         novos = [p for p in publicados if p not in atuais or atuais[p]["id"] in apagados]
         antes = {i.id: i for p in atuais for i in p.itens}
@@ -528,7 +579,7 @@ class PublicadorPasta:
         ids_que_ficam = {a["id"] for a in ficam}
         saem = [a for a in publicadas if a["id"] not in ids_que_ficam]
         # pasta aberta por um monitor: a decisão marca o acervo do ATF como levado, mesmo sem mudar nada
-        so_a_marca = bool(mes.d["versao"]) and mes.competencia.endswith("-01") and mes.sem_acervo_do_atf
+        so_a_marca = pedido and bool(mes.d["versao"]) and mes.competencia.endswith("-01") and mes.sem_acervo_do_atf
         if (not (recalculo or novos or docs_novos or saem or conferencias or so_a_marca)
                 and (ausentes, avisos) == (mes.d["ausentes"], mes.d["avisos"])):
             return None
@@ -537,8 +588,24 @@ class PublicadorPasta:
         entram += [self._linha_do_documento(mes, d, docs.get(d.id)) for d in docs_novos]
         for linha, id_ in zip(entram, self.drive.novos_ids(len(entram)), strict=True):
             linha["drive_id"] = id_  # o banco usa o do arquivo antigo quando há troca
-        return {"p_arquivos": [{"id": a["id"]} for a in ficam] + entram, "p_conferencias": conferencias, "p_ausentes": ausentes,
+        trocados = {linha.get("substitui") for linha in entram}
+        com_motivo = [{"sai": a["id"], "motivo": motivo} for a in saem if a["id"] not in trocados
+                      and (motivo := saem_por.get(a["id"]) or ("cancelada" if any(fora(i["id"]) for i in a["itens"]) else ""))]
+        return {"p_arquivos": [{"id": a["id"]} for a in ficam] + com_motivo + entram, "p_conferencias": conferencias, "p_ausentes": ausentes,
                 "p_sem_original": sem_original, "p_avisos": avisos}
+
+    @staticmethod
+    def _do_monitor(mes: _Mes, publicadas: list[dict], trazidos: list[tuple[Lido, str]], publicados: Sequence[Publicado], saem_por: dict[str, str],
+                    canceladas: set[str], ja_dizem: set[str]) -> dict:
+        """O que o aviso do mês guarda do monitor: as canceladas que estiveram na pasta ou vieram no pedido, e as que foram para a pasta de
+        outra inscrição. Se a cancelada saiu ou continua num ZIP se vê na hora de escrever o aviso."""
+        antes = mes.d["avisos"].get("monitor", {})
+        vistas = {chave_de(i["id"]) for a in publicadas for i in a["itens"]} | {chave_de(i) for lido, _ in trazidos for i in (*lido.itens, *lido.divergentes)}
+        avisadas = {*antes.get("canceladas", ()), *(vistas & canceladas)} - ja_dizem
+        saem = {chave_de(a["itens"][0]["id"]) for a in publicadas if saem_por.get(a["id"]) == "outra_inscricao"}
+        aqui = {chave_de(i.id) for p in publicados for i in p.itens}
+        outra = {c: nome for c, nome in ({**antes.get("outra", {}), **{c: mes.d["em_outra"][c] for c in saem}}).items() if c not in aqui}
+        return {**({"canceladas": sorted(avisadas)} if avisadas else {}), **({"outra": outra} if outra else {})}
 
     def _sem_devolver(self, mes: _Mes, lidos: list[tuple[Lido, str]], publicadas: list[dict],
                       abertas: dict[str, Conferencia]) -> list[tuple[Lido, str]]:
@@ -553,21 +620,21 @@ class PublicadorPasta:
             if caminho in mes.carona:
                 como = {i: selecao.comparar(tiradas[i], v, abertas.get(i)) for i, v in lido.itens.items() if i in tiradas}
                 lido = selecao.segurar(lido, {i for i, c in como.items() if c == "divergente"})
-                if fora := {i for i, c in como.items() if c in ("igual", "pior")}:  # `de_fora`: o ZIP vai desmontado, senão levaria a nota junto
-                    lido = dataclasses.replace(lido, itens={i: v for i, v in lido.itens.items() if i not in fora}, de_fora=lido.de_fora + 1)
+                lido = selecao.sem(lido, lambda i, como=como: como.get(i) in ("igual", "pior"))
             saida.append((lido, caminho))
         return saida
 
     def _receber(self, mes: _Mes, publicados: Sequence[Publicado], lido: Lido, abertas: dict[str, Conferencia],
-                 fontes: dict[str, str], abertos: dict[str, Lido]) -> tuple[selecao.Decisao, set[str]]:
+                 fontes: dict[str, str], abertos: dict[str, Lido], fora: Callable[[str], bool]) -> tuple[selecao.Decisao, set[str]]:
         """`selecao.receber`, sem desfazer ZIP de que não dá para tirar as notas: perdido no servidor e alterado no Drive. A nota igual
-        que está em outro arquivo do mês no servidor, inclusive o do pedido, serve. Se faltar alguma, o ZIP fica, e só as que o desfariam esperam: são as devolvidas."""
+        que está em outro arquivo do mês no servidor, inclusive o do pedido, serve. Se faltar alguma, o ZIP fica, e só as que o desfariam esperam: são as devolvidas.
+        A que vai sair de qualquer jeito (`fora`) não faz falta."""
         presos: set[str] = set()
         while True:
             decisao = selecao.receber(publicados, lido, abertas)
             inteiros, trocas, faltam = {p.origem: p for p in publicados if not p.solto}, {}, []
             for p in decisao.publicados:
-                if not p.solto or p in publicados or p.origem not in inteiros or self._abre(mes, inteiros[p.origem], fontes, abertos):
+                if not p.solto or p in publicados or p.origem not in inteiros or fora(p.itens[0].id) or self._abre(mes, inteiros[p.origem], fontes, abertos):
                     continue
                 item, = p.itens
                 outro = next((o for o in self._do_mes(mes, inteiros[p.origem], fontes, abertos) if item.id in o.itens
@@ -581,8 +648,7 @@ class PublicadorPasta:
             ficam = {i.id for p in decisao.publicados for i in p.itens if p.origem == lido.sha256}
             novos = ficam & {i.id for p in faltam for i in p.itens}
             presos |= novos
-            lido = dataclasses.replace(lido, de_fora=lido.de_fora + 1, itens={i: v for i, v in lido.itens.items() if i not in novos},
-                                       divergentes={i: v for i, v in lido.divergentes.items() if i not in novos})
+            lido = selecao.sem(lido, novos.__contains__)
 
     def _do_mes(self, mes: _Mes, p: Publicado, fontes: dict[str, str], abertos: dict[str, Lido]) -> Iterator[Lido]:
         """Os outros arquivos do mês no servidor, abertos um a um."""
@@ -652,7 +718,11 @@ class PublicadorPasta:
                     ficam[id_] = documento
         sem_pdf = [c for i in agora if i.startswith("nota:") and (c := i[5:])[20:22] == "57" and tem_dacte(c)
                    and f"doc:dacte:{c}" not in ficam] if arquivos.GERAR_PDF else []
-        texto = aviso_pasta.texto(mes.d["nome"], mes.competencia, {i: i in agora for i in em_conferencia}, avisos, ausentes, sem_pdf)
+        do_monitor = avisos.get("monitor", {})
+        canceladas = [{"chave": c, "valor": mes.d.get("canceladas", {}).get(c, {}).get("valor"), "propria": c[6:20] == mes.d.get("cnpj"),
+                       "no_zip": f"nota:{c}" in agora} for c in do_monitor.get("canceladas", ())]
+        texto = aviso_pasta.texto(mes.d["nome"], mes.competencia, {i: i in agora for i in em_conferencia}, avisos, ausentes, sem_pdf,
+                                  canceladas, do_monitor.get("outra", {}))
         if texto:
             ficam[AVISO] = Documento(AVISO, "", aviso_pasta.NOME, "aviso", "aviso", texto.encode("utf-8-sig"), texto)
         return ficam
@@ -692,12 +762,12 @@ class PublicadorPasta:
                 **({"substitui": antigo["id"]} if antigo else {})}
 
     def _como_volta(self, mes: _Mes, p: Publicado, a: dict, lidos: list[Lido], abertas: dict[str, Conferencia],
-                    em_conferencia: set[str]) -> str:
+                    em_conferencia: set[str], fora: Callable[[str], bool]) -> str:
         """De onde volta o arquivo que o escritório apagou: do pedido, se o traz por inteiro e sem dúvida; do original; ou de
         nenhum, quando o original não existe mais. Nesse caso volta só o que veio no pedido, e o resto conta como ausente."""
         if all(i.id not in em_conferencia and any(
                 i.id in lido.itens and selecao.comparar(i, lido.itens[i.id], abertas.get(i.id)) in ("igual", "melhor") for lido in lidos)
-               for i in p.itens):
+               for i in p.itens if not fora(i.id)):
             return "pedido"
         try:
             self._original(mes, a["caminho"], p.origem)
@@ -782,7 +852,7 @@ class PublicadorPasta:
         antigos = {a["id"]: a for a in mes.no_estado("retirar")}
 
         def ainda_da_tempo():
-            if time.monotonic() > mes.ate:
+            if time.monotonic() > mes.ate or mes.parar():
                 raise Pendente("ocupado", "A pasta tem muitos arquivos e continua na próxima passada.")
         for a in mes.no_estado("criar"):
             ainda_da_tempo()
@@ -863,7 +933,7 @@ class PublicadorPasta:
     @staticmethod
     def _caminho(mes: _Mes) -> str:
         pasta = mei.PASTA_DOSSIE if mes.anual else f"{mes.competencia[5:7]}{mes.competencia[:4]}"
-        return f"{CONSULTA_NFSE if mes.competencia.endswith(f'-{DIA_CONSULTA}') else EMPRESAS}/{mes.d['nome']}/{pasta}"
+        return f"{ {DIA_CONSULTA: CONSULTA_NFSE, DIA_MONITOR: CONSULTA_MONITOR}.get(mes.competencia[8:], EMPRESAS)}/{mes.d['nome']}/{pasta}"
 
     def _pasta(self, mes: _Mes, *subpasta: str) -> str:
         """Identificador da pasta da competência, ou de uma subpasta dela, criando o que faltar."""

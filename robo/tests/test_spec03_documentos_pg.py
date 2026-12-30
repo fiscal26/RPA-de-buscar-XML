@@ -13,6 +13,7 @@ from pypdf import PdfReader, PdfWriter
 
 import arquivos
 import pdf_fiscal
+import publicador_pasta
 from armazenamento import ContextoArmazenamento, abrir_empresa, criar_subpasta_validada
 from publicador_pasta import Pendente
 from test_spec03_publicador_pg import (A, BASE, CNPJ, IE, MES, OUTRO, PASTA, Queda, Vigia, _escolher, amb, fora_da_pasta,  # noqa: F401
@@ -251,11 +252,11 @@ def test_primeira_entrega_leva_o_que_o_acervo_ja_tinha(lab):  # noqa: F811
 def test_mes_aberto_por_um_monitor_ainda_leva_o_acervo_do_atf(lab):  # noqa: F811
     """7c-3: a versão da pasta já não é 0, e as notas coletadas antes nunca mais entrariam."""
     lab.acervo("NF-e Saida 2026-09.zip", zipar(nota(1)))
-    lab.sql(f"""insert into xml_pasta_meses(pasta_id,competencia,versao,acervos) select id,'2026-09-01',4,'{{nfe_recebidas}}' from xml_pastas_entrega where org_id='{A}'""")
+    lab.sql(f"""insert into xml_pasta_meses(pasta_id,competencia,versao) select id,'2026-09-01',4 from xml_pastas_entrega where org_id='{A}'""")
     novo = documento(lab, "Faturas 2026-09.pdf", b"%PDF-f", "faturas")
     entregar(lab, novo)
     assert lab.notas() == Counter("1")
-    assert lab.sql("select array_to_string(acervos, ',') from xml_pasta_meses") == "nfe_recebidas,sefaz_pb"
+    assert lab.sql("select acervo_atf from xml_pasta_meses") == "t"
     lab.acervo("NF-e Saida 2026-09 (2).zip", zipar(nota(5)))
     entregar(lab, novo)
     assert lab.notas() == Counter("1"), "só da primeira vez"
@@ -266,10 +267,10 @@ def test_acervo_de_carona_nao_devolve_o_que_o_escritorio_tirou(lab, pedido_igual
     """PO-78-29: só o pedido daquela nota a devolve. O monitor abriu o mês, e o ZIP do ATF com ela já estava no servidor."""
     so_a_1 = ("NF-e Saida 2026-09.zip", zipar(nota(1)))
     lab.entregar(so_a_1)
-    lab.sql("update xml_pasta_meses set acervos='{nfe_emitidas}'")
+    lab.sql("update xml_pasta_meses set acervo_atf=false")
     if pedido_igual_antes:  # não muda nada na pasta, mas o acervo passa a constar como levado
         lab.entregar(so_a_1)
-        assert lab.sql("select array_to_string(acervos, ',') from xml_pasta_meses") == "nfe_emitidas,sefaz_pb"
+        assert lab.sql("select acervo_atf from xml_pasta_meses") == "t"
     [f] = [i for i, f in lab.real.f.items() if f["nome"] == so_a_1[0]]
     lab.real.f[f]["lixeira"] = True
     lab.acervo("NF-e Saida 2026-09 (2).zip", zipar(nota(1), nota(2)))
@@ -287,7 +288,7 @@ def test_acervo_de_carona_nao_devolve_o_que_o_escritorio_tirou(lab, pedido_igual
 ])
 def test_acervo_de_carona_com_outra_versao_da_nota_que_saiu(lab, entregue, no_acervo, pedido, volta, confere):  # noqa: F811
     lab.entregar(("NF-e Saida 2026-09.zip", zipar(entregue)))
-    lab.sql("update xml_pasta_meses set acervos='{nfe_emitidas}'")
+    lab.sql("update xml_pasta_meses set acervo_atf=false")
     for f in lab.real.f.values():
         f["lixeira"] = f["lixeira"] or f["nome"] == "NF-e Saida 2026-09.zip"
     lab.acervo("NF-e Saida 2026-09 (2).zip", zipar(no_acervo))
@@ -296,6 +297,22 @@ def test_acervo_de_carona_com_outra_versao_da_nota_que_saiu(lab, entregue, no_ac
     else:
         entregar(lab, documento(lab, "Faturas 2026-09.pdf", b"%PDF-f", "faturas"))
     assert (lab.notas(), lab.sql("select count(*) from xml_pasta_conferencias") == "1") == (Counter(volta), confere)
+
+
+def test_zip_do_acervo_de_carona_cobre_a_nota_solta_que_continua_na_pasta(lab):  # noqa: F811
+    """Só o que o escritório tirou da pasta é que não volta: a nota que ainda está lá não desmonta o ZIP."""
+    lab.entregar(("b.xml", nota(1)))
+    lab.sql("update xml_pasta_meses set acervo_atf=false")
+    lab.acervo("NF-e Saida 2026-09.zip", zipar(nota(1), nota(2)))
+    entregar(lab, documento(lab, "Faturas 2026-09.pdf", b"%PDF-f", "faturas"))
+    assert [n for n in lab.visivel() if "Documentos" not in n] == ["NF-e Saida 2026-09.zip"]
+
+
+@pytest.mark.parametrize("lido,falta", [({"versao": 0}, True), ({"versao": 3}, False), ({"versao": 3, "acervo_atf": False}, True), ({"versao": 3, "acervo_atf": True}, False)])
+def test_no_banco_sem_a_marca_do_acervo_vale_a_versao(lido, falta):
+    m = object.__new__(publicador_pasta._Mes)
+    m.d = lido
+    assert (m.sem_acervo_do_atf() if callable(m.sem_acervo_do_atf) else m.sem_acervo_do_atf) is falta
 
 
 def test_pedido_repetido_sem_novidade_nao_grava_outra_decisao(lab):  # noqa: F811

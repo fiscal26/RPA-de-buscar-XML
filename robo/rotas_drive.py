@@ -21,7 +21,8 @@ LISTA = "drive-rotas.json"
 ORIGEM = "sefaz_pb"
 # Origem que este robô não conhece para o envio de todos: ele não sabe que pasta deixar de lado. Por isso o robô que a
 # conhece é implantado antes da migração que permite gravá-la.
-OUTRAS = ("nfse_nacional",)
+MONITORES = ("nfe_recebidas", "nfe_emitidas", "nfce_monitor")
+OUTRAS = ("nfse_nacional", *MONITORES)
 ESTADOS = {"preparando", "nova", "pausada"}
 
 

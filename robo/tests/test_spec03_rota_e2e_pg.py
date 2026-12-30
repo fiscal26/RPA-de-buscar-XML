@@ -9,13 +9,16 @@ import pytest
 
 import arquivos
 import entrega_drive
+import nfe as motor
+import publicador_monitor
 import robo_xml
+import rotas_drive
 from armazenamento import ContextoArmazenamento, abrir_empresa, criar_subpasta_validada, pasta_da_competencia
 from drive_de_mentira import DriveDeMentira
 from publicador_pasta import PublicadorPasta
 from test_spec02_entrega_e2e_pg import A, _agendar, amb, pg, pytestmark  # noqa: F401
 from test_spec03_publicador_pg import CNPJ, IE, OUTRO, zipar
-from util import nfe
+from util import chave, nfe
 
 
 class Cena:
@@ -396,3 +399,50 @@ def test_na_rota_nova_o_erro_de_divergencia_aponta_para_o_portal(cena):
     cena.passada()
     fim = cena.tarefa(t)
     assert fim["mensagem"] == fim["detalhes"]["nfe_saida"]["mensagem"] == f"XMLs divergentes em 1 chave(s). {arquivos.ONDE_CONFERIR_NO_PORTAL}"
+
+
+# ------------------------------------------------------------------------------------------------ 7c: os monitores na mesma rotina de envio
+@pytest.fixture
+def com_monitor(cena):
+    mes = cena.hoje()
+    cena.mes, cena.chave = mes, chave(OUTRO, mes[2:4] + mes[5:7], numero=1)
+    cena.amb.sql(f"""update xml_empresas set cnpj='{CNPJ}' where org_id='{A}'; set session_replication_role=replica;
+        update organizacoes set drive_rotas='{{"sefaz_pb":"nova","nfe_recebidas":"nova"}}', drive_rotas_desde='{{"sefaz_pb":"{mes}-01T00:00:00Z","nfe_recebidas":"{mes}-01T00:00:00Z"}}'; set session_replication_role=origin;
+        insert into xml_nfe_notas(org_id,chave,cnpj,situacao,numero,serie,valor,encontrada_em,completa) values('{A}','{cena.chave}','{CNPJ}','autorizada','1','1',100,now(),true)""")
+    cena.recebida = nfe(OUTRO, CNPJ, 1, data=f"{mes}-01")
+    motor.salvar_nota(cena.amb.raiz, ContextoArmazenamento("portal", A, "nfe_recebidas", "cnpj", CNPJ, "Padaria", "15", "Contábil"),
+                      motor.ler_nota(cena.recebida), cena.recebida, pdf=False)
+    rotas_drive.gravar(cena.amb.raiz, ({A, f"{A}/nfe_recebidas"}, {A}))
+    return cena
+
+
+def test_a_nota_do_monitor_vai_na_mesma_passada_depois_do_que_foi_pedido(com_monitor):
+    c, z = com_monitor, zipar(com_monitor.nota(2))
+    c.coletar(nfe_saida=[("a.zip", z)])
+    c.passada()
+    assert c.vista() == {"a.zip": z, f"{c.chave}.xml": c.recebida}
+    ordem = [nome for nome, _, _ in c.amb.inter.chamadas]
+    assert ordem.index("xml_entrega_encerrar") < ordem.index("xml_monitor_meses")
+
+
+def test_pedido_que_chega_no_meio_interrompe_o_monitor(com_monitor, monkeypatch):
+    c = com_monitor
+    original = publicador_monitor.EntregaMonitor._abrir
+    monkeypatch.setattr(publicador_monitor.EntregaMonitor, "_abrir",
+                        lambda self, *a: (c.coletar(nfe_saida=[("a.zip", b"PK")]), original(self, *a))[1])
+    c.passada()
+    assert not c.drive.arvore(), "chegou um pedido: o monitor espera"
+    monkeypatch.setattr(publicador_monitor.EntregaMonitor, "_abrir", original)
+    c.passada()
+    assert f"{c.chave}.xml" in c.vista()
+
+
+def test_sem_rota_de_monitor_nada_muda_e_o_defeito_dele_nao_para_a_entrega(com_monitor, monkeypatch, caplog):
+    c = com_monitor
+    monkeypatch.setattr(publicador_monitor.EntregaMonitor, "passada", lambda *a: 1 / 0)
+    c.passada()
+    assert "Notas dos monitores não entregues agora" in caplog.text and not c.drive.arvore()
+    rotas_drive.gravar(c.amb.raiz, ({A}, {A}))
+    caplog.clear()
+    c.passada()
+    assert not caplog.records and not c.drive.arvore()
