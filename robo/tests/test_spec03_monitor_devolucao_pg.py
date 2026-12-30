@@ -8,6 +8,7 @@ import pytest
 
 import publicador_monitor
 from publicador_monitor import EntregaMonitor
+from publicador_pasta import Pendente
 from test_spec03_monitor_emitidas_pg import Emissor, c, nota
 from test_spec03_monitor_recebidas_pg import (AVISO, CNPJ, IE, IE_2, Monitor, _so_no_drive, amb, cce, ch, lab, pg, pytestmark, quieto, rec)  # noqa: F401
 from test_spec03_publicador_pg import A, Queda, Vigia, zipar
@@ -25,6 +26,10 @@ def pedir(m, mes="2026-09-01", origem="nfe_recebidas"):
 def resultado(m):
     """Do último pedido: (desfecho, entregues, pendentes, no ATF, não voltaram)."""
     return tuple(json.loads(m.lab.sql("select json_build_array(desfecho,entregues,pendentes,no_atf,nao_voltaram) from xml_monitor_pedidos order by criado_em desc limit 1")))
+
+
+def incompleto(m):
+    return m.lab.sql("select incompleto from xml_monitor_pedidos order by criado_em desc limit 1") in ("t", "true")
 
 
 def quantos(m, nome):
@@ -45,6 +50,7 @@ def test_o_apagado_volta_uma_vez_com_o_danfe_e_a_carta(m):
     m.passar()
     assert (m.lab.visivel(), m.consulta()) == (antes, consulta) and resultado(m) == ("atendido", 2, 0, 0, 0)
     quieto(m)
+    assert not incompleto(m)
     m.apagar(f"{ch(1)}.xml")
     m.passar(2)
     assert f"{ch(1)}.xml" not in m.lab.visivel(), "o pedido já terminou"
@@ -250,7 +256,7 @@ def test_a_falha_segura_o_pedido_por_um_dia_e_depois_ele_termina(m, monkeypatch)
     assert resultado(m)[0] == "" and m.pendencias() == {"falhou": 1}
     m.lab.sql(f"update xml_monitor_pedidos set criado_em = now() - interval '25 hours' where id='{id_}'")
     m.passar()
-    assert resultado(m) == ("atendido", 0, 1, 0, 0)
+    assert resultado(m) == ("atendido", 0, 0, 0, 0) and incompleto(m), "o que não se conferiu não tem número"
     id_ = pedir(m)
     m.lab.sql(f"update xml_monitor_pedidos set criado_em = now() - interval '25 hours' where id='{id_}'")
     monkeypatch.setattr(EntregaMonitor, "_mes", lambda self, *a: (_ for _ in ()).throw(ValueError("defeito")))
@@ -293,3 +299,104 @@ def test_queda_em_qualquer_chamada_da_devolucao_chega_ao_mesmo_resultado(m, depo
     m.novo_robo()
     assert set(m.lab.visivel()) == {f"{ch(1)}.xml", f"{ch(2)}.xml"} and {f"{ch(1)}.pdf", f"{ch(2)}.pdf"} <= set(m.consulta())
     assert resultado(m) == ("atendido", 1, 0, 1, 0) and m.lab.pendentes() == "0" and cai > 10
+
+
+# ------------------------------------------------------------------------------------------------ revisão C da 7c-e
+def _antigas(m, *n, **k):
+    """Notas de janeiro, de antes da ligação: só entram com pedido."""
+    m.salvar(*(rec(i, data="2026-01-15", **k) for i in n))
+    m.lab.sql("update xml_nfe_notas set encontrada_em='2026-01-16', pronta_em=null; update xml_nfe_notas_empresas set vista_em='2026-01-16'")
+
+
+def do_mes(m, pasta="7-Padaria"):
+    return len([1 for f in m.arvore(f"Empresas/{pasta}/012026") if f.endswith(".xml")])
+
+
+def test_mes_antigo_resolvido_o_motivo_entra_sem_outro_pedido_e_o_mes_volta_a_ser_antigo(m):
+    m.lab.sql(f"insert into xml_empresas(org_id,ie,cnpj,nome) values('{A}','{IE_2}','{CNPJ}','Filial') on conflict do nothing")
+    _antigas(m, 1, ie_dest=IE_2)
+    m.passar(2)
+    assert m.pendencias() == {}, "sem pedido, o mês antigo não é visto"
+    pedir(m, "2026-01-01")
+    m.passar()
+    assert resultado(m) == ("atendido", 0, 1, 0, 0) and m.pendencias() == {"sem_pasta": 1}
+    m.lab.sql(f"insert into xml_pastas_entrega(org_id,ie,codigo,apelido) values('{A}','{IE_2}','8','Filial')")
+    m.novo_robo()
+    assert do_mes(m, "8-Filial") == 1 and m.pendencias() == {}
+    _antigas(m, 2, ie_dest=IE_2)
+    m.novo_robo()
+    assert do_mes(m, "8-Filial") == 1, "sem pendência, o mês volta a depender de pedido"
+
+
+def test_mes_antigo_a_falha_que_passou_do_prazo_continua_sendo_tentada(m, monkeypatch):
+    _antigas(m, 1, 2)
+    pedir(m, "2026-01-01")
+    m.lab.sql("update xml_monitor_pedidos set criado_em = now() - interval '25 hours'")
+    with monkeypatch.context() as falha:
+        falha.setattr(EntregaMonitor, "_entregar", lambda self, *a: (_ for _ in ()).throw(OSError("o Drive caiu")))
+        m.passar()
+    assert resultado(m) == ("atendido", 0, 2, 0, 0) and incompleto(m) and m.pendencias() == {"falhou": 2}
+    m.novo_robo()
+    assert do_mes(m) == 2 and m.pendencias() == {}
+
+
+@pytest.mark.parametrize("versao", [False, True])
+def test_original_perdido_e_arquivo_ruim_no_mesmo_lote_so_o_ruim_fica(lab, monkeypatch, versao):  # noqa: F811
+    e, o = Emissor(lab), "nfce_monitor"
+    e.gravar(o, *(nota(o, n) for n in (1, 2, 3)))
+    e.passar()
+    outra = nota(o, 1).replace(b"<verAplic>", b"<!-- montada de novo --><verAplic>")
+    e.gravar(o, outra)
+    e.passar()
+    nomes = [f"{c(o, n)}.xml" for n in (1, 2, 3)]
+    for nome in nomes:
+        e.apagar(nome)
+    for i in [i for i, f in lab.real.f.items() if f["nome"] == nomes[0]]:
+        del lab.real.f[i]
+    ruim, calcular, gravar, vezes = lab.sql(f"select id from xml_publicacoes where nome='{nomes[1]}'"), lab.robo.calcular, EntregaMonitor._gravar, []
+
+    def falhar(mes, lidos, *a, **k):
+        if ruim in k.get("voltam", ()):
+            raise ValueError("defeito")
+        return calcular(mes, lidos, *a, **k)
+
+    def recusar(self, mes, decisao, itens):
+        if versao and itens and not vezes:
+            vezes.append(1)
+            mes.ler()
+            return False
+        return gravar(self, mes, decisao, itens)
+    monkeypatch.setattr(lab.robo, "calcular", falhar)
+    monkeypatch.setattr(EntregaMonitor, "_gravar", recusar)
+    pedir(e, origem=o)
+    e.passar()
+    assert lab.visivel() == {nomes[0]: outra, nomes[2]: nota(o, 3)} and resultado(e) == ("atendido", 2, 0, 0, 1)
+    quieto(e)
+
+
+def test_o_original_que_some_durante_a_decisao_nao_segura_os_outros(m, monkeypatch):
+    m.salvar(rec(1), rec(2), rec(3))
+    m.passar()
+    for n in (1, 2, 3):
+        m.apagar(f"{ch(n)}.xml")
+    pedir(m)
+    calcular, some = m.lab.robo.calcular, m.lab.sql(f"select id from xml_publicacoes where nome='{ch(2)}.xml'")
+
+    def sumir(mes, lidos, *a, **k):
+        if some in k.get("voltam", ()):
+            raise Pendente("original_ausente", "x.xml")
+        return calcular(mes, lidos, *a, **k)
+    monkeypatch.setattr(m.lab.robo, "calcular", sumir)
+    m.passar()
+    assert m.lab.notas() == Counter("13") and resultado(m) == ("atendido", 2, 0, 0, 1)
+
+
+def test_a_cancelada_do_zip_do_atf_nao_conta_como_nota_que_a_coleta_traz(m):
+    m.salvar(rec(1), rec(2))
+    m.lab.entregar(("a.zip", zipar(rec(1), rec(2))), servico="nfe_entrada")
+    m.passar()
+    m.cancelar(2)
+    m.apagar("a.zip")
+    pedir(m)
+    m.passar()
+    assert resultado(m) == ("atendido", 0, 0, 1, 0)

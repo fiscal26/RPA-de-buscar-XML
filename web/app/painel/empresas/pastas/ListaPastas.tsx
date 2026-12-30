@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useDeferredValue, useId, useRef, useState } from "react";
 import Icone from "@/components/Icones";
 import BotaoConfirmar from "@/components/ui/BotaoConfirmar";
@@ -97,8 +98,8 @@ function Pasta({ p, admin, aoSalvar }: { p: PastaEmpresa; admin: boolean; aoSalv
     </div>
     {p.nfse?.problema ? <p className="pasta-nota">{p.nfse.codigo ? `O código ${p.nfse.codigo}, da planilha da NFS-e, não bate com o de uma inscrição estadual deste CNPJ.`
       : "Este CNPJ tem mais de uma inscrição estadual, e a planilha da NFS-e está sem o código."} Corrija a coluna ID da planilha e peça a NFS-e de novo.</p>
-    : !p.codigo && p.monitor?.completar ? <p className="pasta-nota">No cadastro, a empresa {p.monitor.completar} está sem CNPJ e tem o mesmo nome ou código. Se é a mesma, complete o CNPJ {formatarDocumento(p.cnpj)} em Empresas,
-      e as notas do Monitor Fiscal entram na pasta dela. Se é outra, complete com o CNPJ certo, e esta linha passa a aceitar uma pasta própria.</p>
+    : !p.codigo && p.monitor?.completar ? <p className="pasta-nota">No cadastro, a empresa {p.monitor.completar} está sem CNPJ e tem o mesmo nome ou código. Se é a mesma, o CNPJ dela é {formatarDocumento(p.cnpj)}. Se é outra, falta o CNPJ certo.
+      Para completar, envie de novo a planilha da SEFAZ com o CNPJ na linha dessa empresa. A planilha também agenda uma coleta, então escolha um mês de que você precisa. <Link href="/painel/agendar">Abrir Agendar</Link></p>
     : !p.codigo ? <>
       {p.monitor && <p className="pasta-nota">Esta empresa só está no Monitor Fiscal.{p.monitor.codigos.length > 1 && ` Os monitores têm códigos diferentes para ela: ${p.monitor.codigos.join(" e ")}. Confira na Domínio qual é o certo.`}</p>}
       {p.pasta_da_nfse && <p className="pasta-nota">Esta empresa já tem a pasta {p.pasta_da_nfse.nome}, {p.pasta_da_nfse.do_monitor ? "criada para o Monitor Fiscal" : "criada para a NFS-e"}. Confirme com o mesmo código para usar a mesma pasta.</p>}

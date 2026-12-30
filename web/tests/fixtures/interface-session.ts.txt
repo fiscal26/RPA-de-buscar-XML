@@ -111,7 +111,7 @@ export async function contexto() {
        q.is = (k: string, v: unknown) => ({ gt: (n: string, m: number) => consulta(nome, linhas.filter((x: any) => x[k] === v && x[n] > m)) });
        return q;
      }
-     return pastasRpc(casos, admin, nome, p) ?? interfaceDb.rpc(nome, p);
+     return pastasRpc(casos, admin, nome, p, testePastas === "falha") ?? interfaceDb.rpc(nome, p);
    } };
    return {supabase:db as unknown as SupabaseClient,user:{id:perfil.id},perfil,org:orgs[0],admin};
  }
@@ -310,6 +310,8 @@ export const interfaceDb={from:consulta,async rpc(nome:string,p:Record<string,an
   for(const c of estado.xml_mei_cadastros)if(c.cnpj===p.p_cnpj)c.ativo=decisao.estado==='ativo';
   Object.assign(dados,estado);return {data:decisao,error:null};
  }
+ if (nome === 'xml_pastas_monitor_portal' || nome === 'xml_monitor_pendencias_portal') return consulta(nome, []);
+ if (nome === 'xml_monitor_entrega') return { data: null, error: null }; // sem a rota ligada
  throw new Error('Escrita fictícia não prevista neste teste');
 }};
 
@@ -391,7 +393,7 @@ function cenarioPastas(): CasosPastas {
     ],
   };
 }
-function pastasRpc(casos: CasosPastas, admin: boolean, nome: string, p: Record<string, any>) {
+function pastasRpc(casos: CasosPastas, admin: boolean, nome: string, p: Record<string, any>, falha = false) {
   const resposta = (data: unknown, error: unknown = null) => Promise.resolve({ data, error });
   const x = casos.pastas.find((e) => e.org_id === p?.p_org && e.ie === p?.p_ie);
   if (nome === "xml_pasta_nomear") {
@@ -411,7 +413,7 @@ function pastasRpc(casos: CasosPastas, admin: boolean, nome: string, p: Record<s
     for (const i of (casos.pendencias ?? []).flatMap((e) => e.inscricoes)) i.indicada = i.ie === p.p_ie;
     return resposta("ok");
   }
-  if (nome === "xml_monitor_entrega") return resposta(casos.entregas?.[p.p_origem] ?? null);
+  if (nome === "xml_monitor_entrega") return falha ? resposta(null, { code: "08006", message: "falha técnica" }) : resposta(casos.entregas?.[p.p_origem] ?? null);
   if (nome === "xml_monitor_pedir") {
     if (p.p_mes === "2026-01-01") return resposta(null, { code: "08006", message: "falha técnica" });
     const e = casos.entregas?.[p.p_origem];

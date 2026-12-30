@@ -140,7 +140,7 @@ class EntregaMonitor:
                     if not (isinstance(erro, Pendente) and erro.motivo == "ocupado"):
                         self._dizer((org, linha["origem"], linha["cnpj"], linha["competencia"][:7]), reserva, linha["competencia"], {"falhou": [""]}, fim=False)
                         if (pedido := linha.get("pedido")) and pedido["vencido"]:
-                            self._fechar(org, reserva, pedido, {"falhou": [""]})
+                            self._fechar(org, reserva, pedido, {}, True)
 
     def _retirar_do_mes(self, org: str, reserva: str, competencia: str) -> list[str]:
         """As pastas em que não deu: a cancelada continua à vista da Domínio, e a LotiVisse precisa saber."""
@@ -225,7 +225,7 @@ class EntregaMonitor:
                 falhou = erro
         self._dizer(k, reserva, linha["competencia"], parados, fim=True)
         if pedido and (not falhou or pedido["vencido"]):  # a falha costuma passar: o pedido espera um dia por ela
-            self._fechar(org, reserva, pedido, parados)
+            self._fechar(org, reserva, pedido, parados, bool(falhou))
         if not falhou:
             self._feitos[k] = (linha["carimbo"], disco, agora + REVER if self._pendencias[k] or esperar or avulsas else math.inf)
 
@@ -445,8 +445,10 @@ class EntregaMonitor:
         return gravou
 
     # ------------------------------------------------------------------------------------------------ "Entregar este mês" (PO-78-45)
-    def _fechar(self, org: str, reserva: str, pedido: dict, parados: dict[str, list[str]]) -> None:
-        if not self.p.banco.rpc("xml_monitor_pedido_fechar", p_org=org, p_reserva=reserva, p_pedido=pedido["id"], p_pendentes=len({c for cs in parados.values() for c in cs})):
+    def _fechar(self, org: str, reserva: str, pedido: dict, parados: dict[str, list[str]], incompleto: bool) -> None:
+        """`incompleto`: o prazo acabou com falha. O que não se conferiu não tem número: a tela diz para pedir de novo."""
+        if not self.p.banco.rpc("xml_monitor_pedido_fechar", p_org=org, p_reserva=reserva, p_pedido=pedido["id"], 
+                                p_pendentes=len({c for cs in parados.values() for c in cs if c}), p_incompleto=incompleto):
             raise Pendente("ocupado")
 
     def _devolver(self, mes: _Mes, linha: dict, d: dict, salvos: dict[str, _Salvo]) -> None:
@@ -460,6 +462,8 @@ class EntregaMonitor:
             def desta(a: dict, lugar: _Mes = lugar) -> int:
                 """Quantas notas do arquivo são deste monitor."""
                 chaves = {re.sub(r".*?([0-9]{44}).*", r"\1", i["id"]) for i in a["itens"]}
+                if a["texto"] is None and not a["servico"].startswith("mon_"):  # a cancelada não volta para a pasta nem com a coleta
+                    chaves -= {*lugar.d.get("canceladas", ())} | {chave_de(i["id"]) for i in a["itens"] if i["situacao"] in selecao.CANCELADA}
                 return len(chaves) if a["servico"] == servico else 1 if a["texto"] is not None and lugar is mes else len(chaves & d["notas"].keys())
             linhas = [a for a in lugar.no_estado("publicada") if a["ordem"] > feito["vistos"].get(onde, 0) and datetime.fromisoformat(a["publicada_em"]) < em and desta(a)]
             for lote in batched(self.p.fora_do_lugar(lugar, linhas) if linhas else (), LOTE):
@@ -468,6 +472,9 @@ class EntregaMonitor:
                 do_atf = [a for a in apagados if a["texto"] is None and not a["servico"].startswith("mon_")]
                 feito["no_atf"] += sum(map(desta, do_atf))
                 feito["nao_voltaram"] += self._voltar(lugar, [a for a in apagados if a not in do_atf], linha, d, salvos)
+                if lugar.trocas:  # terminada a devolução, vale só o que o banco diz
+                    lugar.trocas = {}
+                    lugar.ler()
                 feito["vistos"][onde] = lote[-1]["ordem"]
                 if not lugar.rpc("xml_monitor_pedido_andar", p_pedido=pedido["id"], p_andamento=feito):
                     raise Pendente("ocupado")
@@ -481,12 +488,12 @@ class EntregaMonitor:
         try:
             for _ in range(3):
                 if mes.competencia.endswith("-01"):
-                    decisao = self.p.calcular(mes, [], monitor=True, voltam=ids)
+                    decisao = self._sem_barrar(lambda: self.p.calcular(mes, [], monitor=True, voltam=ids))
                     itens = [{"origem": linha["origem"], "cnpj": linha["cnpj"], "item": i["id"], "md5": d["itens"].get(i["id"], x["md5"]), "destino": "pasta"}
                              for x in decisao["p_arquivos"] if x.get("servico") == ORIGENS[linha["origem"]].servico for i in x["itens"]]
                 else:
-                    decisao = self._da_consulta(mes, [Documento(a["itens"][0]["id"], a["subpasta"], a["nome"], a["servico"], a["caminho"],
-                                                                self.p.original(mes, a)) for a in tem], {}, mes.d["avisos"])
+                    decisao = self._sem_barrar(lambda: self._da_consulta(mes, [Documento(a["itens"][0]["id"], a["subpasta"], a["nome"], a["servico"], a["caminho"],
+                                                                self.p.original(mes, a)) for a in tem], {}, mes.d["avisos"]))
                 if self._gravar(mes, decisao, itens):
                     return len(apagados) - len(tem)
             raise _Recusada("o banco recusou a devolução")
@@ -503,6 +510,16 @@ class EntregaMonitor:
                 faltam += self._voltar(mes, metade, linha, d, salvos)
             return faltam
 
+    @staticmethod
+    def _sem_barrar(decidir: Callable[[], dict | None]) -> dict | None:
+        """O arquivo cujo original some enquanto se decide é um arquivo ruim como os outros: só ele fica."""
+        try:
+            return decidir()
+        except Pendente as erro:
+            if erro.motivo == "original_ausente":
+                raise _Recusada(str(erro)) from erro
+            raise
+
     def _com_original(self, mes: _Mes, a: dict, salvos: dict[str, _Salvo]) -> bool:
         """O arquivo que foi à pasta ainda existe, no servidor ou na lixeira do Drive. Senão, serve o que o monitor tem hoje da mesma nota."""
         try:
@@ -517,7 +534,8 @@ class EntregaMonitor:
             return False
         if {*lido.itens} != {s.item} or selecao.comparar(selecao.do_banco(a["itens"][0]), lido.itens[s.item], None) not in ("igual", "melhor"):
             return False
-        a |= {"origem": lido.sha256, "caminho": caminho, "md5": _md5(dados), "itens": [lido.itens[s.item].para_banco()]}  # a decisão parte daqui
+        mes.trocas[a["id"]] = {"origem": lido.sha256, "caminho": caminho, "md5": _md5(dados), "itens": [lido.itens[s.item].para_banco()]}
+        a |= mes.trocas[a["id"]]  # a decisão parte daqui, também depois de reler o mês
         return True
 
     # ------------------------------------------------------------------------------------------------ canceladas e consulta

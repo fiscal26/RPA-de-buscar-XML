@@ -17,7 +17,8 @@ const PARA_TODOS = ["Nota cancelada sai da pasta e fica em Canceladas, dentro de
   "O que o escritório apaga da pasta não volta sozinho. Para receber de novo, use Entregar este mês."];
 
 /** Nas telas dos três monitores: onde as notas entram, "Entregar este mês" e o que houve com os últimos pedidos. */
-export default function EntregaPasta({ entrega, orgId, origem, cnpj, mes }: { entrega: EntregaMonitor; orgId: string; origem: OrigemMonitor; cnpj: string; mes: string }) {
+export default function EntregaPasta({ entrega, orgId, origem, cnpj, mes }: { entrega: EntregaMonitor | "falha"; orgId: string; origem: OrigemMonitor; cnpj: string; mes: string }) {
+  if (entrega === "falha") return <p className="faixa erro" role="alert">Não foi possível consultar a entrega na pasta agora. Atualize a página.</p>;
   const aberto = entrega.pedidos.some((p) => !p.desfecho);
   const recente = entrega.pedidos.some((p) => p.encerrado_em && Date.now() - Date.parse(p.encerrado_em) < 86_400_000); // o quadro não se fecha quando o resultado chega
   return <details className="empresas-painel entrega-pasta" open={aberto || recente || entrega.situacao !== "" || entrega.sem_pasta.length > 0}>

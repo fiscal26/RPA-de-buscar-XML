@@ -32,11 +32,12 @@ export async function carregarPendenciasMonitor(supabase: SupabaseClient): Promi
   return data ?? [];
 }
 
-/** Nulo: a entrega na pasta não está ligada para este monitor, ou não foi possível saber. A tela da empresa segue sem ela. */
-export async function carregarEntrega(supabase: SupabaseClient, org: string, origem: OrigemMonitor, cnpj: string): Promise<EntregaMonitor | null> {
+/** Nulo: a entrega na pasta não está ligada para este monitor. A falha é dita na tela, que segue sem o quadro. */
+export async function carregarEntrega(supabase: SupabaseClient, org: string, origem: OrigemMonitor, cnpj: string): Promise<EntregaMonitor | "falha" | null> {
   const { data, error } = await supabase.rpc("xml_monitor_entrega", { p_org: org, p_origem: origem, p_cnpj: cnpj });
   const entrega = data as EntregaMonitor | null;
-  return error || !entrega || entrega.situacao === "desligada" ? null : entrega;
+  if (error) return "falha";
+  return !entrega || entrega.situacao === "desligada" ? null : entrega;
 }
 
 /** Só devolve linhas para escritório com a entrega nova: nos demais, a página e o atalho não aparecem. */

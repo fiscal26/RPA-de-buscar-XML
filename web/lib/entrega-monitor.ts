@@ -7,7 +7,7 @@ export const TELA_ORIGEM: Record<string, string> = { nfe_recebidas: "/painel/mon
 
 export type PedidoEntrega = {
   id: string; competencia: string; criado_em: string; pedido_nome: string; encerrado_em: string | null; desfecho: "" | "atendido" | "parou";
-  entregues: number; pendentes: number; no_atf: number; nao_voltaram: number;
+  entregues: number; pendentes: number; no_atf: number; nao_voltaram: number; incompleto: boolean;
 };
 /** De xml_monitor_entrega. `situacao` vazia: dá para pedir. */
 export type EntregaMonitor = { situacao: string; pastas: string[]; sem_pasta: string[]; pedidos: PedidoEntrega[] };
@@ -30,10 +30,11 @@ export function resultadoPedido(p: PedidoEntrega): string[] {
   if (!p.desfecho) return ["Em andamento. O robô entrega em alguns minutos; um mês grande leva mais."];
   if (p.desfecho === "parou") return ["Interrompido, porque a entrega foi pausada ou o escritório foi suspenso. Peça de novo quando voltar."];
   return [
-    p.entregues ? `${n(p.entregues, "nota entregue", "notas entregues")}.` : p.pendentes || p.no_atf || p.nao_voltaram ? "Nenhuma nota entregue." : "Nada a entregar: não havia nota nova nem apagada.",
+    p.entregues ? `${n(p.entregues, "nota entregue", "notas entregues")}.` : p.pendentes || p.no_atf || p.nao_voltaram ? "Nenhuma nota entregue." : p.incompleto ? "Nenhuma nota entregue." : "Nenhuma nota faltava na pasta. Se faltava DANFE ou carta de correção, já voltou.",
     ...(p.pendentes ? [`${n(p.pendentes, "nota não entrou", "notas não entraram")}. O motivo está em Pastas no Drive.`] : []),
     ...(p.no_atf ? [`${n(p.no_atf, "nota apagada veio", "notas apagadas vieram")} da coleta do ATF. Para ${p.no_atf === 1 ? "ela voltar" : "elas voltarem"}, peça a coleta de ${competenciaBR(p.competencia)}.`] : []),
     ...(p.nao_voltaram ? [`${n(p.nao_voltaram, "arquivo não pôde voltar", "arquivos não puderam voltar")}. Fale com a LotiVisse.`] : []),
+    ...(p.incompleto ? ["Parte do mês não pôde ser conferida em 24 horas. Se ainda faltar algo na pasta, peça de novo."] : []),
   ];
 }
 
@@ -87,8 +88,8 @@ export type EmpresaPendente = { chave: string; empresa: string; cnpj: string; es
 /** Uma ficha por empresa, da pendência mais antiga à mais nova. A cancelada que continua na pasta vem primeiro. */
 export function porEmpresa(pendencias: PendenciaMonitor[]): EmpresaPendente[] {
   const grupos = new Map<string, EmpresaPendente>();
-  for (const p of pendencias) {
-    const chave = `${p.org_id}|${eRetirada(p) ? "retirada" : p.cnpj}`;
+  for (const p of pendencias) {  // a retirada não traz CNPJ
+    const chave = `${p.org_id}|${p.cnpj}`;
     const g = grupos.get(chave) ?? { chave, empresa: eRetirada(p) ? "Retirada de notas canceladas" : p.empresa, cnpj: p.cnpj, escritorio: p.escritorio, org_id: p.org_id, linhas: [], inscricoes: [] };
     g.linhas.push(p);
     if (p.inscricoes.length) g.inscricoes = p.inscricoes;

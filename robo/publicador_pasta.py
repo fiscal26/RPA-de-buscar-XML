@@ -124,6 +124,7 @@ class _Mes:
         self.ate = time.monotonic() + PRAZO
         self.no_lugar: dict[str, bool] = {}  # pasta do Drive -> está abaixo da configurada
         self.anual = competencia.endswith("-12-31")
+        self.trocas: dict[str, dict] = {}  # arquivo -> o que o monitor tem hoje no lugar do original perdido, até a devolução terminar
         self.carona: set[str] = set()  # arquivos do acervo que o pedido levou sem ter pedido
         self.parar: Callable[[], bool] = lambda: False  # entre um arquivo e outro: o monitor cede a vez a quem pediu
         self.ler()
@@ -142,6 +143,8 @@ class _Mes:
             raise Pendente("ocupado")
         if d.get("bloqueio"):
             raise Pendente(d["bloqueio"])
+        for a in d["arquivos"]:
+            a |= self.trocas.get(a["id"], {})
         self.d = d
 
     def no_estado(self, *estados: str) -> list[dict]:

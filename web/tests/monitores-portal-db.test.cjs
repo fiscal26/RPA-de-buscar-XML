@@ -106,6 +106,8 @@ test("empresa do cadastro sem CNPJ e com o mesmo nome ou código: a tela pede pa
   assert.equal(await completar(), "Outro nome");
   await db.query("update xml_empresas set codigo='' where ie=$1", [IE_2]);
   assert.equal(await completar(), "");
+  await db.query("insert into xml_empresas(org_id,ie,cnpj,nome,codigo) values($1,'160100097','','Mercado do Monitor','')", [B]);
+  assert.equal(await completar(), "", "o cadastro de outro escritório não aparece");
 });
 
 test("entregar este mês: um pedido aberto por vez, só do próprio escritório, e o robô o vê mesmo sem nota nenhuma", async () => {
@@ -121,11 +123,11 @@ test("entregar este mês: um pedido aberto por vez, só do próprio escritório,
   assert.deepEqual([m.origem, m.cnpj, m.competencia, m.ies, Object.keys(m.pedido).sort()], [ORIGEM, COM_IE, MES, null, ["andamento", "em", "id", "vencido"]]);
   assert.deepEqual([e.situacao, e.pastas, e.sem_pasta, e.pedidos.length, e.pedidos[0].pedido_nome, e.pedidos[0].desfecho], ["", ["7-Padaria"], [], 1, "Ana", ""]);
   assert.ok(!("pedido_por" in e.pedidos[0]) && !("andamento" in e.pedidos[0]) && !JSON.stringify(e).includes("@"));
-  assert.equal(await robo("select xml_monitor_pedido_fechar($1,$2,$3,3)", [A, uuid(99), m.pedido.id]), false, "a reserva não é dele");
+  assert.equal(await robo("select xml_monitor_pedido_fechar($1,$2,$3,3,false)", [A, uuid(99), m.pedido.id]), false, "a reserva não é dele");
   assert.equal(await robo("select xml_monitor_pedido_andar($1,$2,$3,$4)", [A, uuid(99), m.pedido.id, "{}"]), false);
   assert.equal(await robo("select xml_monitor_pedido_andar($1,$2,$3,$4)", [A, reserva, m.pedido.id, '{"no_atf":2,"nao_voltaram":1}']), true);
   assert.equal((await meses())[0].pedido.andamento.no_atf, 2);
-  assert.equal(await robo("select xml_monitor_pedido_fechar($1,$2,$3,3)", [A, reserva, m.pedido.id]), true);
+  assert.equal(await robo("select xml_monitor_pedido_fechar($1,$2,$3,3,false)", [A, reserva, m.pedido.id]), true);
   const [f] = (await entrega(ANA)).pedidos;
   assert.deepEqual([f.desfecho, f.entregues, f.pendentes, f.no_atf, f.nao_voltaram], ["atendido", 0, 3, 2, 1]);
   assert.deepEqual(await meses(), []);
@@ -193,7 +195,7 @@ test("nota cancelada que veio em duas versões deixa de ser pedida à LotiVisse"
 });
 
 test("ninguém chega às tabelas nem às funções do robô pelo portal", async () => {
-  for (const sql of ["select * from xml_monitor_pedidos", "select xml_monitor_meses(null)", "select xml_monitor_pedido_fechar(null,null,null,0)", "select xml_monitor_pedido_andar(null,null,null,null)", "select * from xml_monitor_empresas()", "select xml_monitor_entrega_situacao(null,'','')"])
+  for (const sql of ["select * from xml_monitor_pedidos", "select xml_monitor_meses(null)", "select xml_monitor_pedido_fechar(null,null,null,0,false)", "select xml_monitor_pedido_andar(null,null,null,null)", "select * from xml_monitor_empresas()", "select xml_monitor_entrega_situacao(null,'','')"])
     await assert.rejects(como(ANA, sql), (e) => e.code === "42501", sql);
   await db.exec("set role anon");
   try {

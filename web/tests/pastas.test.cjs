@@ -251,8 +251,9 @@ test('Monitor Fiscal: todo motivo que o robô grava tem texto próprio e diz de 
 });
 
 test('Monitor Fiscal: o resultado do pedido diz só o que houve', () => {
-  const p = (r) => resultadoPedido({ competencia: '2026-11-01', desfecho: 'atendido', entregues: 0, pendentes: 0, no_atf: 0, nao_voltaram: 0, ...r }).join(' ');
-  assert.equal(p({}), 'Nada a entregar: não havia nota nova nem apagada.');
+  const p = (r) => resultadoPedido({ competencia: '2026-11-01', desfecho: 'atendido', entregues: 0, pendentes: 0, no_atf: 0, nao_voltaram: 0, incompleto: false, ...r }).join(' ');
+  assert.equal(p({}), 'Nenhuma nota faltava na pasta. Se faltava DANFE ou carta de correção, já voltou.');
+  assert.equal(p({ incompleto: true }), 'Nenhuma nota entregue. Parte do mês não pôde ser conferida em 24 horas. Se ainda faltar algo na pasta, peça de novo.');
   assert.equal(p({ entregues: 1 }), '1 nota entregue.');
   assert.equal(p({ no_atf: 1 }), 'Nenhuma nota entregue. 1 nota apagada veio da coleta do ATF. Para ela voltar, peça a coleta de 11/2026.');
   assert.match(p({ desfecho: '' }), /^Em andamento/);

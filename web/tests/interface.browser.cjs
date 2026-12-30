@@ -1266,7 +1266,7 @@ async function acessivel(page, seletor = 'main') {
     await pedir('2026-01', '01/2026');
     await q.getByRole('alert').getByText('Não foi possível salvar agora. Tente de novo em alguns minutos.').waitFor();
     await pedir('2026-02', '02/2026');
-    await q.getByText('Nada a entregar: não havia nota nova nem apagada.').waitFor();
+    await q.getByText('Nenhuma nota faltava na pasta.', { exact: false }).waitFor();
     await p.reload();
     assert.ok(await q.evaluate((d) => d.open), 'o quadro fica aberto quando o resultado acaba de chegar');
     await pedir('2026-11', '11/2026');
@@ -1275,6 +1275,11 @@ async function acessivel(page, seletor = 'main') {
     await pedir('2026-11', '11/2026');
     await q.getByRole('alert').getByText('Este mês já foi pedido e ainda está em andamento.').waitFor();
     await acessivel(p); await foto(p, 'entrega-pedida-390');
+    await p.context().close();
+    p = await abrir(390, 'nfce/nfce-1', 'escuro', 'falha');
+    await p.getByRole('alert').getByText('Não foi possível consultar a entrega na pasta agora.', { exact: false }).waitFor();
+    assert.equal(await quadro(p).count(), 0);
+    assert.ok(!/falha técnica/.test(await p.locator('main').innerText()));
     await p.context().close();
     p = await abrir(390, 'nfce/nfce-1', 'claro', 'vazio'); // sem a rota, a tela é a de antes
     await p.locator('details.menu-acoes > summary').first().click();

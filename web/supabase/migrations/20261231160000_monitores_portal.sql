@@ -173,6 +173,7 @@ create table if not exists public.xml_monitor_pedidos (
   pendentes    integer not null default 0,   -- as que não entraram: aparecem em Pastas no Drive, com o motivo
   no_atf       integer not null default 0,   -- as que o escritório apagou e que vieram do ATF: só voltam com pedido do ATF
   nao_voltaram integer not null default 0,   -- arquivos que o sistema não tem mais, nem na lixeira do Drive
+  incompleto   boolean not null default false,  -- fechou pelo prazo de um dia, com parte do mês sem conferir
   andamento    jsonb not null default '{}',  -- do robô: até onde conferiu o que foi apagado, para não recomeçar a cada passada
   check ((encerrado_em is null) = (desfecho = ''))
 );
@@ -234,11 +235,11 @@ begin
 end $$;
 
 -- O robô conferiu o mês inteiro. Quantas entraram se vê na pasta, e não no que ele diz: ele pode ter reiniciado no meio
-create or replace function public.xml_monitor_pedido_fechar(p_org uuid, p_reserva uuid, p_pedido uuid, p_pendentes integer) returns boolean
+create or replace function public.xml_monitor_pedido_fechar(p_org uuid, p_reserva uuid, p_pedido uuid, p_pendentes integer, p_incompleto boolean) returns boolean
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
   if not public.xml_publicador_travar(p_org, p_reserva) then return false; end if;
-  update public.xml_monitor_pedidos k set encerrado_em = clock_timestamp(), desfecho = 'atendido', pendentes = p_pendentes,
+  update public.xml_monitor_pedidos k set encerrado_em = clock_timestamp(), desfecho = 'atendido', pendentes = p_pendentes, incompleto = p_incompleto,
          no_atf = coalesce((k.andamento->>'no_atf')::integer, 0), nao_voltaram = coalesce((k.andamento->>'nao_voltaram')::integer, 0),
          entregues = (select count(distinct i->>'id') from public.xml_pastas_entrega p join public.xml_publicacoes a on a.pasta_id = p.id cross join jsonb_array_elements(a.itens) i
            where p.org_id = k.org_id and (p.ie = k.cnpj or p.ie in (select e.ie from public.xml_empresas e where e.org_id = k.org_id and e.cnpj = k.cnpj))
@@ -299,7 +300,10 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
     left join pedidos d on d.origem = b.origem and d.cnpj = b.cnpj and d.mes = m.mes
     left join tratadas t on t.origem = b.origem and t.cnpj = b.cnpj and t.competencia = m.mes
     left join pastas f on f.cnpj = b.cnpj
-    cross join lateral (select k.id is not null or m.mes >= date_trunc('month', r.desde at time zone 'America/Fortaleza')::date - interval '1 month' or coalesce(n.ultima >= r.desde, false) as todo) x
+    -- o mês antigo que alguém pediu continua sendo visto enquanto houver o que não entrou: resolvido o motivo, o robô entrega sem outro pedido
+    cross join lateral (select exists (select 1 from public.xml_monitor_pendencias q where q.org_id = p_org and q.origem = b.origem and q.cnpj = b.cnpj and q.competencia = m.mes)
+      and exists (select 1 from public.xml_monitor_pedidos a where a.org_id = p_org and a.origem = b.origem and a.cnpj = b.cnpj and a.competencia = m.mes and a.desfecho = 'atendido') as falta) f2
+    cross join lateral (select k.id is not null or f2.falta or m.mes >= date_trunc('month', r.desde at time zone 'America/Fortaleza')::date - interval '1 month' or coalesce(n.ultima >= r.desde, false) as todo) x
     cross join lateral (select case when not x.todo then d.ies end as ies) a
    where x.todo or d.ies is not null;
 $$;
@@ -373,7 +377,7 @@ begin
   foreach f in array array['xml_monitor_empresas()', 'xml_monitor_entrega_situacao(uuid, text, text)', 'xml_monitor_pedidos_parar()', 'xml_pasta_no_cadastro(uuid, text)'] loop
     execute format('revoke all on function public.%s from public, anon, authenticated, service_role', f);
   end loop;
-  foreach f in array array['xml_monitor_meses(uuid)', 'xml_monitor_ler(uuid, uuid, text, text, date)', 'xml_monitor_pedido_andar(uuid, uuid, uuid, jsonb)', 'xml_monitor_pedido_fechar(uuid, uuid, uuid, integer)'] loop
+  foreach f in array array['xml_monitor_meses(uuid)', 'xml_monitor_ler(uuid, uuid, text, text, date)', 'xml_monitor_pedido_andar(uuid, uuid, uuid, jsonb)', 'xml_monitor_pedido_fechar(uuid, uuid, uuid, integer, boolean)'] loop
     execute format('revoke all on function public.%s from public, anon, authenticated, service_role', f);
     execute format('grant execute on function public.%s to service_role', f);
   end loop;
