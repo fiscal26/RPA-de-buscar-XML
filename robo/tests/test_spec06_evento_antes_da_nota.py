@@ -305,7 +305,7 @@ def test_cancelamento_que_so_chega_na_releitura_de_empresa_ja_terminada_fica_par
     caixa.ao_consultar = lambda: len(caixa.consultas) == 2 and caixa.publicar("b", [("b.zip", z(*notas_b))], texto=f"Inscrição Estadual: {outra_ie}")
     base = {"tipos": ["nfe_entrada"]}
     robo.processar([{**linha("A", ORG_A, **base), "cnpj": DONO}, {**linha("B", ORG_A, **base), "ie": outra_ie, "cnpj": outra}])
-    assert atualizacoes["B"]["status"] == "concluido" and atualizacoes["A"]["status"] != "concluido"
+    assert atualizacoes["B"]["status"] == "concluido" and "status" not in atualizacoes["A"]
     caixa.publicar("e", [("e.xml", ev)], texto=texto)
     caixa.publicar("a", [_mensagens("nfe_entrada")[1][0]], texto=COM_IE)
     robo._repescar()
