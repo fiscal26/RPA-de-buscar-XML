@@ -358,7 +358,8 @@ def carregar(*, preparar_pastas: bool = True) -> dict:
     portal = cfg["portal"]
     portal["supabase_url"] = os.environ.get("SUPABASE_URL", portal["supabase_url"])
     portal["chave_service_role"] = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", portal["chave_service_role"])
-    if re.search(r"\s", str(portal["chave_service_role"]).strip()):  # a biblioteca recusaria, com a chave no texto do erro
+    portal["chave_service_role"] = str(portal["chave_service_role"]).strip()
+    if re.search(r"\s", portal["chave_service_role"]):  # a biblioteca recusaria, com a chave no texto do erro
         raise ConfigInvalida('"portal" > "chave_service_role" tem espaço ou quebra de linha no meio. Copie a chave de novo.')
     filas = [str(f).strip().lower() for f in (portal.get("filas") or [])]
     erradas = [f for f in filas if f not in FILAS]

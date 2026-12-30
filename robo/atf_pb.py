@@ -1668,7 +1668,7 @@ class AtfPB:
                         continue
                     if classe is RespostaATF.SO_EVENTOS and not faltou_anexo:
                         recolha.eventos.setdefault(next(iter(chaves)) if len(chaves) == 1 else None, []).extend(anexos)
-                        self._log("Mensagem só com cancelamento: a consulta continua à espera das notas")
+                        self._log("Mensagem só com cancelamento ou carta de correção: a consulta continua à espera das notas")
                         continue
                     if classe is RespostaATF.AUSENCIA_AMBIGUA and not faltou_anexo:
                         recolha.ausencias_ambiguas.update(chaves)

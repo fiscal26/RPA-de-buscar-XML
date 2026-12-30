@@ -70,3 +70,5 @@ def test_chave_quebrada_no_meio_e_recusada_sem_aparecer(tmp_path, monkeypatch):
     with pytest.raises(config.ConfigInvalida, match="quebra de linha") as e:
         config.carregar(preparar_pastas=False)
     assert "FICTICIA" not in str(e.value)
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", " CHAVE-FICTICIA\n")
+    assert config.carregar(preparar_pastas=False)["portal"]["chave_service_role"] == "CHAVE-FICTICIA"

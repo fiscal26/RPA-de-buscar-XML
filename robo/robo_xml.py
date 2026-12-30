@@ -579,6 +579,7 @@ class Executor:
             ies_pendentes = {ie for ie, _ in faltam}
             ies_pendentes.update(ie for (ie, _), anexos in p.recolha.respostas.items() if not anexos)
             trabalhos = [t for t in p.trabalhos if t.ie in ies_pendentes]
+            eventos_antes, _ = self._eventos_por_consulta(p.recolha)
             if faltam and not parou:
                 log.info("Última leitura de Minhas Mensagens para o login %s (faltam %s)", t0.login, sorted(faltam))
                 try:
@@ -595,6 +596,14 @@ class Executor:
                     log.exception("   falha inesperada na última leitura das mensagens")
             try:
                 por_destino = self._salvar_recolha(p.trabalhos, p.alvos, p.recolha, salvar_empresas=False)
+                for t in p.trabalhos:  # a empresa que já terminou não é refeita: o cancelamento que só veio agora fica para conferência
+                    tardios = [anexo for (ie, tipo), anexos in self._eventos_por_consulta(p.recolha)[0].items()
+                               if ie == t.ie and ie not in ies_pendentes
+                               for anexo in anexos if anexo not in eventos_antes.get((ie, tipo), [])]
+                    if tardios:
+                        log.warning("   ATENÇÃO: %s já tinha terminado quando chegou cancelamento ou carta de correção de nota dela. "
+                                    "Peça a competência de novo e confira %s", t.nome, self._area(t, "_nao_identificados"))
+                        self._guardar_para_conferencia(t, tardios)
                 faltam = p.recolha.pendentes(p.consultas)
                 tudo = tudo and not faltam
                 rs = [self._resultado(t, p.envios, por_destino, p.recolha, faltam, p.emissoes) for t in trabalhos]
@@ -752,7 +761,11 @@ class Executor:
             versoes = recolha.versoes_a_conferir.get(chave, [])
             try:
                 if so_eventos:
-                    self._salvar_originais(t, tipo, so_eventos)
+                    try:
+                        self._salvar_originais(t, tipo, so_eventos)
+                    except entrega_drive.PublicacaoOcupada:
+                        if final:  # antes disso, a releitura tenta de novo
+                            raise
                 r = self._salvar_originais(t, tipo, baixados, versoes_a_conferir=versoes) if baixados or versoes or sem else None
             except entrega_drive.PublicacaoOcupada as erro:
                 # B9-11: a trava da publicação ocupada (C4) é desta empresa e deste tipo; os XMLs dela já foram
@@ -776,7 +789,7 @@ class Executor:
             elif not final:
                 detalhes[tipo].update(situacao="aguardando", mensagem="aguardando o ATF; o robô lê as mensagens de novo no final")
             else:
-                aviso = ("o ATF entregou só cancelamento, sem as notas; o cancelamento ficou guardado" if so_eventos
+                aviso = ("o ATF entregou só cancelamento ou carta de correção, sem as notas; o arquivo ficou guardado" if so_eventos
                          else "o ATF não entregou em Minhas Mensagens")
                 if ausencia_inconsistente:
                     aviso = ("A caixa informou ausência, mas o HTML mostrou notas. Confira a divergência."

@@ -8,6 +8,7 @@ import pytest
 
 import arquivos
 import atf_pb
+import robo_xml
 from armazenamento import abrir_empresa
 from test_arquivos import CTX, EMPRESA, OUTRA
 from test_atf_contexto import CLIENTE, DONO, ORG_A, PASTA_CONTEXTOS, CaixaSimulada, cfg, linha, robo_com_caixa  # noqa: F401
@@ -180,7 +181,7 @@ def test_cancelamento_em_mensagem_propria_nao_encerra_a_consulta(cfg, monkeypatc
 def test_so_o_cancelamento_fica_guardado_e_o_pedido_diz_que_faltam_as_notas(cfg, monkeypatch, tipo):
     ev, _ = _mensagens(tipo)
     tarefa, na_empresa, fora = _pela_caixa(cfg, monkeypatch, tipo, [ev])
-    assert tarefa["status"] == "erro" and "só cancelamento, sem as notas" in tarefa["detalhes"][tipo]["mensagem"], tarefa
+    assert tarefa["status"] == "erro" and "sem as notas; o arquivo ficou guardado" in tarefa["detalhes"][tipo]["mensagem"], tarefa
     assert na_empresa == [True] and not fora
 
 
@@ -292,3 +293,37 @@ def test_cancelamento_lido_numa_sessao_que_caiu_na_releitura_nao_entra_na_empres
     pasta = Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS
     assert atualizacoes["A"]["status"] == "erro"
     assert [p for p in pasta.rglob("*.xml")] == [p for p in (pasta / "_nao_identificados").rglob("*.xml")] != []
+
+
+@pytest.mark.parametrize("texto", [SEM_DONO, "Inscrição Estadual: 160999995"])
+def test_cancelamento_que_so_chega_na_releitura_de_empresa_ja_terminada_fica_para_conferencia(cfg, monkeypatch, texto):
+    outra_ie, outra = "160999995", "11444777000161"
+    notas_b = [nfe(CLIENTE, outra, n, valor=v, ie_dest=outra_ie) for n, v in ((11, 30), (12, 7))]
+    ev = evento(CLIENTE, arquivos.ler_xml(notas_b[0]).chave)
+    caixa, atualizacoes = CaixaSimulada(cfg), {}
+    robo = robo_com_caixa(cfg, monkeypatch, caixa, atualizacoes)
+    caixa.ao_consultar = lambda: len(caixa.consultas) == 2 and caixa.publicar("b", [("b.zip", z(*notas_b))], texto=f"Inscrição Estadual: {outra_ie}")
+    base = {"tipos": ["nfe_entrada"]}
+    robo.processar([{**linha("A", ORG_A, **base), "cnpj": DONO}, {**linha("B", ORG_A, **base), "ie": outra_ie, "cnpj": outra}])
+    assert atualizacoes["B"]["status"] == "concluido" and atualizacoes["A"]["status"] != "concluido"
+    caixa.publicar("e", [("e.xml", ev)], texto=texto)
+    caixa.publicar("a", [_mensagens("nfe_entrada")[1][0]], texto=COM_IE)
+    robo._repescar()
+    assert atualizacoes["A"]["status"] == "concluido"
+    conferir = Path(cfg["pastas"]["destino"]) / PASTA_CONTEXTOS / "_nao_identificados"
+    assert [p.read_bytes() for p in conferir.rglob("*.xml")] == [ev]
+
+
+def test_trava_ocupada_ao_guardar_o_cancelamento_espera_a_releitura(cfg, monkeypatch):
+    original, recusas = robo_xml.Executor._salvar_originais, []
+
+    def ocupada(self, t, tipo, baixados, **k):
+        if not recusas:
+            recusas.append(tipo)
+            raise robo_xml.entrega_drive.PublicacaoOcupada("ocupada de propósito")
+        return original(self, t, tipo, baixados, **k)
+    monkeypatch.setattr(robo_xml.Executor, "_salvar_originais", ocupada)
+    ev, notas = _mensagens("nfe_entrada")
+    tarefa, na_empresa, _ = _pela_caixa(cfg, monkeypatch, "nfe_entrada", [ev], [notas])
+    assert recusas and tarefa["status"] == "concluido" and tarefa["detalhes"]["nfe_entrada"]["valor"] == 50.0, tarefa
+    assert na_empresa == [False, False, True]

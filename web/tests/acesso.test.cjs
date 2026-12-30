@@ -236,6 +236,10 @@ test('senha nova recusada: a pessoa entende o motivo, sem texto técnico', async
   assert.deepEqual(await salvar('senha-antiga'), { erro: 'A senha nova precisa ser diferente da atual.' });
   t.mock.method(publico.auth, 'updateUser', async () => ({ error: { message: 'Password is known to be weak', code: 'weak_password' } }), { times: 1 });
   assert.match((await salvar('12345678')).erro, /fácil de descobrir/);
+  t.mock.method(publico.auth, 'updateUser', async () => ({ error: { message: 'Session not found', code: 'session_not_found' } }), { times: 1 });
+  assert.match((await salvar('senha-nova-1')).erro, /O link expirou/);
+  t.mock.method(admin.auth.admin, 'createUser', async () => ({ data: {}, error: { message: 'Password is known to be weak', code: 'weak_password' } }), { times: 1 });
+  assert.match((await criarPessoa(undefined, form({ nome: 'Bia', email: 'bia@exemplo.com.br', senha: '12345678' }))).erro, /fácil de descobrir/);
   logado = undefined;
   assert.deepEqual(await salvar('senha-nova-1'), { erro: 'O link expirou. Volte ao login e use "Esqueci minha senha" para receber outro.' });
 });

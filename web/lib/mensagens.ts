@@ -3,10 +3,10 @@
  * caminho do serviço, número do erro). Nesses casos a tela mostra só uma mensagem de erro curta, dizendo com quem
  * não houve contato; o texto original vai para "Detalhes técnicos", recolhido, para o suporte.
  */
-const TECNICO = /HTTPSConnectionPool|HTTPConnectionPool|SSLError|SSLCertVerification|CERTIFICATE_VERIFY_FAILED|Traceback|Max retries|Caused by|\[Errno|urllib3|requests\.exceptions|NewConnectionError|ConnectTimeout|ReadTimeout|NameResolutionError|\.asmx|_ssl\.c|Exception:/i;
+const TECNICO = /HTTPSConnectionPool|HTTPConnectionPool|SSLError|SSLCertVerification|CERTIFICATE_VERIFY_FAILED|Traceback|Max retries|Caused by|\[Errno|\[WinError|urllib3|requests\.exceptions|NewConnectionError|ConnectTimeout|ReadTimeout|NameResolutionError|\.asmx|_ssl\.c|Exception:/i;
 
 /** Falha ao gravar ou ler um arquivo do robô (disco cheio, arquivo aberto): traz o caminho entre aspas e não é problema da SEFAZ. */
-const ARQUIVO = /\[Errno \d+\][^:]*: ['"]/;
+const ARQUIVO = /\[(?:Errno|WinError) \d+\][^:]*: ['"]|\[Errno 28\]/;
 
 /** Com quem o robô tentou falar, pelo texto do erro (o primeiro que casar). */
 const SERVICOS: [RegExp, string][] = [
