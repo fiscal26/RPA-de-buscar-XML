@@ -269,7 +269,7 @@ da consulta pública da SEFAZ (captcha pelo 2Captcha). Hoje atende o RN. Detalhe
   no Bing e ser citado em outros sites (diretórios de software, artigos, vídeos, clientes).
 
 **Atualização `20261231150000_reconsulta_termina.sql` (NFC-e e NF-e emitidas):** atualize o robô primeiro (`sudo lotivisse atualizar xml`) e só depois
-rode a migração no *SQL Editor*. Na ordem contrária, o robô antigo baixa de novo, e paga de novo, o documento de cada nota que o banco mandar conferir.
+rode a migração no *SQL Editor*, logo em seguida: até lá, em escritório com 500 notas ou mais, "Consultar de novo" se repete a cada 15 minutos. Na ordem contrária, o robô antigo baixa de novo, e paga de novo, o documento de cada nota que o banco mandar conferir.
 
 ## 13. Monitor Fiscal · NF-e (55) emitidas (notas de saída)
 

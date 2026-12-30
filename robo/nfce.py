@@ -47,6 +47,7 @@ CANCELADA = {"101", "151", "155"}
 EXISTE_COM_OUTRA_CHAVE = {"613", "562"}
 SEM_NOTA = {"217", *EXISTE_COM_OUTRA_CHAVE}  # 217: não consta; 613/562: existe com outra chave (sem a chave legível, o número fica vago e é reconsultado)
 TRANSITORIAS = {"", "108", "109", "999"}  # vazia/ilegível (5xx, HTML, SOAP fault), serviço paralisado, 999 "erro não catalogado": falha do serviço, não da chave
+RECUSA_DA_CHAVE = {"236", "526", "731"}  # dígito verificador; chave antiga: é daquela chave, com certeza
 _FUSO = timezone(timedelta(hours=-3))
 
 
@@ -85,12 +86,24 @@ def servico_responde(cliente) -> bool:
     return cliente.situacao(cliente.ultima_respondida or cliente.referencia).cstat not in TRANSITORIAS
 
 
+def resposta_boa(r) -> bool:
+    """Diz algo sobre uma nota: a situação dela, a chave verdadeira ou que ela não consta."""
+    return bool(r.chave) or r.cstat in SEM_NOTA
+
+
 def exigir_conclusiva(r, o_que: str, cliente) -> bool:
     """True quando a resposta é inconclusiva e a consulta deve ser PULADA; zera a contagem quando a SVRS responde de verdade.
-    Só falha TRANSITÓRIA do serviço (vazio, 108, 109, 999) conta. Uma rejeição fixa da chave (DV, ambiente, UF, chave antiga) é
-    resposta da SEFAZ sobre aquela chave. Um número ou uma chave isolada que a SVRS nunca responde é pulado, para não travar
+    Só falha TRANSITÓRIA do serviço (vazio, 108, 109, 999) conta. Uma rejeição fixa da chave (DV, chave antiga) é resposta da SEFAZ
+    sobre aquela chave; a que vem também para uma chave boa é do serviço, e para a rodada (`Inconclusiva`). Um número ou uma chave isolada que a SVRS nunca responde é pulado, para não travar
     a empresa; `LIMITE_INCONCLUSIVAS` seguidas indicam serviço fora do ar e param a rodada (`Inconclusiva`)."""
     if r.chave or r.cstat not in TRANSITORIAS:
+        if not r.chave and r.cstat not in SEM_NOTA | RECUSA_DA_CHAVE | cliente.recusas_da_chave:
+            # um código como o 286 (certificado) fala do serviço e viria em todas: a chave que a SVRS sabe responder desempata, uma vez por código
+            prova = cliente.situacao(cliente.ultima_boa or cliente.referencia) if cliente.ultima_boa or cliente.referencia else None
+            if prova and not resposta_boa(prova):
+                log.warning("   a SVRS respondeu cStat %s %s a %s", r.cstat, r.motivo[:80], o_que)
+                raise Inconclusiva(f"a SVRS recusou as consultas ({(r.motivo or '').strip(' .')[:80] or 'sem motivo'}); a consulta recomeça deste ponto")
+            cliente.recusas_da_chave.add(r.cstat)
         cliente.inconclusivas = 0
         return False
     cliente.inconclusivas = cliente.inconclusivas + 1
@@ -176,6 +189,8 @@ class ClienteSvrs:
         self.inconclusivas = 0  # respostas inconclusivas seguidas (ver exigir_conclusiva)
         self.referencia = ""  # nota conhecida da empresa, para saber se o serviço está no ar (ver servico_responde)
         self.ultima_respondida = ""
+        self.ultima_boa = ""  # a última chave com `resposta_boa`
+        self.recusas_da_chave: set[str] = set()  # códigos que nesta rodada se viu serem da chave, e não do serviço
 
     def consultar(self, chave: str) -> Resposta:
         if self.consultas >= self.limite:
@@ -199,6 +214,8 @@ class ClienteSvrs:
         resposta = ler_resposta(r.content, chave)
         if resposta.chave or resposta.cstat not in TRANSITORIAS:
             self.ultima_respondida = chave
+        if resposta_boa(resposta):
+            self.ultima_boa = chave
         return resposta
 
     def achar(self, base: str, serie: str, numero: int) -> Resposta:

@@ -13,7 +13,7 @@ import shutil
 import time
 from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import arquivos
@@ -99,7 +99,7 @@ def _documento(servico: str, caminho: str, dados: bytes) -> Documento:
 
 def _versao(item: Item, origem: str, caminho: str, servico: str) -> dict:
     """A versão como o banco guarda na conferência, com o original de onde ela sai."""
-    return {**asdict(item), "versao": item.versao, "origem": origem, "caminho": caminho, "servico": servico}
+    return {**item.para_banco(), "versao": item.versao, "origem": origem, "caminho": caminho, "servico": servico}
 
 
 def _em_conferir(caminho: str) -> bool:
@@ -571,7 +571,7 @@ class PublicadorPasta:
             if a.get("presas"):
                 ficam = [i for i in a["presas"] if agora.get(i) == antes.get(i) and i not in resolvidas and not fora(i)]
                 avisos[servico] = {**{k: v for k, v in a.items() if k != "presas"}, **({"presas": ficam} if ficam else {})}
-        avisos["monitor"] = self._do_monitor(mes, publicadas, trazidos, publicados, saem_por, canceladas, ja_dizem)
+        avisos["monitor"] = self._do_monitor(mes, publicadas, trazidos, publicados, saem_por, canceladas, ja_dizem, antes)
         avisos = {servico: a for servico, a in avisos.items() if a}
         ficam = [atuais[p] for p in publicados if p in atuais and atuais[p]["id"] not in apagados]
         novos = [p for p in publicados if p not in atuais or atuais[p]["id"] in apagados]
@@ -602,9 +602,9 @@ class PublicadorPasta:
 
     @staticmethod
     def _do_monitor(mes: _Mes, publicadas: list[dict], trazidos: list[tuple[Lido, str]], publicados: Sequence[Publicado], saem_por: dict[str, str],
-                    canceladas: set[str], ja_dizem: set[str]) -> dict:
+                    canceladas: set[str], ja_dizem: set[str], na_pasta: Mapping[str, Item]) -> dict:
         """O que o aviso do mês guarda do monitor: as canceladas que estiveram na pasta, vieram no pedido ou esperavam a escolha da LotiVisse,
-        quais delas a empresa emitiu, e as que foram para a pasta de outra inscrição. Se a cancelada saiu ou continua num ZIP se vê na hora
+        quais delas a empresa emitiu, as que foram para a pasta de outra inscrição e o primeiro valor da NFC-e que mudou de valor. Se a cancelada saiu ou continua num ZIP se vê na hora
         de escrever o aviso."""
         antes = mes.d["avisos"].get("monitor", {})
         # chave -> serviço em que veio: pelo CNPJ não dá, na transferência entre inscrições ele é o mesmo dos dois lados
@@ -614,9 +614,12 @@ class PublicadorPasta:
         avisadas = {*antes.get("canceladas", ()), *(vistas.keys() & canceladas)} - ja_dizem
         emitidas = {c for c in avisadas if (vistas[c] in EMITIDAS if c in vistas else c in antes.get("emitidas", ()))}
         saem = {chave_de(a["itens"][0]["id"]) for a in publicadas if saem_por.get(a["id"]) == "outra_inscricao"}
-        aqui = {chave_de(i.id) for p in publicados for i in p.itens}
+        agora = {i.id: i for p in publicados for i in p.itens}
+        aqui = {chave_de(i) for i in agora}
+        valores = {chave_de(i): v.valor for i, v in na_pasta.items() if v.qualidade == selecao.MONTADO} | antes.get("valor", {})
+        valores = {c: v for c, v in valores.items() if c not in canceladas and None not in (v, (novo := agora.get(f"nota:{c}")) and novo.valor) and v != novo.valor}
         outra = {c: nome for c, nome in ({**antes.get("outra", {}), **{c: mes.d["em_outra"][c] for c in saem}}).items() if c not in aqui}
-        return {k: v for k, v in {"canceladas": sorted(avisadas), "emitidas": sorted(emitidas), "outra": outra}.items() if v}
+        return {k: v for k, v in {"canceladas": sorted(avisadas), "emitidas": sorted(emitidas), "outra": outra, "valor": valores}.items() if v}
 
     def _sem_devolver(self, mes: _Mes, lidos: list[tuple[Lido, str]], publicadas: list[dict],
                       abertas: dict[str, Conferencia]) -> list[tuple[Lido, str]]:
@@ -733,7 +736,8 @@ class PublicadorPasta:
         canceladas = [{"chave": c, "valor": mes.d.get("canceladas", {}).get(c, {}).get("valor"), "propria": c in do_monitor.get("emitidas", ()),
                        "no_zip": f"nota:{c}" in agora} for c in do_monitor.get("canceladas", ())]
         texto = aviso_pasta.texto(mes.d["nome"], mes.competencia, {i: i in agora for i in em_conferencia}, avisos, ausentes, sem_pdf,
-                                  canceladas, do_monitor.get("outra", {}))
+                                  canceladas, do_monitor.get("outra", {}),
+                                  {c: (v, agora[f"nota:{c}"].valor) for c, v in do_monitor.get("valor", {}).items()})
         if texto:
             ficam[AVISO] = Documento(AVISO, "", aviso_pasta.NOME, "aviso", "aviso", texto.encode("utf-8-sig"), texto)
         return ficam
@@ -769,7 +773,7 @@ class PublicadorPasta:
         md5 = _md5(d.dados)
         self._separar(mes, md5, d.dados)
         return {"subpasta": d.subpasta, "nome": d.nome, "servico": d.servico, "origem": d.sha256, "caminho": d.caminho, "solto": False,
-                "md5": md5, "tamanho": len(d.dados), "itens": [asdict(Item(d.id, d.sha256))], "texto": d.texto,
+                "md5": md5, "tamanho": len(d.dados), "itens": [Item(d.id, d.sha256).para_banco()], "texto": d.texto,
                 **({"substitui": antigo["id"]} if antigo else {})}
 
     def _como_volta(self, mes: _Mes, p: Publicado, a: dict, lidos: list[Lido], abertas: dict[str, Conferencia],
@@ -790,7 +794,7 @@ class PublicadorPasta:
                nomes: set[str]) -> dict:
         """Um arquivo que entra. Reserva o nome em `nomes` e guarda em `abertos` o ZIP de que saem várias notas."""
         if not p.solto:
-            dados, nome = self._original(mes, caminho, p.origem), PurePosixPath(caminho).name
+            dados, nome = self._original(mes, caminho, p.origem), PurePosixPath(caminho).name.replace("-nfce.xml", ".xml")
         else:
             if p.origem not in abertos:
                 abertos[p.origem] = self._reabrir(mes, self._original(mes, caminho, p.origem), caminho, p.servico)
@@ -809,7 +813,7 @@ class PublicadorPasta:
         md5 = _md5(dados)
         self._separar(mes, md5, dados)
         return {"nome": nome, "servico": p.servico, "origem": p.origem, "caminho": caminho, "solto": p.solto, "md5": md5,
-                "tamanho": len(dados), "itens": [asdict(i) for i in p.itens], **({"substitui": antigo["id"]} if antigo else {})}
+                "tamanho": len(dados), "itens": [i.para_banco() for i in p.itens], **({"substitui": antigo["id"]} if antigo else {})}
 
     def _apagados(self, mes: _Mes, linhas: list[dict]) -> set[str]:
         """Dos arquivos deste pedido, os que o escritório apagou. Movido ou renomeado continua entregue."""

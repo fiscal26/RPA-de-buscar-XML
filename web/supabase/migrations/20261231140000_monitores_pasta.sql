@@ -111,20 +111,27 @@ begin
   end loop;
 end $$;
 
--- As três origens com as mesmas colunas. `presa`: não vai à pasta (só o resumo, conta que não fechou, situação ainda sem resposta)
+-- A NFC-e já lida que não tem XML para importar: a conta não fechou na leitura, ou faltou o XML de referência da empresa
+create or replace function public.xml_nfce_parada(n public.xml_nfce_notas) returns text language sql immutable set search_path = pg_catalog, pg_temp as $$
+  select case when n.situacao <> 'autorizada' then '' when n.conferencia <> '' then 'conta_nao_fechou' when n.pdf_sefaz and n.xml_importacao is null then 'sem_xml' else '' end;
+$$;
+revoke all on function public.xml_nfce_parada(public.xml_nfce_notas) from public, anon, authenticated, service_role;
+
+-- As três origens com as mesmas colunas. `presa`: não vai à pasta (só o resumo, conta que não fechou, situação ainda sem resposta). `motivo`: o que a LotiVisse
+-- precisa resolver para ela ir; vazio, só falta o monitor chegar nela. `salva`: o robô já gravou o arquivo no servidor
 create or replace function public.xml_monitor_notas(p_org uuid, p_origem text, p_cnpj text, p_mes date default null)
-returns table (chave text, situacao text, presa boolean)
+returns table (chave text, situacao text, presa boolean, motivo text, salva boolean)
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-  select n.chave, n.situacao, not n.completa or n.situacao not in ('autorizada', 'cancelada')
+  select n.chave, n.situacao, not n.completa or n.situacao not in ('autorizada', 'cancelada'), '', true
     from public.xml_nfe_notas_empresas v join public.xml_nfe_notas n on n.org_id = v.org_id and n.chave = v.chave
    where p_origem = 'nfe_recebidas' and v.org_id = p_org and v.cnpj = p_cnpj
      and (p_mes is null or substr(n.chave, 3, 4) = to_char(p_mes, 'YYMM'))
   union all
-  select n.chave, n.situacao, not n.xml_pronto or n.situacao not in ('autorizada', 'cancelada')
+  select n.chave, n.situacao, not n.xml_pronto or n.situacao not in ('autorizada', 'cancelada'), '', n.arquivos
     from public.xml_nfe_emit_notas n where p_origem = 'nfe_emitidas' and n.org_id = p_org and n.cnpj = p_cnpj
      and (p_mes is null or substr(n.chave, 3, 4) = to_char(p_mes, 'YYMM'))
   union all
-  select n.chave, n.situacao, not n.xml_pronto or n.situacao not in ('autorizada', 'cancelada')
+  select n.chave, n.situacao, not n.xml_pronto or n.situacao not in ('autorizada', 'cancelada'), public.xml_nfce_parada(n), true
     from public.xml_nfce_notas n where p_origem = 'nfce_monitor' and n.org_id = p_org and n.cnpj = p_cnpj
      and (p_mes is null or substr(n.chave, 3, 4) = to_char(p_mes, 'YYMM'));
 $$;
@@ -147,7 +154,7 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
     select n.chave, 'nfe_recebidas', n.numero, n.serie, n.valor from public.xml_nfe_notas n
      where n.org_id = p_org and substr(n.chave, 3, 4) = to_char(p_mes, 'YYMM') and n.situacao = 'cancelada') c
     join r on r.rotas->>c.origem in ('nova', 'pausada')
-   order by c.chave, c.origem;
+   order by c.chave, c.valor is null, c.origem;  -- vai para o aviso: vale a linha que sabe o valor
 $$;
 
 -- O que já foi tratado de cada nota do monitor, gravado junto com a decisão (7c-7). Perder o índice do robô não reabre meses antigos.
@@ -172,7 +179,7 @@ create table if not exists public.xml_monitor_pendencias (
   origem      text not null check (origem in ('nfe_recebidas', 'nfe_emitidas', 'nfce_monitor', 'retirada')),  -- retirada: nota que devia sair da pasta
   cnpj        text not null check (cnpj ~ '^[0-9]{14}$' or origem = 'retirada' and cnpj = ''),
   competencia date not null check (extract(day from competencia) = 1),
-  motivo      text not null check (motivo in ('sem_pasta', 'monitor_inscricao', 'sem_arquivo', 'nao_abre', 'fora_da_tabela', 'zip_perdido', 'recusada', 'falhou')),
+  motivo      text not null check (motivo in ('sem_pasta', 'monitor_inscricao', 'sem_arquivo', 'nao_abre', 'fora_da_tabela', 'zip_perdido', 'recusada', 'falhou', 'conta_nao_fechou', 'sem_xml')),
   quantidade  integer not null check (quantidade > 0),
   exemplos    text[] not null default '{}',   -- algumas das chaves. Na retirada, as pastas
   desde       timestamptz not null default now(),
@@ -210,17 +217,17 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
       cross join (values ('nfe_recebidas', 'nfe_entrada'), ('nfe_emitidas', 'nfe_saida'), ('nfce_monitor', 'nfce')) x(origem, tipo)
      where o.id = p_org and o.ativo and o.drive_rotas->>'sefaz_pb' = 'nova' and o.drive_rotas->>x.origem = 'nova'),
   notas as (  -- só o resumo não conta, mas o mês aparece: a carta de correção pode ser de nota que o ATF trouxe
-    select 'nfe_recebidas' as origem, v.cnpj, substr(n.chave, 3, 4) as mes, max(greatest(n.pronta_em, n.encontrada_em, v.vista_em)) filter (where n.completa) as ultima,
+    select 'nfe_recebidas' as origem, v.cnpj, substr(n.chave, 3, 4) as mes, 0::bigint as paradas, max(greatest(n.pronta_em, n.encontrada_em, v.vista_em)) filter (where n.completa) as ultima,
            count(*) as n, count(*) filter (where n.situacao = 'autorizada') as valem, count(*) filter (where n.situacao = 'cancelada') as canceladas
       from public.xml_nfe_notas_empresas v join public.xml_nfe_notas n on n.org_id = v.org_id and n.chave = v.chave where v.org_id = p_org group by 2, 3
     union all
-    select 'nfe_emitidas', n.cnpj, substr(n.chave, 3, 4), max(greatest(n.pronta_em, n.encontrada_em)) filter (where n.xml_pronto),
+    select 'nfe_emitidas', n.cnpj, substr(n.chave, 3, 4), 0, max(greatest(n.pronta_em, n.encontrada_em)) filter (where n.xml_pronto),
            count(*), count(*) filter (where n.situacao = 'autorizada'), count(*) filter (where n.situacao = 'cancelada')
       from public.xml_nfe_emit_notas n where n.org_id = p_org group by 2, 3
     union all
-    select 'nfce_monitor', n.cnpj, substr(n.chave, 3, 4), max(greatest(n.pronta_em, n.encontrada_em)),
+    select 'nfce_monitor', n.cnpj, substr(n.chave, 3, 4), count(*) filter (where public.xml_nfce_parada(n) <> ''), max(greatest(n.pronta_em, n.encontrada_em)) filter (where n.xml_pronto),
            count(*), count(*) filter (where n.situacao = 'autorizada'), count(*) filter (where n.situacao = 'cancelada')
-      from public.xml_nfce_notas n where n.org_id = p_org and n.xml_pronto group by 2, 3),
+      from public.xml_nfce_notas n where n.org_id = p_org group by 2, 3),
   tratadas as (select e.origem, e.cnpj, e.competencia, count(*) as n, max(e.gravado_em) as ultima from public.xml_monitor_entregas e where e.org_id = p_org group by 1, 2, 3),
   pedidos as (  -- só o que terminou depois da ligação
     select r.origem, e.cnpj, date_trunc('month', g.data_inicio)::date as mes, array_agg(distinct t.ie order by t.ie) as ies
@@ -231,7 +238,7 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
       from (select e.cnpj, e.ie from public.xml_empresas e where e.org_id = p_org union select p.ie, p.ie from public.xml_pastas_entrega p where p.org_id = p_org) x
       join public.xml_pastas_entrega p on p.org_id = p_org and p.ie = x.ie group by 1)
   select coalesce(jsonb_agg(jsonb_build_object('origem', n.origem, 'cnpj', n.cnpj, 'competencia', m.mes, 'ies', a.ies,
-           'carimbo', concat_ws('|', n.n, n.valem, n.canceladas, n.ultima, t.n, t.ultima, f.pastas, a.ies::text)) order by m.mes desc, n.origem, n.cnpj), '[]'::jsonb)
+           'carimbo', concat_ws('|', n.n, n.valem, n.canceladas, n.paradas, n.ultima, t.n, t.ultima, f.pastas, a.ies::text)) order by m.mes desc, n.origem, n.cnpj), '[]'::jsonb)
     from notas n join r on r.origem = n.origem
     cross join lateral (select to_date('20' || n.mes, 'YYYYMM') as mes) m
     left join pedidos d on d.origem = n.origem and d.cnpj = n.cnpj and d.mes = m.mes
@@ -248,8 +255,9 @@ language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
   if not public.xml_publicador_travar(p_org, p_reserva) or not exists (select 1 from public.organizacoes o where o.id = p_org and o.drive_rotas->>p_origem = 'nova') then return null; end if;
   return jsonb_build_object(
-    'notas', coalesce((select jsonb_object_agg(n.chave, jsonb_build_object('situacao', n.situacao, 'presa', n.presa))
-      from public.xml_monitor_notas(p_org, p_origem, p_cnpj, p_mes) n), '{}'::jsonb),
+    'notas', coalesce((select jsonb_object_agg(n.chave, jsonb_build_object('presa', n.presa, 'motivo', n.motivo, 'salva', n.salva,
+        'situacao', case when c.chave is null then n.situacao else 'cancelada' end))  -- só o monitor de quem emitiu pode saber do cancelamento
+      from public.xml_monitor_notas(p_org, p_origem, p_cnpj, p_mes) n left join public.xml_notas_canceladas(p_org, p_mes) c on c.chave = n.chave), '{}'::jsonb),
     'itens', coalesce((select jsonb_object_agg(e.item, e.md5) from public.xml_monitor_entregas e
       where e.org_id = p_org and e.origem = p_origem and e.cnpj = p_cnpj and e.competencia = p_mes), '{}'::jsonb),
     'pastas', coalesce((select jsonb_agg(p.ie order by p.ie) from public.xml_pastas_entrega p
@@ -334,8 +342,9 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
 $$;
 
 -- A pasta de cada nota: {chave: inscrição que está no XML} vira {chave: {"ie", "motivo"}}. `ie`: como o robô abre a pasta (a inscrição, ou o CNPJ
--- quando a empresa não tem nenhuma). Lê a pasta uma vez só, e não uma por nota
-create or replace function public.xml_monitor_pastas(p_org uuid, p_cnpj text, p_notas jsonb) returns jsonb
+-- quando a empresa não tem nenhuma). `p_emitente`: a inscrição do XML é a de quem emitiu, sempre certa; se o cadastro não a tem, a nota espera a indicação,
+-- e não vai para a única que há. Lê a pasta uma vez só, e não uma por nota
+create or replace function public.xml_monitor_pastas(p_org uuid, p_cnpj text, p_notas jsonb, p_emitente boolean default false) returns jsonb
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   with n as materialized (select e.key as chave, e.value as ie from jsonb_each_text(p_notas) e),
   c as materialized (select coalesce(array_agg(e.ie order by e.ie), '{}') as ies from public.xml_empresas e where e.org_id = p_org and e.cnpj = p_cnpj),
@@ -347,7 +356,7 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
        and a.competencia in (select distinct to_date('20' || substr(n.chave, 3, 4), 'YYYYMM') from n)
       cross join jsonb_array_elements(a.itens) i where i->>'id' like 'nota:%' order by i->>'id', a.ordem),
   destino as (
-    select n.chave, case when n.ie = any(c.ies) or n.ie in (select s.ie from sem_cnpj s) then n.ie when cardinality(c.ies) = 0 then p_cnpj when cardinality(c.ies) = 1 then c.ies[1]
+    select n.chave, case when n.ie = any(c.ies) or n.ie in (select s.ie from sem_cnpj s) then n.ie when cardinality(c.ies) = 0 then p_cnpj when cardinality(c.ies) = 1 and (n.ie = '' or not p_emitente) then c.ies[1]
              else coalesce(a.ie, (select p.ie from public.xml_pastas_entrega p where p.org_id = p_org and p.monitor_cnpj = p_cnpj and p.ie = any(c.ies))) end as ie
       from n cross join c left join na_pasta a on a.item = 'nota:' || n.chave)
   select coalesce(jsonb_object_agg(d.chave, jsonb_build_object('ie', d.ie, 'motivo', case when d.ie is null then 'monitor_inscricao'
@@ -447,8 +456,9 @@ begin
         and a.estado = 'publicada' and a.servico like 'mon\_%') then coalesce((select jsonb_object_agg(o.chave, o.nome) from public.xml_notas_em_outra(p_org, p_competencia, v_pasta.id) o), '{}'::jsonb) else '{}'::jsonb end,
     'canceladas', case when extract(day from p_competencia) = 1 then coalesce((select jsonb_object_agg(c.chave, jsonb_build_object('valor', c.valor, 'copia', r.copia))
       from public.xml_notas_canceladas(p_org, p_competencia) c left join (  -- a cópia que saiu da pasta: está na lixeira do Drive, e pode ser a única
-        select distinct on (a.nome) a.nome, jsonb_build_object('drive_id', a.drive_id, 'md5', a.md5, 'caminho', a.caminho) as copia from public.xml_publicacoes a
-         where a.pasta_id = v_pasta.id and a.competencia = p_competencia and a.estado in ('retirar', 'retirada') order by a.nome, a.ordem desc) r on r.nome = c.chave || '.xml'), '{}'::jsonb) else '{}'::jsonb end,
+        select distinct on (chave) substring(a.nome from '[0-9]{44}') as chave, jsonb_build_object('drive_id', a.drive_id, 'md5', a.md5, 'caminho', a.caminho) as copia from public.xml_publicacoes a
+         where a.pasta_id = v_pasta.id and a.competencia = p_competencia and a.estado in ('retirar', 'retirada') and a.nome ~* '^[^0-9]*[0-9]{44}[^0-9]*\.xml$'
+         order by chave, a.ordem desc) r on r.chave = c.chave), '{}'::jsonb) else '{}'::jsonb end,
     'ausentes', coalesce((select m.ausentes from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
     'avisos', coalesce((select m.avisos from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
     -- a primeira entrega do mês leva o que o acervo já tinha, menos o que só veio em pedido cancelado ou excluído
@@ -654,7 +664,7 @@ begin
     'xml_pasta_gravar(uuid, boolean, uuid, boolean, uuid, date, integer, jsonb, jsonb, jsonb, jsonb, jsonb)'] loop
     execute format('revoke all on function public.%s from public, anon, authenticated, service_role', f);
   end loop;
-  foreach f in array array['xml_monitor_meses(uuid)', 'xml_monitor_ler(uuid, uuid, text, text, date)', 'xml_monitor_pastas(uuid, text, jsonb)', 'xml_monitor_retirar_meses(uuid)',
+  foreach f in array array['xml_monitor_meses(uuid)', 'xml_monitor_ler(uuid, uuid, text, text, date)', 'xml_monitor_pastas(uuid, text, jsonb, boolean)', 'xml_monitor_retirar_meses(uuid)',
     'xml_monitor_retirar(uuid, date)', 'xml_monitor_pendencias_gravar(uuid, uuid, text, text, date, jsonb, boolean)', 'xml_pasta_ler(uuid, uuid, text, date, uuid)',
     'xml_pasta_decidir(uuid, uuid, uuid, uuid, uuid, date, integer, jsonb, jsonb, jsonb, jsonb, jsonb)',
     'xml_pasta_decidir_monitor(uuid, uuid, uuid, date, integer, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb)'] loop

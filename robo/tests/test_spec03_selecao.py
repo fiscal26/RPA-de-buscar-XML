@@ -388,6 +388,12 @@ def test_conferencia_de_versoes_que_vieram_juntas_mostra_tambem_a_que_ja_estava_
     assert len(vistas) == 3 and p.numeros() == [1]
 
 
+def test_so_a_nfce_guarda_o_valor_e_ele_nao_faz_versao_nova():
+    com, sem = (s._item(x, arquivos.ler_xml(x)) for x in (nfe("11222333000181", "", 1, modelo="65"), nfe("11222333000181", "99888777000166", 1)))
+    assert (com.valor, com.para_banco()["valor"]) == (100.0, 100.0) and sem.valor is None and "valor" not in sem.para_banco()
+    assert s.do_banco({k: v for k, v in com.para_banco().items() if k != "valor"}) == com == s.do_banco(com.para_banco())
+
+
 def test_mes_com_milhares_de_notas_soltas_ainda_e_calculado_na_hora():
     """O monitor traz uma nota por arquivo. Com buscas em lista, estas 50 levavam 15 segundos."""
     def solta(n):

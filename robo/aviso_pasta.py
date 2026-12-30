@@ -21,9 +21,10 @@ _ARQUIVOS = {
 
 
 def texto(empresa: str, competencia: str, conferencias: Mapping[str, bool], avisos: Mapping[str, Mapping[str, list[str]]],
-          ausentes: Mapping[str, int], sem_pdf: Iterable[str], canceladas: Iterable[Mapping] = (), outra: Mapping[str, str] | None = None) -> str:
+          ausentes: Mapping[str, int], sem_pdf: Iterable[str], canceladas: Iterable[Mapping] = (), outra: Mapping[str, str] | None = None,
+          valores: Mapping[str, tuple[float, float]] | None = None) -> str:
     """`conferencias`: item -> se há uma versão dele na pasta. `canceladas`: {"chave", "valor", "propria", "no_zip"}. `outra`: chave -> pasta
-    para onde a nota foi. Vazio: não há o que avisar."""
+    para onde a nota foi. `valores`: chave da NFC-e -> valor que foi para a pasta e valor de agora. Vazio: não há o que avisar."""
     canceladas = list(canceladas)
     blocos = []
 
@@ -43,6 +44,9 @@ def texto(empresa: str, competencia: str, conferencias: Mapping[str, bool], avis
           (f"{_cancelada(c)}, {'emitida' if c['propria'] else 'recebida'} por esta empresa" for c in canceladas if c["no_zip"]))
     bloco("NOTAS QUE ESTÃO NA PASTA DE OUTRA INSCRIÇÃO", "São de outra inscrição estadual do mesmo CNPJ e saíram desta pasta.",
           (f"chave {chave}: pasta {pasta}" for chave, pasta in (outra or {}).items()))
+    bloco("NFC-e QUE MUDARAM DE VALOR", "O valor destas notas foi corrigido depois que o XML entrou nesta pasta. O arquivo que está aqui já é o novo. Se já "
+          "importou o anterior, exclua o lançamento e importe de novo.",
+          (f"{_nota(chave)}, de {_reais(antes)} para {_reais(agora)}, chave {chave}" for chave, (antes, agora) in (valores or {}).items()))
     for entregue, situacao in ((False, "Nenhuma das versões foi colocada nesta pasta."),
                                (True, "Nesta pasta continua a versão que já tinha sido entregue.")):
         bloco("NOTAS EM DUAS VERSÕES", "A mesma nota chegou com conteúdos diferentes. A LotiVisse vai conferir qual delas vale. "
@@ -66,8 +70,15 @@ def texto(empresa: str, competencia: str, conferencias: Mapping[str, bool], avis
 
 def _cancelada(c: Mapping) -> str:
     chave, valor = c["chave"], c["valor"]
-    reais = "" if valor is None else ", R$ " + f"{valor:,.2f}".translate(str.maketrans(",.", ".,"))
-    return f"número {int(chave[25:34])}, série {int(chave[22:25])}{reais}, chave {chave}"
+    return f"{_nota(chave)}{'' if valor is None else f', {_reais(valor)}'}, chave {chave}"
+
+
+def _nota(chave: str) -> str:
+    return f"{'NFC-e' if chave[20:22] == '65' else 'NF-e'} número {int(chave[25:34])}, série {int(chave[22:25])}"
+
+
+def _reais(valor: float) -> str:
+    return "R$ " + f"{valor:,.2f}".translate(str.maketrans(",.", ".,"))
 
 
 def _descrever(item: str) -> str:

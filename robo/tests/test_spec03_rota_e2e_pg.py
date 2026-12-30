@@ -405,13 +405,20 @@ def test_na_rota_nova_o_erro_de_divergencia_aponta_para_o_portal(cena):
 @pytest.fixture
 def com_monitor(cena):
     mes = cena.hoje()
-    cena.mes, cena.chave = mes, chave(OUTRO, mes[2:4] + mes[5:7], numero=1)
+    cena.mes = mes
+
+    def baixar(n):
+        """O monitor baixa a nota `n`, recebida pela empresa."""
+        c, xml = chave(OUTRO, mes[2:4] + mes[5:7], numero=n), nfe(OUTRO, CNPJ, n, data=f"{mes}-01")
+        cena.amb.sql(f"""insert into xml_nfe_notas(org_id,chave,cnpj,situacao,numero,serie,valor,encontrada_em,completa)
+            values('{A}','{c}','{CNPJ}','autorizada','{n}','1',100,now(),true)""")
+        motor.salvar_nota(cena.amb.raiz, ContextoArmazenamento("portal", A, "nfe_recebidas", "cnpj", CNPJ, "Padaria", "15", "Contábil"),
+                          motor.ler_nota(xml), xml, pdf=False)
+        return c, xml
+    cena.baixar = baixar
     cena.amb.sql(f"""update xml_empresas set cnpj='{CNPJ}' where org_id='{A}'; set session_replication_role=replica;
-        update organizacoes set drive_rotas='{{"sefaz_pb":"nova","nfe_recebidas":"nova"}}', drive_rotas_desde='{{"sefaz_pb":"{mes}-01T00:00:00Z","nfe_recebidas":"{mes}-01T00:00:00Z"}}'; set session_replication_role=origin;
-        insert into xml_nfe_notas(org_id,chave,cnpj,situacao,numero,serie,valor,encontrada_em,completa) values('{A}','{cena.chave}','{CNPJ}','autorizada','1','1',100,now(),true)""")
-    cena.recebida = nfe(OUTRO, CNPJ, 1, data=f"{mes}-01")
-    motor.salvar_nota(cena.amb.raiz, ContextoArmazenamento("portal", A, "nfe_recebidas", "cnpj", CNPJ, "Padaria", "15", "Contábil"),
-                      motor.ler_nota(cena.recebida), cena.recebida, pdf=False)
+        update organizacoes set drive_rotas='{{"sefaz_pb":"nova","nfe_recebidas":"nova"}}', drive_rotas_desde='{{"sefaz_pb":"{mes}-01T00:00:00Z","nfe_recebidas":"{mes}-01T00:00:00Z"}}'; set session_replication_role=origin""")
+    cena.chave, cena.recebida = baixar(1)
     rotas_drive.gravar(cena.amb.raiz, ({A, f"{A}/nfe_recebidas"}, {A}))
     return cena
 
@@ -471,3 +478,18 @@ def test_pedido_grande_que_ainda_nao_terminou_tem_a_vez_antes_do_monitor(com_mon
     monkeypatch.setattr(c.amb.publicador.pasta, "entregar", entregar)
     c.passada()
     assert set(c.vista()) == {"a.zip", f"{c.chave}.xml"}
+    outra, _ = c.baixar(3)
+    c.amb.publicador.monitor._ver_em.clear()  # passou o intervalo dele
+    c.passada()
+    assert set(c.vista()) == {"a.zip", f"{c.chave}.xml", f"{outra}.xml"}, "o pedido que já terminou não segura o monitor"
+
+
+def test_pedido_em_pausa_nao_tem_a_vez_antes_do_monitor(com_monitor):
+    c = com_monitor
+    t = c.coletar(nfe_saida=[("a.zip", zipar(c.nota(2)))])
+    caminho, = c.amb.publicador.registradas.glob("*.json")
+    for aviso in (entrega_drive.OCUPADA, entrega_drive.PAUSADA):
+        c.amb.publicador._adiar(caminho, t, aviso, c.amb.portal)
+    c.amb.publicador._espera[caminho.name] = 0, 0.0  # a espera dele acabou durante a passada
+    c.amb.publicador._monitores(c.amb.portal)
+    assert set(c.vista()) == {f"{c.chave}.xml"}

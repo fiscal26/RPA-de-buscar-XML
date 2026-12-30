@@ -191,7 +191,8 @@ def test_conferir_a_situacao_nao_baixa_de_novo_o_documento_que_ja_existe(tmp_pat
     assert set(r.notas) == {chave(n) for n in (2579, 2580, 2581)} and sorted(lidas) == [chave(2579), chave(2581)]
 
 
-@pytest.mark.parametrize("referencia", ["<nfeProc><quebrado", "<nfeProc/>", _modelo_xml().decode().replace(CNPJ, "99999999000191")])
+@pytest.mark.parametrize("referencia", ["<nfeProc><quebrado", "<nfeProc/>", _modelo_xml().decode().replace(CNPJ, "99999999000191"),
+                                        _modelo_xml().decode().replace(CNPJ, CNPJ[:8] + "000299")])
 def test_xml_de_referencia_invalido_nao_gasta_captcha_ate_ser_trocado(tmp_path, monkeypatch, referencia):
     """Sem modelo não há XML a montar: o banco ofereceria as mesmas notas de novo, e cada leitura é paga."""
     lidas = []
@@ -214,6 +215,45 @@ def test_autorizada_que_a_sefaz_recusa_conta_como_conferida_e_a_sem_resposta_nao
     assert {c: (n.situacao, n.situacao_consultada) for c, n in r.notas.items()} == {
         chave(2578): ("pendente", True), chave(2579): ("autorizada", True), chave(2581): ("autorizada", True)}
     assert lidas == [chave(2579)]
+
+
+class SvrsRecusa(SvrsFalsa):
+    """Responde `cstat` às chaves de `quais`, a partir da consulta `desde`. Sem `quais`, a todas."""
+
+    def __init__(self, notas, cstat, quais=(), desde=1):
+        super().__init__(notas)
+        self.cstat, self.quais, self.desde = cstat, quais, desde
+
+    def post(self, url, data, headers, timeout):
+        r, enviada = super().post(url, data, headers, timeout), self.pedidos[-1]
+        return Resposta(_ret(self.cstat, "Rejeicao: motivo da recusa.", enviada)) if len(self.pedidos) >= self.desde and (not self.quais or enviada in self.quais) else r
+
+
+@pytest.mark.parametrize(("desde", "conferidas"), [(1, 0), (4, 3)])
+def test_recusa_que_vem_em_todas_e_do_servico_e_nao_da_nota_por_conferida(tmp_path, desde, conferidas):
+    """286: o certificado não pôde ser verificado. Sem isto o pedido fechava, e um cancelamento deixava de ser visto em silêncio."""
+    notas = {n: {"chave": chave(n)} for n in range(2572, 2582)}
+    svrs = SvrsRecusa(notas, "286", desde=desde)
+    empresa = _reconsulta({n["chave"]: False for n in notas.values()}) | {"reconsultar": True, "danfe": False}
+    r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 0, "tolerancia": 0})
+    assert (r.status, r.espera_minutos, r.reconsultado, sum(n.situacao_consultada for n in r.notas.values())) == ("erro", 61, False, conferidas)
+    assert "recusou as consultas (Rejeicao: motivo da recusa)" in r.mensagem and "286" not in r.mensagem and len(svrs.pedidos) == conferidas + 2
+
+
+def test_recusa_geral_na_busca_nao_da_numero_por_vago(tmp_path):
+    svrs = SvrsRecusa({}, "286")
+    r = nfce.monitorar(_cliente(svrs), _reconsulta({}) | {"danfe": False}, tmp_path, {"historico": 20, "tolerancia": 5})
+    assert r.status == "erro" and not r.series[0].vagos and not any(n.situacao_consultada for n in r.notas.values()) and len(svrs.pedidos) == 2
+
+
+@pytest.mark.parametrize("recusadas", [(2579, 2580), (2581,)])  # a 2581 é a referência da série
+def test_recusa_de_algumas_chaves_nao_para_as_outras(tmp_path, recusadas):
+    notas = {n: {"chave": chave(n)} for n in (2578, 2579, 2580, 2581)}
+    svrs = SvrsRecusa(notas, "619", {chave(n) for n in recusadas})
+    empresa = _reconsulta({n["chave"]: False for n in notas.values()}) | {"reconsultar": True, "danfe": False}
+    r = nfce.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 0, "tolerancia": 0})
+    assert (r.status, r.reconsultado) == ("ok", True) and all(n.situacao_consultada and n.situacao == "autorizada" for n in r.notas.values())
+    assert len(svrs.pedidos) == 5, "a prova é uma por código"
 
 
 @pytest.mark.parametrize(("quantas", "fecha", "espera"), [(499, True, 0), (500, False, 15)])

@@ -16,7 +16,7 @@ import zipfile
 import zlib
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from itertools import combinations
 
 import arquivos
@@ -42,6 +42,10 @@ class Item:
     qualidade: int = COM_PROTOCOLO
     situacao: str = ""
     recebido_em: str = ""
+    valor: float | None = field(default=None, compare=False)  # só da NFC-e: o XML montado pode mudar de valor quando o PDF é lido de novo
+
+    def para_banco(self) -> dict:
+        return {k: v for k, v in asdict(self).items() if k != "valor" or v is not None}
 
     @property
     def versao(self) -> str:
@@ -51,7 +55,7 @@ class Item:
 
 def do_banco(v: Mapping) -> Item:
     """O item como o banco guarda, com ou sem o original de onde ele sai."""
-    return Item(v["id"], v["conteudo"], v["qualidade"], v["situacao"], v["recebido_em"])
+    return Item(v["id"], v["conteudo"], v["qualidade"], v["situacao"], v["recebido_em"], v.get("valor"))
 
 
 @dataclass(frozen=True)
@@ -148,7 +152,7 @@ def _item(dados: bytes, info) -> Item:
     qualidade = (MONTADO if _texto_do_protocolo(raiz, "verAplic") == _APLICATIVO_DO_ROBO
                  else COM_PROTOCOLO if info.situacao else SEM_PROTOCOLO)
     return Item(f"nota:{info.chave}", hashlib.sha256(arquivos._conteudo_fiscal(dados).encode()).hexdigest(), qualidade,
-                info.situacao, _texto_do_protocolo(raiz, "dhRecbto"))
+                info.situacao, _texto_do_protocolo(raiz, "dhRecbto"), info.valor if info.modelo == "65" else None)
 
 
 def ler(dados: bytes, nome: str, servico: str, competencia: str, pertence: Callable[[arquivos.InfoXml], bool]) -> Lido:

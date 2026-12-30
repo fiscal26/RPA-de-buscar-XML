@@ -28,7 +28,7 @@ REVER = 3600       # o mês com algo parado é conferido de novo mesmo sem novid
 LOTE = 50          # arquivos por decisão. Cada uma relê a pasta inteira duas vezes, e o envio pode parar entre um arquivo e outro
 LEITURA = 500      # arquivos abertos por vez
 ESPERA_TABELA = 3 * 86400  # o monitor salva o arquivo antes de registrar a rodada: só depois disso a falta é estranha
-CARTA_DE_CORRECAO, CANCELAMENTO = "110110", "110111"
+CARTA_DE_CORRECAO, CANCELAMENTOS = "110110", ("110111", "110112")  # 110112: NFC-e trocada por outra
 CANCELADAS = "Canceladas"
 _EVENTO = re.compile(r"([0-9]{44})-([0-9]{6})-([0-9]{1,2})\.xml")
 
@@ -37,9 +37,12 @@ _EVENTO = re.compile(r"([0-9]{44})-([0-9]{6})-([0-9]{1,2})\.xml")
 class Origem:
     servico: str  # em xml_publicacoes
     pasta: str    # subpasta do mês em que o monitor salva
+    tipo: str     # o do ATF: diz se a empresa tem de ser a destinatária ou a emitente
+    fim: str = ".xml"  # como o nome do XML termina no servidor. Na pasta da Domínio, é sempre <chave>.xml
 
 
-ORIGENS = {"nfe_recebidas": Origem("mon_recebidas", "NF-e Recebidas")}
+ORIGENS = {"nfe_recebidas": Origem("mon_recebidas", "NF-e Recebidas", "nfe_entrada"), "nfe_emitidas": Origem("mon_emitidas", "NF-e Emitidas", "nfe_saida"),
+           "nfce_monitor": Origem("mon_nfce", "NFC-e Emitidas", "nfce", "-nfce.xml")}  # o PDF da NFC-e fica só no portal (PO-78-51)
 
 
 class _Basta(Pendente):
@@ -60,6 +63,7 @@ class _Recusada(RuntimeError):
 @dataclass(frozen=True)
 class _Salvo:
     """Um arquivo do monitor no servidor, para a empresa de `cnpj`."""
+    origem: str
     cnpj: str
     item: str
     caminho: Path
@@ -156,10 +160,10 @@ class EntregaMonitor:
 
     # ------------------------------------------------------------------------------------------------ o que falta entregar
     def _mes(self, org: str, reserva: str, linha: dict) -> None:
-        origem, cnpj, mes = ORIGENS[linha["origem"]], linha["cnpj"], linha["competencia"][:7]
+        cnpj, mes = linha["cnpj"], linha["competencia"][:7]
         k, agora = (org, linha["origem"], cnpj, mes), time.monotonic()
         contexto = ContextoArmazenamento("portal", org, linha["origem"], "cnpj", cnpj, "")
-        salvos, danfes, disco = self._no_disco(contexto, mes, origem.pasta)
+        salvos, danfes, disco = self._no_disco(contexto, mes)
         if (feito := self._feitos.get(k)) and feito[:2] == (linha["carimbo"], disco) and feito[2] > agora:
             return
         d = self.p.banco.rpc("xml_monitor_ler", p_org=org, p_reserva=reserva, p_origem=linha["origem"], p_cnpj=cnpj, p_mes=linha["competencia"])
@@ -175,7 +179,10 @@ class EntregaMonitor:
                     danfes.setdefault(s.item, s)
                 elif chave_de(s.item) in sem_arquivo:
                     salvos.setdefault(s.item, s)
-            parados["sem_arquivo"] = [c for c in sem_arquivo if f"nota:{c}" not in salvos]
+            parados["sem_arquivo"] = [c for c in sem_arquivo if f"nota:{c}" not in salvos and d["notas"][c]["salva"]]
+        for chave, nota in d["notas"].items():
+            if nota["motivo"]:
+                parados[nota["motivo"]].append(chave)
         devidos, avulsas = [], []  # avulsas: as cartas de correção da nota que só o ATF trouxe
         for item, s in salvos.items():
             chave = chave_de(item)
@@ -191,7 +198,7 @@ class EntregaMonitor:
                 esperar = True
                 if time.time() - s.mtime / 1e9 > ESPERA_TABELA:
                     parados["fora_da_tabela"].append(chave)
-        por_pasta = self._repartir(org, cnpj, devidos, salvos, linha["ies"], parados)
+        por_pasta = self._repartir(org, linha["origem"], cnpj, devidos, salvos, linha["ies"], parados)
         self._dizer(k, reserva, linha["competencia"], parados, fim=False)  # a carga de um mês grande leva horas
         falhou = None
         for ie in sorted({*d["pastas"], *por_pasta} & {*(linha["ies"] or (*d["pastas"], *por_pasta))}):
@@ -244,20 +251,21 @@ class EntregaMonitor:
     def _de_outra_empresa(self, org: str, origem: str, cnpj: str, mes: str, chaves: set[str]) -> Iterator[_Salvo]:
         """O XML e o DANFE que outra empresa do escritório baixou (a transportadora, a autorizada): quem comprou pode só ter visto o resumo."""
         for pasta in self._pastas(org, origem, mes):
-            for a in (pasta / f"{chave}{tipo}" for chave in chaves for tipo in (".xml", ".pdf")):
+            for a in (pasta / f"{chave}{tipo}" for chave in chaves for tipo in (ORIGENS[origem].fim, ".pdf")):
                 if a.is_file() and not a.is_symlink():
                     s = a.stat()
-                    yield _Salvo(cnpj, f"nota:{a.stem}", a, s.st_size, s.st_mtime_ns)
+                    yield _Salvo(origem, cnpj, f"nota:{a.name[:44]}", a, s.st_size, s.st_mtime_ns)
 
-    def _no_disco(self, contexto: ContextoArmazenamento, mes: str, subpasta: str) -> tuple[dict[str, _Salvo], dict[str, _Salvo], tuple]:
+    def _no_disco(self, contexto: ContextoArmazenamento, mes: str) -> tuple[dict[str, _Salvo], dict[str, _Salvo], tuple]:
         """As notas e cartas de correção do mês, por item, e os DANFEs, por chave. As pastas mudam de data a cada arquivo gravado nelas: é o
         que diz se vale a pena ler de novo."""
         salvos, danfes, datas = {}, {}, []
+        origem = ORIGENS[contexto.origem]
         try:
             with abrir_empresa(self.p.raiz, contexto, somente_leitura=True) as empresa:
                 if not any((empresa / nome).is_dir() for nome in (mes, f"{mes[5:]}{mes[:4]}")):
                     return {}, {}, ()
-                pasta = pasta_da_competencia(empresa, mes) / subpasta
+                pasta = pasta_da_competencia(empresa, mes) / origem.pasta
                 for lugar in (pasta, pasta / "Eventos"):
                     if not lugar.is_dir():
                         continue
@@ -266,12 +274,13 @@ class EntregaMonitor:
                         if a.is_symlink() or not a.is_file():
                             continue
                         s = a.stat()
-                        if lugar == pasta and re.fullmatch(r"[0-9]{44}", a.stem) and a.suffix in (".xml", ".pdf"):
-                            (salvos if a.suffix == ".xml" else danfes)[f"nota:{a.stem}"] = _Salvo(contexto.documento, f"nota:{a.stem}", a, s.st_size, s.st_mtime_ns)
+                        if lugar == pasta and re.fullmatch(r"[0-9]{44}", a.name[:44]) and a.name[44:] in (origem.fim, ".pdf"):
+                            item = f"nota:{a.name[:44]}"
+                            (salvos if a.suffix == ".xml" else danfes)[item] = _Salvo(contexto.origem, contexto.documento, item, a, s.st_size, s.st_mtime_ns)
                         elif lugar != pasta and (e := _EVENTO.fullmatch(a.name)) and e[2] == CARTA_DE_CORRECAO:
                             # o cancelamento vai com a nota para Canceladas; ciência e manifestação não interessam à Domínio
                             item = f"evento:{e[1]}:{e[2]}:{int(e[3])}"
-                            salvos[item] = _Salvo(contexto.documento, item, a, s.st_size, s.st_mtime_ns)
+                            salvos[item] = _Salvo(contexto.origem, contexto.documento, item, a, s.st_size, s.st_mtime_ns)
         except ArmazenamentoOcupado as erro:  # o monitor está gravando agora
             raise Pendente("ocupado") from erro
         except FileNotFoundError:
@@ -280,16 +289,17 @@ class EntregaMonitor:
 
     def _ler(self, s: _Salvo) -> tuple[int, int, str, tuple[bool, str] | None]:
         """O MD5 e de quem é a nota, guardados enquanto o arquivo não muda."""
-        k = s.cnpj, s.caminho
+        k = s.cnpj, s.caminho  # o caminho já diz a origem
         if (visto := self._lidos.get(k)) and visto[:2] == (s.tamanho, s.mtime):
             return visto
         dados, dono = s.caminho.read_bytes(), None
         if s.item.startswith("nota:") and s.caminho.suffix == ".xml" and (info := arquivos.ler_xml(dados)):
-            dono = arquivos._destinos(info, [arquivos.Alvo("", s.cnpj, ["nfe_entrada"])]) != [], info.ie_dest
+            tipo = ORIGENS[s.origem].tipo
+            dono = arquivos._destinos(info, [arquivos.Alvo("", s.cnpj, [tipo])]) != [], info.ie_dest if tipo == "nfe_entrada" else info.ie_emit
         self._lidos[k] = (s.tamanho, s.mtime, _md5(dados), dono)
         return self._lidos[k]
 
-    def _repartir(self, org: str, cnpj: str, devidos: list[_Salvo], salvos: dict[str, _Salvo], ies: list[str] | None,
+    def _repartir(self, org: str, origem: str, cnpj: str, devidos: list[_Salvo], salvos: dict[str, _Salvo], ies: list[str] | None,
                   parados: dict[str, list[str]]) -> dict[str, list[_Salvo]]:
         """Inscrição -> o que vai à pasta dela. O evento segue a nota, e sem ela não vai."""
         inscricoes: dict[str, str] = {}
@@ -300,7 +310,7 @@ class EntregaMonitor:
                 parados["nao_abre"].append(chave)
             elif dono[0]:  # senão a empresa só transportou, ou foi autorizada a baixar o XML
                 inscricoes[chave] = dono[1]
-        pastas = self.p.banco.rpc("xml_monitor_pastas", p_org=org, p_cnpj=cnpj, p_notas=inscricoes) if inscricoes else {}
+        pastas = self.p.banco.rpc("xml_monitor_pastas", p_org=org, p_cnpj=cnpj, p_notas=inscricoes, p_emitente=origem != "nfe_recebidas") if inscricoes else {}
         saida: dict[str, list[_Salvo]] = defaultdict(list)
         for s in devidos:
             chave = chave_de(s.item)
@@ -510,10 +520,10 @@ class EntregaMonitor:
         for origem in ORIGENS:
             for pasta in self._pastas(mes.org, origem, mes.competencia[:7]):
                 eventos = (pasta / "Eventos").iterdir() if (pasta / "Eventos").is_dir() else ()
-                for a in (*(pasta / f"{c}{tipo}" for c in sorted(chaves) for tipo in (".xml", ".pdf")),
-                          *sorted(a for a in eventos if (e := _EVENTO.fullmatch(a.name)) and e[1] in chaves and e[2] == CANCELAMENTO)):
+                for a in (*(pasta / f"{c}{tipo}" for c in sorted(chaves) for tipo in (ORIGENS[origem].fim, ".pdf")),
+                          *sorted(a for a in eventos if (e := _EVENTO.fullmatch(a.name)) and e[1] in chaves and e[2] in CANCELAMENTOS)):
                     if a.is_file() and not a.is_symlink():
-                        achou(a.name[:44], a.name, a, a.read_bytes())
+                        achou(a.name[:44], a.name.replace("-nfce.xml", ".xml"), a, a.read_bytes())
         if faltam := {c for c in no_atf if f"{c}.xml" not in {d.nome for d in saida[c]}}:
             for a in self._do_atf(mes):
                 try:
@@ -521,7 +531,7 @@ class EntregaMonitor:
                 except selecao.Ilegivel:
                     continue
                 for i, dados in (*lido.xmls.items(), *((i, x) for (i, _), x in lido.xmls_divergentes.items())):  # de duas versões, a primeira
-                    if chave_de(i) in faltam and (i.startswith("nota:") or i.split(":")[2:3] == [CANCELAMENTO]):
+                    if chave_de(i) in faltam and (i.startswith("nota:") or i.split(":")[2] in CANCELAMENTOS):
                         achou(chave_de(i), f"{'-'.join(i.split(':')[1:])}.xml", a, dados)
         return saida
 

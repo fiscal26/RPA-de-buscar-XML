@@ -133,6 +133,15 @@ def test_autorizada_que_a_sefaz_recusa_conta_como_conferida_e_a_sem_resposta_nao
     assert portal.pedidos == [chave(6996)]
 
 
+def test_recusa_que_vem_em_todas_e_do_servico_e_nao_da_nota_por_conferida(tmp_path, monkeypatch):
+    cliente, portal = _cliente(SvrsFalsa({})), PortalFalso()
+    monkeypatch.setattr(cliente, "situacao", lambda c: nfce.Resposta("286", "LCR indisponivel"))
+    cs = [chave(n) for n in range(6989, 6999)]
+    r = ne.monitorar(cliente, _empresa(reconsultar=True, conhecidos={"001": [*range(6989, 6999)]}, situacao=[{"chave": c, "pendente": False} for c in cs]),
+                     tmp_path, {"historico": 0, "tolerancia": 0, "pdf": False}, portal=portal)
+    assert (r.status, r.reconsultado, r.notas) == ("erro", False, {}) and "recusou as consultas (LCR indisponivel)" in r.mensagem
+
+
 @pytest.mark.parametrize(("quantas", "fecha", "espera"), [(499, True, 0), (500, False, 15)])
 def test_reconsulta_com_a_lista_cheia_do_banco_continua(tmp_path, quantas, fecha, espera):
     notas = {n: {"chave": chave(n)} for n in range(6000, 6000 + quantas)}
@@ -147,6 +156,12 @@ def test_fila_de_xml_cheia_continua_logo_enquanto_houver_progresso(tmp_path, qua
     r = ne.monitorar(_cliente(SvrsFalsa({})), _empresa(documentos=[{"chave": c} for c in fila]), tmp_path,
                      {"historico": 0, "tolerancia": 1, "pdf": False}, portal=PortalFalso(falhar=set(fila if falham else ())))
     assert (r.status, r.espera_minutos) == ("ok", espera)
+
+
+def test_sem_download_a_fila_grande_nao_faz_o_monitor_voltar_logo(tmp_path):
+    r = ne.monitorar(_cliente(SvrsFalsa({})), _empresa(baixar_xml=False, documentos=[{"chave": chave(n)} for n in range(6000, 6030)]), tmp_path,
+                     {"historico": 0, "tolerancia": 1, "xml_por_rodada": 5}, portal=PortalFalso())
+    assert (r.status, r.espera_minutos) == ("ok", 0)
 
 
 def test_sem_download_entrega_so_chave_situacao_e_protocolo(tmp_path):

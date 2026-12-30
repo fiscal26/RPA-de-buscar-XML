@@ -125,7 +125,7 @@ test("nota do monitor entra sem pedido, e o que foi tratado fica gravado na mesm
   assert.deepEqual(await naPasta(), [1, 2, 3]);
   assert.equal((await ler()).acervo_atf, false, "só o pedido leva o que o servidor tinha do ATF");
   const lido = await robo(() => um("select xml_monitor_ler($1,$2,'nfe_emitidas',$3,$4)", [A, reserva, CNPJ, MES]));
-  assert.deepEqual(lido, { notas: { [chave(2)]: { situacao: "autorizada", presa: false } }, itens: { [`nota:${chave(2)}`]: hex(32, "b") }, pastas: [IE] });
+  assert.deepEqual(lido, { notas: { [chave(2)]: { situacao: "autorizada", presa: false, motivo: "", salva: false } }, itens: { [`nota:${chave(2)}`]: hex(32, "b") }, pastas: [IE] });
   assert.equal(await robo(() => um("select xml_monitor_ler($1,$2,'nfe_emitidas',$3,$4)", [A, TAREFA, CNPJ, MES])), null, "reserva de outro");
   await assert.rejects(monitor([arquivo("9.xml", [1])], [item(1, { md5: "x" })]), undefined, "retrato inválido desfaz a decisão inteira");
   assert.deepEqual([(await ler()).versao, (await ler()).arquivos.length], [1, 3]);
