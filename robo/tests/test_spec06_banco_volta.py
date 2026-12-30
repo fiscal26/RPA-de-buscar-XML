@@ -54,6 +54,7 @@ def banco(pg, tmp_path):  # noqa: F811
                           for li in r.stdout.splitlines() if li.strip() and not li.startswith(("--", "\\restrict", "\\unrestrict")))
     b = Banco()
     b.sql = lambda s: _psql(pg, nome, "set role postgres; set search_path = public, extensions; " + s)
+    b.dono = lambda s: _psql(pg, nome, s)
     b.preso = lambda: subprocess.Popen([str(PG / "psql"), "-X", "-c", "begin; lock table xml_empresas in access share mode; select pg_sleep(20)"],
                                        env=ambiente, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return b
@@ -74,9 +75,10 @@ def test_volta_igual_com_dados_e_permissoes_e_diz_o_que_se_perde(banco):
     assert banco.tudo() != antes
     codigo, saida = banco.rodar("voltar", copia)
     assert codigo == 0, saida
-    assert "mudou | nfse | 11/2026" in saida and "10/2026" not in saida
+    assert "mudou | pedido nfse 11/2026" in saida and "10/2026" not in saida and "ANTES de religar" not in saida
     assert banco.tudo() == antes
     assert banco.sql("select has_function_privilege('anon', oid, 'execute') from pg_proc where proname='xml_nfe_concluir'") == "f"
+    assert len(list(banco.pasta.glob("antes-da-volta-*.copia"))) == 1, "o que se perdeu precisa ter ficado guardado"
 
 
 def test_falha_no_meio_nao_muda_nada(banco):
@@ -94,6 +96,52 @@ def test_falha_no_meio_nao_muda_nada(banco):
         preso.wait()
     assert codigo == 1 and "continua como estava" in saida, saida
     assert banco.tudo() == v1
+
+
+def test_contas_e_suspensoes_mudadas_depois_da_copia(banco):
+    """Conta apagada não impede a volta. O que a volta desfaz em suspensão e acesso é dito, para refazer antes de religar o robô."""
+    u = {n: f"00000000-0000-4000-8000-0000000000b{i}" for i, n in enumerate(("apagada", "desligada", "rebaixada", "nova"))}
+    banco.sql("".join(f"insert into auth.users(id) values('{u[n]}'); insert into perfis(id,org_id,email,papel) values('{u[n]}','{A}','{n}@x','gestor');"
+                      for n in ("apagada", "desligada", "rebaixada"))
+              + f"update xml_agendamentos set criado_por='{u['apagada']}'; insert into organizacoes(id,nome,ativo) values('{A[:-1]}2','Esc 2',false);")
+    copia = banco.copiar()
+    banco.sql(f"""delete from auth.users where id='{u['apagada']}'; update organizacoes set ativo = not ativo;
+      update perfis set ativo=false where id='{u['desligada']}'; update perfis set papel='usuario' where id='{u['rebaixada']}';
+      insert into auth.users(id) values('{u['nova']}'); insert into perfis(id,org_id,email) values('{u['nova']}','{A}','nova@x');""")
+    codigo, saida = banco.rodar("voltar", copia)
+    assert codigo == 0, saida
+    refazer = saida.split("ANTES de religar o robô, refaça no portal:\n")[1].splitlines()
+    assert [li.strip() for li in refazer] == [
+        "escritório Esc 1: SUSPENDA de novo", "escritório Esc 2: reative", "usuário desligada@x: DESATIVE de novo",
+        "usuário nova@x: criado depois da cópia. Apague a conta em Supabase > Authentication e cadastre de novo",
+        "usuário rebaixada@x: volte o papel para usuario"]
+    assert banco.sql("select string_agg(email, ',' order by email) from perfis") == "desligada@x,rebaixada@x"
+    assert banco.sql("select count(*) from xml_agendamentos where criado_por is null") == "1"
+    assert banco.sql("select bool_and(convalidated) from pg_constraint where confrelid='auth.users'::regclass") == "t"
+
+
+def test_gatilho_de_evento_do_supabase_continua(banco):
+    banco.dono("""create function public.ligar_rls() returns event_trigger language plpgsql as 'begin end';
+      create event trigger ensure_rls on ddl_command_end execute function public.ligar_rls();""")
+    copia = banco.copiar()
+    _atualizar(banco)
+    codigo, saida = banco.rodar("voltar", copia)
+    assert codigo == 0, saida
+    assert banco.sql("select count(*) from pg_event_trigger where evtname='ensure_rls'") == "1"
+
+
+def test_copia_cortada_pelo_disco_cheio_nao_e_guardada(banco, tmp_path):
+    """O pg_dump já saiu com código 0 deixando o arquivo sem o fim."""
+    falso = tmp_path / "outro" / "pg_dump"
+    falso.parent.mkdir()
+    falso.write_text(f"""#!/bin/sh
+{PG}/pg_dump "$@" || exit 1
+for a in "$@"; do case "$a" in --file=*) truncate -s -3000 "${{a#--file=}}";; esac; done
+""")
+    falso.chmod(0o755)
+    banco.env["PATH"] = f"{falso.parent}:{banco.env['PATH']}"
+    codigo, saida = banco.rodar("copiar")
+    assert codigo == 1 and "incompleta" in saida and not list(banco.pasta.iterdir()), saida
 
 
 @pytest.mark.parametrize("defeito", ["cortada", "de outra coisa", "vazia"])

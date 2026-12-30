@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Guarda o banco do portal de XML antes de uma atualização e, se ela der errado, devolve-o exatamente como estava.
 #   sudo bash banco.sh copiar          guarda uma cópia em /home/lotivisse/xml/banco e diz o nome dela
-#   sudo bash banco.sh voltar ARQUIVO  apaga o que está no banco do portal e devolve a cópia. O que foi feito depois dela se perde
+#   sudo bash banco.sh voltar ARQUIVO  guarda o banco de agora, apaga-o e devolve a cópia. O que foi feito depois dela se perde
 # Usa a senha do banco (Supabase > Connect > Session pooler), digitada aqui e nunca gravada. Só mexe no esquema public:
 # as contas de acesso (auth) ficam. A volta é uma operação só: se algo falhar no meio, o banco continua como está.
 set -euo pipefail
@@ -32,14 +32,18 @@ consulta() { psql -X -q -At -v ON_ERROR_STOP=1 -c "$1"; }
 BANCO=$(consulta "select current_setting('server_version_num')::int / 10000"); CLIENTE=$(pg_dump --version | grep -oE '[0-9]+' | sed -n 1p)
 [ "$BANCO" = "$CLIENTE" ] || falha "o banco é PostgreSQL $BANCO, e o programa de cópia é o $CLIENTE. Instale o postgresql-client-$BANCO."
 
-if [ "$ACAO" = copiar ]; then
+# Só vale a cópia lida de volta até o fim: com o disco cheio, o pg_dump pode deixar um arquivo cortado e não acusar erro.
+guardar() {
   mkdir -p "$PASTA"
-  ARQUIVO=$PASTA/antes-$(date +%Y%m%d-%H%M%S).copia
-  PARTE=$ARQUIVO.parte
-  pg_dump --format=custom --schema=public --file="$PARTE" || falha "a cópia não foi feita."
-  listar "$PARTE" || falha "a cópia saiu incompleta."
-  mv -- "$PARTE" "$ARQUIVO"
-  echo "Cópia guardada: $ARQUIVO ($(du -h "$ARQUIVO" | cut -f1))"
+  GUARDADA=$PASTA/$1-$(date +%Y%m%d-%H%M%S).copia
+  PARTE=$GUARDADA.parte
+  pg_dump --format=custom --schema=public --file="$PARTE" || falha "a cópia não foi feita. O banco não mudou."
+  listar "$PARTE" && pg_restore --file=/dev/null "$PARTE" || falha "a cópia saiu incompleta (disco cheio?). O banco não mudou."
+  mv -- "$PARTE" "$GUARDADA"
+}
+if [ "$ACAO" = copiar ]; then
+  guardar antes
+  echo "Cópia guardada: $GUARDADA ($(du -h "$GUARDADA" | cut -f1))"
   exit 0
 fi
 
@@ -48,25 +52,47 @@ listar "$ARQUIVO" || falha "a cópia não abre ou não é do portal de XML. Nada
 DONO=$(consulta "select current_user")
 grep -vE '^[0-9]+; [0-9]+ [0-9]+ (SCHEMA - public |ACL - SCHEMA public |COMMENT - SCHEMA public )' "$TMP/tudo" \
   | awk -v dono="$DONO" '!/^[0-9]+; [0-9]+ [0-9]+ DEFAULT ACL / || $NF == dono' > "$TMP/lista"
+# função de gatilho de evento (a opção de RLS automático do Supabase) não é apagada: o gatilho iria junto, e ele não está na cópia
+for f in $(consulta "select distinct proname from pg_proc where pronamespace = 'public'::regnamespace and prorettype = 'event_trigger'::regtype"); do
+  awk -v f=" $f()" 'index($0, f) == 0' "$TMP/lista" > "$TMP/lista2" && mv "$TMP/lista2" "$TMP/lista"
+done
 
 if [ "$(consulta "select exists (select 1 from information_schema.columns where table_schema='public' and table_name='organizacoes' and column_name='drive_rotas')")" = t ] \
   && [ "$(consulta "select exists (select 1 from public.organizacoes where drive_rotas is not null)")" = t ]; then
-  falha "já há escritório na entrega nova. Não dá mais para voltar: pause o escritório e chame a engenharia."
+  falha "há escritório na entrega nova. Se todos ainda estiverem em 'preparando', desista (Parte 2 do guia) e tente de novo. Se algum já foi ligado, não dá mais para voltar: pause-o e chame a engenharia."
 fi
-echo "Pedidos feitos depois da cópia, que vão se perder e precisam ser refeitos:"
+if grep -q ' FUNCTION public xml_monitor_na_pasta(' "$TMP/tudo"; then echo "ATENÇÃO: esta cópia já é da V1. Ela não traz a versão anterior."; fi
+echo "Feito depois da cópia, que vai se perder e precisa ser refeito:"
 CORTE=$(sed -n 's/^; Archive created at //p' "$TMP/tudo")
 [ -n "$CORTE" ] || falha "a cópia não informa a data."
-consulta "select '  ' || o.nome || ' | ' || a.origem || ' | ' || to_char(a.competencia, 'MM/YYYY') from public.xml_agendamentos a join public.organizacoes o on o.id = a.org_id
-          where a.criado_em >= '$CORTE' order by 1"
+consulta "select '  ' || o.nome || ' | ' || x.que from public.organizacoes o join (
+            select org_id, 'pedido ' || origem || ' ' || to_char(competencia, 'MM/YYYY') as que, criado_em from public.xml_agendamentos
+            union all select org_id, 'empresa ' || nome, criado_em from public.xml_empresas
+            union all select org_id, 'empresa da NFS-e ' || nome, criado_em from public.xml_nfse_empresas
+            union all select org_id, 'login do ATF ' || login, criado_em from public.xml_acessos
+            union all select org_id, 'certificado', criado_em from public.xml_nfse_certificados
+            union all select id, 'o próprio escritório', criado_em from public.organizacoes) x on x.org_id = o.id
+          where x.criado_em >= '$CORTE' order by 1"
 if [ -z "${BANCO_CONFIRMADO:-}" ]; then
   printf 'O robô e o envio precisam estar parados. Para devolver a cópia, digite VOLTAR: '; read -r OK </dev/tty
   [ "$OK" = VOLTAR ] || falha "nada foi alterado."
 fi
-pg_restore --use-list="$TMP/lista" --file="$TMP/copia.sql" "$ARQUIVO" || falha "a cópia está danificada. Nada foi alterado."
+for parte in pre-data data post-data; do
+  pg_restore --use-list="$TMP/lista" --section=$parte --file="$TMP/$parte.sql" "$ARQUIVO" || falha "a cópia está danificada, ou falta espaço em $TMP. Nada foi alterado."
+done
+guardar antes-da-volta
+echo "O banco de agora ficou guardado em $GUARDADA"
 {
+  echo '\o /dev/null'
   echo "set lock_timeout = '${BANCO_ESPERA:-30s}';"
   cat <<'SQL'
 set client_min_messages = warning;
+create temp table orgs_v1 as select id, nome, ativo from public.organizacoes;
+create temp table perfis_v1 as select id, email, papel::text as papel, ativo from public.perfis;
+create temp table contas_v1 as
+  select c.conrelid::regclass::text as tabela, a.attname as coluna, c.confdeltype = 'c' as apaga, c.confrelid::regclass::text as de
+    from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
+   where c.contype = 'f' and c.connamespace = 'public'::regnamespace and c.confrelid in ('auth.users'::regclass, 'public.perfis'::regclass);
 do $$
 declare r record;
 begin
@@ -84,7 +110,7 @@ begin
       execute format('drop %s %s cascade', case r.relkind when 'v' then 'view' when 'm' then 'materialized view' else 'table' end, r.nome);
     end if;
   end loop;
-  for r in select p.oid::regprocedure as nome from pg_proc p where p.pronamespace = 'public'::regnamespace
+  for r in select p.oid::regprocedure as nome from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prorettype <> 'event_trigger'::regtype
               and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e') loop
     execute format('drop routine if exists %s cascade', r.nome);
   end loop;
@@ -97,8 +123,38 @@ begin
   end loop;
 end $$;
 SQL
-  cat "$TMP/copia.sql"
+  cat "$TMP/pre-data.sql" "$TMP/data.sql"
+  cat <<'SQL'
+-- Conta apagada depois da cópia: o mesmo que apagá-la faria. Sem isto, as chaves não fecham e a volta nunca passaria.
+do $$
+declare r record; v_ref text;
+begin
+  for r in select t.* from pg_temp.contas_v1 t join pg_attribute a on a.attrelid = to_regclass('public.' || replace(t.tabela, 'public.', '')) and a.attname = t.coluna
+            order by t.apaga desc loop
+    v_ref := case when r.de = 'auth.users' then r.de else 'public.' || replace(r.de, 'public.', '') end;
+    execute format(case when r.apaga then 'delete from public.%1$s x where x.%2$I is not null and not exists (select 1 from %3$s u where u.id = x.%2$I)'
+                        else 'update public.%1$s x set %2$I = null where x.%2$I is not null and not exists (select 1 from %3$s u where u.id = x.%2$I)' end,
+                   replace(r.tabela, 'public.', ''), r.coluna, v_ref);
+  end loop;
+end $$;
+SQL
+  cat "$TMP/post-data.sql"
+  cat <<'SQL'
+\o
+select '  escritório ' || o.nome || case when v.ativo then ': reative' else ': SUSPENDA de novo' end
+  from public.organizacoes o join pg_temp.orgs_v1 v using (id) where v.ativo <> o.ativo
+union all
+select '  usuário ' || p.email || case when v.ativo <> p.ativo and v.ativo then ': reative' when v.ativo <> p.ativo then ': DESATIVE de novo'
+                                       else ': volte o papel para ' || v.papel end
+  from public.perfis p join pg_temp.perfis_v1 v using (id) where v.ativo <> p.ativo or v.papel <> p.papel::text
+union all
+select '  usuário ' || v.email || ': criado depois da cópia. Apague a conta em Supabase > Authentication e cadastre de novo'
+  from pg_temp.perfis_v1 v join auth.users u using (id) where not exists (select 1 from public.perfis p where p.id = v.id)
+order by 1;
+\o /dev/null
+SQL
   echo "notify pgrst, 'reload schema';"
 } > "$TMP/volta.sql"
-psql -X -q -v ON_ERROR_STOP=1 --single-transaction -f "$TMP/volta.sql" >/dev/null || falha "a volta não foi feita, e o banco continua como estava. Chame a engenharia."
+psql -X -q -At -v ON_ERROR_STOP=1 --single-transaction -f "$TMP/volta.sql" > "$TMP/refazer" || falha "a volta não foi feita, e o banco continua como estava. Chame a engenharia."
 echo "O banco voltou ao que era em $CORTE."
+if [ -s "$TMP/refazer" ]; then echo "ANTES de religar o robô, refaça no portal:"; cat "$TMP/refazer"; fi

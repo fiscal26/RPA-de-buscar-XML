@@ -73,7 +73,7 @@ Reserve uma hora, longe das 4h da manhã (a VPS religa os robôs nesse horário)
 
    O comando só volta quando o envio termina. Se voltar com erro, veja `tail -n 30 /home/lotivisse/xml/drive.log`, resolva e repita.
    Se este passo for pulado ou feito fora da ordem, o que o robô antigo refez por último fica com a versão velha no Drive para sempre.
-6. **Banco.** Primeiro a cópia, com o robô e o envio já parados. **Sem a mensagem "Cópia guardada", não continue.** O programa vem da V1, sem trocar o código em uso. Troque `COMMIT_DA_V1` pelo commit que vai ser publicado:
+6. **Banco.** Primeiro a cópia, com o robô e o envio já parados. **Sem a mensagem "Cópia guardada", não continue.** O programa vem da V1, sem trocar o código em uso. Troque `COMMIT_DA_V1` pelo último commit do pull request que vai ser publicado:
 
    ```bash
    sudo -u lotivisse git -C /home/lotivisse/xml/app fetch -q origin && sudo -u lotivisse git -C /home/lotivisse/xml/app show COMMIT_DA_V1:servidor/banco.sh | sudo tee /home/lotivisse/xml/banco/banco.sh > /dev/null
@@ -135,13 +135,22 @@ Na primeira passada da NFS-e de cada empresa, cancelamentos antigos podem ser co
 
 **Só dá para voltar antes de ligar a entrega nova no primeiro escritório** (Parte 2), e quanto antes, melhor. Depois disso, pause o escritório e chame a engenharia: a correção é para a frente.
 
-A volta devolve o banco ao momento da cópia. **Perde-se o que foi feito no portal depois dela:** pedidos (o programa lista quais), empresas, certificados e usuários cadastrados. Os arquivos já baixados continuam no servidor e no Drive.
+A volta devolve o banco ao momento da cópia. **Perde-se o que foi feito no portal depois dela:** pedidos, escritórios, empresas, logins, certificados, usuários, suspensões e reativações. O programa lista o que precisa ser refeito.
+Os arquivos já baixados continuam no servidor e no Drive. Antes de apagar, o programa guarda também o banco da V1. Faça a volta longe das 4h da manhã, quando a VPS religa os robôs.
+
+**Se a V1 parou no passo 6 ou 7 da Parte 1,** o robô e o envio antigos nem foram trocados: faça os passos 1 a 4 e o 7, e pule o 5 e o 6.
 
 1. **Avise** os escritórios para não usarem o portal.
 2. **Pare tudo:**
 
    ```bash
-   sudo systemctl stop lotivisse-robo@xml lotivisse-mei-cadastros lotivisse-xml-drive.timer
+   sudo systemctl stop lotivisse-robo@xml lotivisse-xml-drive.timer
+   ```
+
+   Se `systemctl is-active lotivisse-mei-cadastros` responder `active`, pare-o também:
+
+   ```bash
+   sudo systemctl stop lotivisse-mei-cadastros
    ```
 
    Repita até responder `inactive` ou `failed`:
@@ -150,14 +159,17 @@ A volta devolve o banco ao momento da cópia. **Perde-se o que foi feito no port
    systemctl is-active lotivisse-xml-drive.service
    ```
 
-3. **Portal.** Na Vercel, volte à publicação anotada no passo 1 (*Instant Rollback*). Não faça merge na `main` enquanto durar a volta.
+   **Robô da V1 em outro computador:** feche-o. Ele não funciona com o banco antigo e precisa receber de volta a versão anterior. Dois minutos depois, confira que nenhum robô deu sinal nesse tempo:
+   `select id, now() - ultimo_sinal as ha_quanto_tempo from public.xml_robos order by 2;`
+3. **Portal.** Se a V1 já tinha sido publicada, volte na Vercel à publicação anotada no passo 1 da Parte 1 (*Instant Rollback*). Não faça merge na `main` enquanto durar a volta.
 4. **Banco.** Use o nome da cópia:
 
    ```bash
    sudo bash /home/lotivisse/xml/banco/banco.sh voltar /home/lotivisse/xml/banco/NOME-DA-COPIA.copia
    ```
 
-   Guarde a lista de pedidos que ele mostrar. Se ele responder com erro, o banco não mudou: pare e chame a engenharia.
+   Guarde tudo o que ele mostrar. Se ele responder com erro, o banco não mudou: pare e chame a engenharia.
+   **Faça agora, antes de religar o robô, o que ele listar no fim,** a começar pelos escritórios a suspender de novo: a volta os deixa ativos.
 5. **Código e bibliotecas.** Não use `lotivisse atualizar xml` durante a volta: ele traria a V1 de novo.
 
    ```bash
@@ -165,29 +177,64 @@ A volta devolve o banco ao momento da cópia. **Perde-se o que foi feito no port
    ```
 
    ```bash
-   sudo cat /home/lotivisse/xml/banco/bibliotecas-anteriores.txt | sudo -u lotivisse /home/lotivisse/xml/venv/bin/pip install -q -r /dev/stdin
+   sudo -u lotivisse /home/lotivisse/xml/venv/bin/pip install -q -r /home/lotivisse/xml/banco/bibliotecas-anteriores.txt
    ```
 
-6. **Envio.** O envio antigo manda tudo o que está no servidor. Este arquivo o impede de enviar o que a V1 segurou, como as notas de escritório suspenso:
+6. **Envio.** O envio antigo manda tudo o que está no servidor. Estes comandos o impedem de enviar o que a V1 segurou, como as notas de escritório suspenso:
 
    ```bash
-   sudo mkdir -p /etc/systemd/system/lotivisse-xml-drive.service.d && sudo cp /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt /etc/lotivisse/volta-exclusoes.txt && printf '%s\n' '/Arquivos por empresa v2/_*/**' '.v2-*' | sudo tee -a /etc/lotivisse/volta-exclusoes.txt > /dev/null && printf '[Service]\nEnvironment=RCLONE_EXCLUDE_FROM=/etc/lotivisse/volta-exclusoes.txt\n' | sudo tee /etc/systemd/system/lotivisse-xml-drive.service.d/volta.conf
+   sudo mkdir -p /etc/systemd/system/lotivisse-xml-drive.service.d
+   ```
+
+   ```bash
+   printf '%s\n' '/Arquivos por empresa v2/_*/**' '.v2-*' | sudo tee /etc/lotivisse/volta-exclusoes.txt > /dev/null
+   ```
+
+   ```bash
+   sudo cat /home/lotivisse/xml/arquivos/_diagnostico/drive-exclusoes.txt | sudo tee -a /etc/lotivisse/volta-exclusoes.txt
+   ```
+
+   Se este último responder "No such file or directory", o envio da V1 nunca rodou, e não há nada a acrescentar: siga.
+
+   ```bash
+   printf '[Service]\nEnvironment=RCLONE_EXCLUDE_FROM=/etc/lotivisse/volta-exclusoes.txt\n' | sudo tee /etc/systemd/system/lotivisse-xml-drive.service.d/volta.conf
    ```
 
    ```bash
    sudo bash /home/lotivisse/xml/app/servidor/drive.sh
    ```
 
-7. **Religue o robô** e refaça os pedidos da lista:
+   Se um escritório suspenso for reativado durante a volta, apague do `volta-exclusoes.txt` a linha com o código dele (`org_...`). Sem isso, ele não recebe.
+7. **Religue o robô** e o envio, e refaça o resto da lista:
 
    ```bash
-   sudo systemctl start lotivisse-robo@xml
+   sudo systemctl start lotivisse-robo@xml lotivisse-xml-drive.timer
    ```
 
    Se a verificação de MEI estava ligada antes, religue-a também: `sudo systemctl start lotivisse-mei-cadastros`.
-8. **Avise os escritórios.** Na versão anterior, os arquivos da SEFAZ (ATF) voltam a sair em `Arquivos baixados`. Um mês que a V1 já tinha entregue fica também em `Arquivos por empresa v2`: importe só um dos dois.
+8. **Avise os escritórios** do que muda enquanto durar a versão anterior:
+   - Os arquivos da SEFAZ (ATF) voltam a sair em `Arquivos baixados`. Um mês que a V1 já tinha entregue fica também em `Arquivos por empresa v2`: importe só um dos dois.
+   - Na NFS-e, a versão anterior não reconhece um dos tipos de cancelamento (evento `e305101`). A nota cancelada pode voltar ao lote e à receita: confira antes de apurar.
+9. **Olhe o Monitor Fiscal no dia seguinte.** O banco voltou a um ponto da fila da SEFAZ que o robô já tinha passado. Se o registro (`lotivisse log xml`) repetir "NSU local X, NSU da SEFAZ Y" para uma empresa, sem avançar, chame a engenharia.
+   As notas desse intervalo já estão no servidor, mas não aparecem no portal.
 
-**Para subir à V1 de novo,** repita a Parte 1 inteira, com uma cópia nova, e apague `/etc/systemd/system/lotivisse-xml-drive.service.d/volta.conf`. Na Vercel, desfaça o *rollback*, senão os próximos merges não vão ao ar.
+**Para subir à V1 de novo,** faça antes, nesta ordem:
+
+1. Tire o bloqueio do envio. Com ele, a V1 deixa de enviar arquivo sem avisar:
+
+   ```bash
+   sudo rm /etc/systemd/system/lotivisse-xml-drive.service.d/volta.conf && sudo systemctl daemon-reload
+   ```
+
+2. Volte o código ao ramo principal:
+
+   ```bash
+   sudo -u lotivisse git -C /home/lotivisse/xml/app checkout -q main
+   ```
+
+   O robô antigo continua com o código que já tinha carregado. Siga direto para o próximo item, sem religá-lo.
+3. Na Vercel, desfaça o *rollback*. Sem isso, os próximos merges não vão ao ar.
+4. Repita a Parte 1 inteira, com uma cópia nova. O monitor de NFC-e começa do zero e pode gastar de novo consultas pagas já feitas.
 
 ## Parte 2. Ligar a entrega nova em um escritório
 
