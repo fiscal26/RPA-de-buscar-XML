@@ -60,6 +60,7 @@ pergunta prévia; **PENDENTE** = pergunta feita, sem resposta.
 | PO-78-45 | 29/12/2026 | Empresa que só tem monitor, sem ATF. Recomendação: botão "Entregar este mês", para pedir um mês antigo ou recuperar um arquivo apagado. Alternativa: a V1 sair com esse limite. | "sim de acordo" | CONFIRMADA | Botão "Entregar este mês" na V1. |
 | PO-78-46 | 29/12/2026 | NFS-e de um mês pedido ainda aberto e pedido de novo depois. Recomendação: completar sem aviso, como hoje. Alternativa: avisar também. | "plenamente de acordo" | CONFIRMADA | Completa sem aviso. O aviso continua só para mês que já tinha sido entregue fechado (PO-78-39 e 40). |
 | PO-78-47 | 29/12/2026 | Busca de uma nota pelo número (pedida na PO-78-44): na V1 ou depois? Recomendação: V1 para NF-e emitidas e NFC-e, porque o motor já consulta um número de uma série. Nota recebida só pode ser procurada pela chave de acesso. | "Busca na V1" | CONFIRMADA | Entra na V1, depois da pasta dos monitores: quando a busca da tela não achar, oferecer "Procurar a nota 123, série 1, que não consta neste acervo?". Nas recebidas, pela chave. |
+| PO-78-48 | 30/12/2026 | Limites da entrega antecipada (serviço que já terminou vai para a pasta antes dos outros). Quatro limites, com a recomendação de aceitar: (1) nota já entregue que depois aparece em outra versão continua na pasta, com aviso; (2) nada sai enquanto o robô lê a caixa do ATF, cerca de 30 minutos; (3) depois da primeira entrega, só a LotiVisse muda o nome da pasta; (4) se o robô cair no meio e coletar o pedido de novo, volta para a pasta o que o escritório já tinha tirado dela. | "concordo com todas as 4" | CONFIRMADA | Os quatro limites valem na V1. Nada muda no código. |
 
 ## Perguntas pendentes
 
@@ -67,7 +68,7 @@ pergunta prévia; **PENDENTE** = pergunta feita, sem resposta.
 |---|---|---|
 | PO-78-P3 | Item 3: resta o desenho do estado por número vago (PO-78-17). As demais foram respondidas (PO-78-15 a 20). | A PO respondeu que as demais perguntas serão respondidas por ela em seguida. |
 | PO-78-P4 | Link simbólico (ou entrada que não é arquivo comum) dentro da pasta da empresa: hoje a camada de armazenamento recusa e o tipo acusa erro a cada rodada (regra de segurança anterior ao PR 78). Afrouxar para ignorar/avisar? | Recomendação: manter a recusa (no Windows o escritório não cria link simbólico; o `.lnk` é arquivo comum e passa). Decisão ainda pendente da PO (PO-78-14). O teste H2, retirado em 23/12 sem decisão dela, voltou como falha esperada. |
-| PO-78-P5 | A nota própria cancelada é lançada à mão na Domínio, ou o escritório importa algum arquivo? | Se importa, a pasta precisa trazer o arquivo do cancelamento. |
+| PO-78-P5 | A nota própria cancelada é lançada à mão na Domínio, ou o escritório importa algum arquivo? | Se importa, a pasta precisa trazer o arquivo do cancelamento. **Ligada a esta (revisão C, 30/12/2026):** na pasta de quem **emitiu**, a cancelada sai com aviso, como na PO-78-43, ou fica com aviso, para não abrir buraco na numeração? Recomendação: sair com aviso, se o escritório lança à mão. Até a resposta vale a PO-78-43. |
 
 Um trecho da mensagem de PO-78-09/10 sem relação com o
 projeto (frase sobre uma comissão de segurança de outro país, aparentemente resto de ditado) foi desconsiderado.

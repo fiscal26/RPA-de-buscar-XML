@@ -261,6 +261,50 @@ def test_mes_aberto_por_um_monitor_ainda_leva_o_acervo_do_atf(lab):  # noqa: F81
     assert lab.notas() == Counter("1"), "só da primeira vez"
 
 
+@pytest.mark.parametrize("pedido_igual_antes", [False, True])
+def test_acervo_de_carona_nao_devolve_o_que_o_escritorio_tirou(lab, pedido_igual_antes):  # noqa: F811
+    """PO-78-29: só o pedido daquela nota a devolve. O monitor abriu o mês, e o ZIP do ATF com ela já estava no servidor."""
+    so_a_1 = ("NF-e Saida 2026-09.zip", zipar(nota(1)))
+    lab.entregar(so_a_1)
+    lab.sql("update xml_pasta_meses set acervos='{nfe_emitidas}'")
+    if pedido_igual_antes:  # não muda nada na pasta, mas o acervo passa a constar como levado
+        lab.entregar(so_a_1)
+        assert lab.sql("select array_to_string(acervos, ',') from xml_pasta_meses") == "nfe_emitidas,sefaz_pb"
+    [f] = [i for i, f in lab.real.f.items() if f["nome"] == so_a_1[0]]
+    lab.real.f[f]["lixeira"] = True
+    lab.acervo("NF-e Saida 2026-09 (2).zip", zipar(nota(1), nota(2)))
+    entregar(lab, documento(lab, "Faturas 2026-09.pdf", b"%PDF-f", "faturas"))
+    assert lab.notas() == Counter("" if pedido_igual_antes else "2"), "a 2 nunca tinha ido, e vai sem a 1"
+    lab.entregar(so_a_1)
+    assert lab.notas() == Counter("1" if pedido_igual_antes else "12"), "pedida de novo, volta"
+
+
+@pytest.mark.parametrize("entregue,no_acervo,pedido,volta,confere", [
+    (nota(1), nota(1, 300), None, "", True),                          # outra versão no acervo: avisa, sem devolver a que saiu
+    (nota(1, status="101"), nota(1), None, "", False),                  # o acervo tem uma versão pior: não devolve
+    (nota(1), nota(1, status="101"), None, "1", False),               # o acervo tem a cancelada: é novidade, e vai
+    (nota(1), nota(1, 300), nota(1), "1", True),                      # pedida de novo, e o acervo diverge: as duas coisas
+])
+def test_acervo_de_carona_com_outra_versao_da_nota_que_saiu(lab, entregue, no_acervo, pedido, volta, confere):  # noqa: F811
+    lab.entregar(("NF-e Saida 2026-09.zip", zipar(entregue)))
+    lab.sql("update xml_pasta_meses set acervos='{nfe_emitidas}'")
+    for f in lab.real.f.values():
+        f["lixeira"] = f["lixeira"] or f["nome"] == "NF-e Saida 2026-09.zip"
+    lab.acervo("NF-e Saida 2026-09 (2).zip", zipar(no_acervo))
+    if pedido:
+        lab.entregar(("NF-e Saida 2026-09 (3).zip", zipar(pedido)))
+    else:
+        entregar(lab, documento(lab, "Faturas 2026-09.pdf", b"%PDF-f", "faturas"))
+    assert (lab.notas(), lab.sql("select count(*) from xml_pasta_conferencias") == "1") == (Counter(volta), confere)
+
+
+def test_pedido_repetido_sem_novidade_nao_grava_outra_decisao(lab):  # noqa: F811
+    lab.entregar(("ruim.zip", b"PK quebrado"))
+    versao = lab.sql("select versao from xml_pasta_meses")
+    lab.entregar(("ruim.zip", b"PK quebrado"))
+    assert lab.sql("select versao from xml_pasta_meses") == versao
+
+
 def test_primeira_entrega_nao_leva_o_que_so_veio_em_pedido_cancelado(lab):  # noqa: F811
     for nome, n, estado, motivo in (("NF-e Saida 2026-09.zip", 1, "cancelada", "pedido_cancelado"),
                                     ("NF-e Saida 2026-09 (2).zip", 2, "cancelada", "substituida")):

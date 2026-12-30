@@ -215,6 +215,9 @@ test("de qual pasta é a nota: a inscrição do XML, a única, o CNPJ sem inscri
   assert.deepEqual(await de(""), { ie: IE, motivo: "" });
   assert.deepEqual(await de("999999999"), { ie: IE, motivo: "" }, "inscrição de outro estado");
   assert.deepEqual(await de("", 1, "99888777000166"), { ie: "99888777000166", motivo: "sem_pasta" });
+  await db.exec(`insert into xml_empresas(org_id,ie,cnpj,nome) values('${A}','${IE_2}','','Sem CNPJ no cadastro')`);
+  assert.deepEqual([await de(IE_2), await de("")], [{ ie: IE_2, motivo: "" }, { ie: IE, motivo: "" }]);
+  await db.exec(`delete from xml_empresas where ie='${IE_2}'`);
   await segundaInscricao();
   assert.deepEqual(await de(IE_2), { ie: IE_2, motivo: "" });
   assert.deepEqual(await de(""), { ie: null, motivo: "monitor_inscricao" });
@@ -227,6 +230,9 @@ test("de qual pasta é a nota: a inscrição do XML, a única, o CNPJ sem inscri
   try {
     assert.deepEqual([await indicar("160100020"), await indicar(IE_2), await indicar(IE)], ["sem_empresa", "ok", "ok"]);
     assert.deepEqual([await de("", 2), await de("", 1)], [{ ie: IE, motivo: "" }, { ie: IE_2, motivo: "" }], "a já entregue fica onde está");
+    await db.exec(`insert into xml_empresas(org_id,ie,cnpj,nome) values('${A}','160100038','${CNPJ}','Terceira'); update xml_empresas set cnpj='99888777000166' where ie='${IE}'`);
+    assert.deepEqual(await de("", 2), { ie: null, motivo: "monitor_inscricao" }, "a indicada deixou de ser deste CNPJ");
+    await db.exec(`update xml_empresas set cnpj='${CNPJ}' where ie='${IE}'`);
     await db.exec(`delete from xml_pastas_entrega where id='${PASTA_2}'`);
     assert.deepEqual([await indicar(IE_2), await de(IE_2)], ["sem_pasta", { ie: IE_2, motivo: "sem_pasta" }]);
   } finally { await db.exec("reset t.uid"); }
@@ -243,6 +249,9 @@ test("a nota do monitor muda de inscrição só depois de o ATF a entregar na ou
   assert.equal(await um("select xml_pasta_decidir($1,$2,$3,$4,$5,$6,0,$7)", [A, reserva, TAREFA, TENTATIVA, PASTA_2, MES, outra]), true);
   await convergir();
   await assert.rejects(sai(), /já entregue/, "o que está lá é outra nota");
+  await db.exec(`insert into xml_pasta_meses(pasta_id,competencia) values('${PASTA_2}','2026-10-01');
+    insert into xml_publicacoes(pasta_id,competencia,subpasta,nome,servico,origem,caminho,solto,md5,tamanho,itens,drive_id,estado) select '${PASTA_2}','2026-10-01','','x.xml','nfe_entrada',origem,caminho,true,md5,tamanho,itens,'drv-x','publicada' from xml_publicacoes where nome='1.xml'`);
+  await assert.rejects(sai(), /já entregue/, "está na outra pasta, mas noutro mês");
   await db.exec(`delete from xml_pasta_meses where pasta_id='${PASTA_2}'`);
   const zip = JSON.stringify([arquivo("b.zip", [1], { servico: "nfe_entrada", solto: false })]);
   assert.equal(await um("select xml_pasta_decidir($1,$2,$3,$4,$5,$6,0,$7)", [A, reserva, TAREFA, TENTATIVA, PASTA_2, MES, zip]), true);
@@ -259,6 +268,99 @@ test("a nota do monitor muda de inscrição só depois de o ATF a entregar na ou
   assert.equal(await pedido([arquivo("a.zip", [1], { servico: "nfe_entrada" })]), true);
   await convergir();
   await assert.rejects(monitor([{ sai: (await linhas())["a.zip"].id, motivo: "outra_inscricao" }], []), /já entregue/);
+});
+
+test("o evento do monitor muda de inscrição com a nota, e a pasta aberta pelo CNPJ também cede", async () => {
+  const ev = `evento:${chave(1)}:110110:1`, cce = { ...arquivo("ev.xml", []), itens: [{ id: ev, conteudo: "e", situacao: "135" }] };
+  await db.exec(`update xml_pastas_entrega set ie='${CNPJ}' where id='${PASTA}'; update xml_empresas set ie='${IE_2}'`);  // nasceu pelo CNPJ, e a inscrição apareceu depois
+  await nota("nfe_recebidas", 1);
+  assert.equal(await monitor([arquivo("1.xml", [1]), cce], [item(1), item(1, { item: ev })], { ie: CNPJ }), true);
+  await convergir();
+  const zip = JSON.stringify([arquivo("b.zip", [1], { servico: "nfe_entrada", solto: false })]);
+  assert.equal(await um("select xml_pasta_decidir($1,$2,$3,$4,$5,$6,0,$7)", [A, reserva, TAREFA, TENTATIVA, PASTA_2, MES, zip]), true);
+  await convergir();
+  const saem = (await ler(MES, CNPJ)).arquivos.map((a) => ({ sai: a.id, motivo: "outra_inscricao" })), itens = [item(1, { destino: "outra_inscricao" }), item(1, { item: ev, destino: "outra_inscricao" })];
+  assert.equal(await monitor(saem, itens, { ie: CNPJ }), true);
+  await convergir();
+  assert.deepEqual([(await ler(MES, CNPJ)).arquivos, await naPasta(MES, PASTA_2)], [[], [1]]);
+});
+
+test("a mesma nota recebida vista por duas empresas do escritório vale para as duas", async () => {
+  const Y = "99888777000166";
+  await db.exec(`insert into xml_empresas(org_id,ie,cnpj,nome) values('${A}','${IE_2}','${Y}','Destinatária')`);
+  const concluir = async (cnpj, notas) => {
+    const id = await um("insert into xml_nfe_monitor(org_id,cnpj,nome,status,tentativa_id,iniciado_em) values($1,$2,'x','processando',$3,now()) returning id", [A, cnpj, TENTATIVA]);
+    await um("select xml_nfe_concluir($1,1,1,$2,'ok','',0,$3)", [id, JSON.stringify(notas), TENTATIVA]);
+  };
+  await concluir(CNPJ, [{ chave: chave(1), completa: true }]);  // transportadora, autorizada a baixar o XML
+  await concluir(Y, [{ chave: chave(1), completa: true }]);     // quem comprou
+  const lida = async (cnpj) => Object.keys((await robo(() => um("select xml_monitor_ler($1,$2,'nfe_recebidas',$3,$4)", [A, reserva, cnpj, MES]))).notas);
+  assert.deepEqual([await lida(CNPJ), await lida(Y)], [[chave(1)], [chave(1)]]);
+  assert.equal(await monitor([], [item(1, { destino: "nao_destinataria" })]), true);
+  assert.equal(await monitor([arquivo("1.xml", [1])], [item(1, { cnpj: Y })], { pasta: PASTA_2, ie: IE_2 }), true);
+  assert.deepEqual((await robo(() => db.query("select cnpj from xml_monitor_meses($1)", [A]))).rows.map((r) => r.cnpj).sort(), [CNPJ, Y].sort());
+  await db.exec("delete from xml_nfe_monitor");
+  await nota("nfe_recebidas", 1, { org: B, situacao: "cancelada" });  // comprador e vendedor em escritórios diferentes
+  assert.equal(await monitor([], [item(1, { destino: "nao_destinataria" })]), true);
+  assert.equal((await robo(() => um("select xml_monitor_ler($1,$2,'nfe_recebidas',$3,$4)", [A, reserva, CNPJ, MES]))).notas[chave(1)].situacao, "autorizada");
+  assert.equal(await um("select count(*)::int from xml_monitor_notas($1,'nfe_recebidas',$2)", [A, CNPJ]), 1, "a linha do outro escritório não aparece");
+});
+
+test("o que se anota como tratado precisa ser verdade depois da decisão", async () => {
+  for (const n of [1, 2]) await nota("nfe_recebidas", n);
+  const falso = (arqs, itens, o) => assert.rejects(monitor(arqs, itens, { versao: 0, ...o }), /não confere|inválida/, JSON.stringify(itens.map((i) => i.destino)));
+  await falso([], [item(1)]);
+  await falso([], [item(1, { destino: "no_zip" })]);
+  await falso([], [item(1, { destino: "cancelada" })]);
+  await falso([], [item(1, { destino: "outra_inscricao" })]);
+  await falso([arquivo("1.xml", [1])], [item(1), item(1)]);  // repetido
+  await falso([], [item(1)], { mes: CONSULTA });
+  await falso([], [], { mes: CONSULTA, acervos: ["nfe_recebidas"] });
+  await nota("nfe_emitidas", 3);
+  await falso([], [item(3, { origem: "nfe_emitidas", destino: "nao_destinataria" })]);
+  assert.equal(await um("select count(*)::int from xml_monitor_entregas"), 0);
+  await nota("nfe_recebidas", 2, { situacao: "cancelada" });
+  assert.equal(await monitor([arquivo("1.xml", [1])], [item(1), item(2, { destino: "cancelada" })]), true);
+  await convergir();
+  await nota("nfe_recebidas", 1, { situacao: "cancelada" });
+  const l = await linhas();
+  await assert.rejects(monitor([{ id: l["1.xml"].id }], [item(1, { destino: "cancelada" })]), /não confere/, "ainda está na pasta");
+  await assert.rejects(monitor([], []), /já entregue/, "sai com o motivo dito, e não por esquecimento");
+  await assert.rejects(monitor([{ sai: l["1.xml"].id, motivo: "refeito" }], []), /já entregue/);
+});
+
+test("nota de situação já cancelada no próprio XML não sai, nem o evento de nota que ainda vale", async () => {
+  const ev = `evento:${chave(2)}:110110:1`, linha = { ...arquivo("ev.xml", [], { servico: "nfe_entrada" }), itens: [{ id: ev, conteudo: "e", situacao: "135" }] };
+  const cs = ["101", "151", "155"].map((situacao, i) => arquivo(`c${i}.xml`, [], { servico: "nfe_entrada", itens: [{ id: `nota:${chave(10 + i)}`, conteudo: "c", situacao }] }));
+  await nota("nfe_recebidas", 2);
+  for (const i of [0, 1, 2]) await nota("nfe_recebidas", 10 + i, { situacao: "cancelada" });
+  assert.equal(await pedido([linha, ...cs]), true, "o XML que já diz cancelada entra, como hoje");
+  await convergir();
+  const l = await linhas();
+  for (const nome of ["ev.xml", "c0.xml", "c1.xml", "c2.xml"]) {
+    await assert.rejects(monitor(Object.values(l).map((a) => (a.nome === nome ? { sai: a.id, motivo: "cancelada" } : { id: a.id })), []), /já entregue/, nome);
+  }
+});
+
+test("as canceladas são do escritório e do mês, nas três origens", async () => {
+  for (const [i, o] of ORIGENS.entries()) {
+    await nota(o, 20 + i, { situacao: "cancelada" });
+    await nota(o, 30 + i, { situacao: "cancelada", org: B });
+    await nota(o, 40 + i, { situacao: "cancelada", chave: chave(40 + i, "2610") });
+  }
+  assert.deepEqual(Object.entries((await ler()).canceladas).map(([c, v]) => [Number(c.slice(25, 34)), v.origem]).sort(), ORIGENS.map((o, i) => [20 + i, o]));
+  await forcar(A, TODAS, Object.fromEntries(ORIGENS.map((o) => [o, "2026-12-01T01:30:00Z"])));
+  await db.exec(`delete from xml_nfe_notas where org_id='${A}'; delete from xml_nfe_notas_empresas where org_id='${A}'; delete from xml_nfe_emit_notas where org_id='${A}'; delete from xml_nfce_notas where org_id='${A}'`);
+  for (const [i, o] of ORIGENS.entries()) await nota(o, 50 + i, { org: B });
+  assert.deepEqual((await robo(() => db.query("select * from xml_monitor_meses($1)", [A]))).rows, [], "nota de outro escritório não abre mês");
+});
+
+test("a decisão do monitor espera a anterior chegar ao Drive, e o pedido não decide a consulta", async () => {
+  for (const n of [1, 2]) await nota("nfe_recebidas", n);
+  assert.equal(await monitor([arquivo("1.xml", [1])], [item(1)]), true);
+  const { id } = (await ler()).arquivos[0];
+  assert.equal(await monitor([{ id }, arquivo("2.xml", [2])], [item(2)]), false, "ainda em criar");
+  await assert.rejects(monitor([], [], { mes: CONSULTA, tarefa: TAREFA }), /inválida/);
 });
 
 test("a decisão do monitor não dá por aplicada a escolha da LotiVisse", async () => {
@@ -302,7 +404,22 @@ test("PO-78-44: do mês anterior à ligação em diante; o mais antigo só com n
   assert.deepEqual(await meses(), ["2612", "2611", "2610", "2608"]);
   await db.exec(`insert into xml_monitor_entregas(org_id,origem,cnpj,item,competencia,md5,destino) values('${A}','nfe_recebidas','${CNPJ}','nota:${chave(6, "2607")}','2026-07-01','${hex(32, "b")}','pasta')`);
   assert.deepEqual(await meses(), ["2612", "2611", "2610", "2608", "2607"]);
-  await forcar(A, { ...TODAS, nfe_recebidas: "pausada" }); assert.deepEqual(await meses(), []);
+  await db.exec("update xml_nfe_notas set pronta_em=null");  // como a coluna nasce
+  await db.exec("update xml_nfe_notas set emitente_nome='x'");
+  assert.equal(await um("select count(*)::int from xml_nfe_notas where completa and pronta_em is distinct from encontrada_em"), 0);
+  assert.deepEqual(await meses(), ["2612", "2611", "2610", "2608", "2607"], "mexer numa nota que já estava pronta não a torna nova");
+  await db.exec(`update xml_nfe_notas set encontrada_em='${antes}' where chave='${chave(7, "2606")}'; update xml_nfe_notas_empresas set vista_em='${antes}' where chave='${chave(7, "2606")}'`);
+  await nota("nfe_recebidas", 7, { chave: chave(7, "2606") });  // só o resumo, que agora ganhou o XML
+  for (const [o, mes] of [["nfe_emitidas", "2605"], ["nfce_monitor", "2604"]]) {
+    await nota(o, 8, { chave: chave(8, mes), em: antes, pronta: false });
+    await nota(o, 8, { chave: chave(8, mes) });
+  }
+  for (const o of ORIGENS) {  // o relógio do banco é o de verdade; as datas do teste, não
+    assert.equal(await um(`select count(*)::int from ${TABELA[o]} where pronta_em > now() - interval '1 minute'`), 1, o);
+    await db.exec(`update ${TABELA[o]} set pronta_em='${depois}' where pronta_em > now() - interval '1 minute'`);
+  }
+  assert.deepEqual(await meses(), ["2612", "2611", "2610", "2608", "2607", "2606", "2605", "2604"], "ficou pronta depois da ligação: é nota nova");
+  await forcar(A, { ...TODAS, nfe_recebidas: "pausada" }); assert.deepEqual(await meses(), ["2605", "2604"]);
   await forcar(A, TODAS); await db.exec(`update organizacoes set ativo=false where id='${A}'`); assert.deepEqual(await meses(), []);
 });
 
@@ -311,14 +428,20 @@ test("mês com 3.000 notas do monitor: decidir e ler continuam rápidos", async 
   const ns = Array.from({ length: 3000 }, (_, i) => i + 1), t = performance.now();
   assert.equal(await monitor(ns.map((n) => arquivo(`${n}.xml`, [n], { drive_id: `d-${n}` })), ns.map((n) => item(n)), { versao: 0 }), true);
   assert.equal((await ler()).arquivos.length, 3000);
+  await segundaInscricao();
+  const p = performance.now(), pastas = await robo(() => um("select xml_monitor_pastas($1,$2,$3)", [A, CNPJ, JSON.stringify(Object.fromEntries(ns.map((n) => [chave(n), ""])))]));
+  assert.ok(Object.values(pastas).every((d) => d.ie === IE) && Object.keys(pastas).length === 3000);
+  assert.ok(performance.now() - p < 5_000, `pastas: ${Math.round(performance.now() - p)} ms`);
   assert.ok(performance.now() - t < 20_000, `${Math.round(performance.now() - t)} ms`);
   console.log(`# 3.000 notas: ${Math.round(performance.now() - t)} ms`);
 });
 
-test("ninguém do portal chama as funções do robô nem lê a tabela", async () => {
-  for (const papel of ["anon", "authenticated"]) for (const sql of [`select * from xml_monitor_meses('${A}')`, `select xml_monitor_ler('${A}','${A}','nfe_recebidas','${CNPJ}','${MES}')`,
-    `select xml_monitor_pastas('${A}','${CNPJ}','{}')`, `select * from xml_monitor_entregas`, `select * from xml_notas_canceladas('${A}','${MES}')`, `select * from xml_monitor_notas('${A}','nfe_recebidas','${CNPJ}')`]) {
-    await db.exec(`set role ${papel}`);
-    try { await assert.rejects(db.query(sql), (e) => e.code === "42501", sql); } finally { await db.exec("reset role"); }
-  }
+test("ninguém do portal chama as funções do robô nem lê as tabelas", async () => {
+  const funcoes = (await db.query(`select p.oid::regprocedure::text f, has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute') portal, has_function_privilege('service_role', p.oid, 'execute') robo
+    from pg_proc p where p.pronamespace='public'::regnamespace and (p.proname like 'xml\\_monitor\\_%' or p.proname in ('xml_notas_canceladas','xml_nota_pronta','xml_drive_rota_mudar','xml_pasta_gravar','xml_pasta_decidir','xml_pasta_decidir_monitor','xml_pasta_ler'))`)).rows;
+  const nome = (r) => r.f.split("(")[0];
+  assert.deepEqual(funcoes.filter((r) => r.portal).map(nome), ["xml_monitor_indicar_pasta"]);
+  assert.deepEqual(funcoes.filter((r) => r.robo).map(nome).sort(), ["xml_monitor_ler", "xml_monitor_meses", "xml_monitor_pastas", "xml_pasta_decidir", "xml_pasta_decidir_monitor", "xml_pasta_ler"]);
+  assert.equal(funcoes.length, 13);
+  for (const t of ["xml_monitor_entregas", "xml_nfe_notas_empresas"]) for (const papel of ["anon", "authenticated", "service_role"]) assert.equal(await um(`select has_table_privilege($1,$2,'select,insert,update,delete')`, [papel, t]), false, `${papel} ${t}`);
 });

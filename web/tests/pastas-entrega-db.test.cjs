@@ -49,7 +49,7 @@ beforeEach(async () => {
 test("a migração roda de novo sem perder nada", async () => {
   await decidir([arquivo("1.zip", [1])]);
   const antes = await ler();
-  for (const m of ["20261224170000_pastas_entrega", "20261228100000_portal_pastas"]) await db.exec(fs.readFileSync(require.resolve(`../supabase/migrations/${m}.sql`), "utf8"));
+  for (const m of ["20261224170000_pastas_entrega", "20261228100000_portal_pastas", "20261231140000_monitores_pasta"]) await db.exec(fs.readFileSync(require.resolve(`../supabase/migrations/${m}.sql`), "utf8"));
   assert.deepEqual(await ler(), antes);
 });
 

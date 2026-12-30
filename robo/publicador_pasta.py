@@ -115,7 +115,13 @@ class _Mes:
         self.ate = time.monotonic() + PRAZO
         self.no_lugar: dict[str, bool] = {}  # pasta do Drive -> está abaixo da configurada
         self.anual = competencia.endswith("-12-31")
+        self.carona: set[str] = set()  # arquivos do acervo que o pedido levou sem ter pedido
         self.ler()
+
+    @property
+    def sem_acervo_do_atf(self) -> bool:
+        """O primeiro pedido do mês ainda não levou o que o acervo já tinha. Sem a coluna no banco, vale a versão."""
+        return ORIGEM_ATF not in self.d.get("acervos", [ORIGEM_ATF] if self.d["versao"] else [])
 
     def rpc(self, funcao: str, **k):
         return self.p.banco.rpc(funcao, p_org=self.org, p_reserva=self.reserva, **k)
@@ -163,11 +169,11 @@ class PublicadorPasta:
     def _entregar(self, mes: _Mes, tarefa: dict, recebidos: list[tuple[str, str, str]], antecipada: bool) -> dict[str, dict]:
         self._convergir(mes)
         do_pedido, md5s = {caminho for _, caminho, _ in recebidos}, {caminho: {md5} for _, caminho, md5 in recebidos}
-        # o primeiro pedido do mês leva o que o acervo já tinha, mesmo que um monitor tenha aberto a pasta antes. Sem a coluna, vale a versão
-        if ORIGEM_ATF not in mes.d.get("acervos", [ORIGEM_ATF] if mes.d["versao"] else []):
+        if mes.sem_acervo_do_atf:  # mesmo que um monitor tenha aberto a pasta antes
             acervo = self._acervo_do_mes(mes, recebidos)
             if antecipada and acervo:  # pode ser de serviço que ainda não terminou. Sem ele, a pasta começaria incompleta
                 raise AindaNao("há mais arquivos do mês no servidor")
+            mes.carona = {caminho for _, caminho, _ in acervo}
             recebidos = [*acervo, *recebidos]
         fora, sumiram, incompletos, avisos, originais, documentos, copias = set(), set(), set(), {}, [], [], []
         for servico, caminho, md5 in recebidos:
@@ -449,6 +455,7 @@ class PublicadorPasta:
         versoes = {(i, v["versao"]): v for i, c in mes.d["conferencias"].items() for v in c["versoes"]}
         publicados, apagados, sem_original, do_pedido = tuple(atuais), set(), [], lidos
         if not recalculo:
+            lidos = self._sem_devolver(mes, lidos, publicadas, abertas)
             todos = [lido for lido, _ in lidos]
             vieram = {i for lido in todos for i in lido.itens} | {d.id for d in documentos} | {AVISO}
             # depois de uma conferência é o publicador que gera o PDF do CT-e: pedir a nota de novo é pedir o PDF também
@@ -520,7 +527,9 @@ class PublicadorPasta:
         ficam += docs_ficam
         ids_que_ficam = {a["id"] for a in ficam}
         saem = [a for a in publicadas if a["id"] not in ids_que_ficam]
-        if (not (recalculo or novos or docs_novos or saem or conferencias)
+        # pasta aberta por um monitor: a decisão marca o acervo do ATF como levado, mesmo sem mudar nada
+        so_a_marca = bool(mes.d["versao"]) and mes.competencia.endswith("-01") and mes.sem_acervo_do_atf
+        if (not (recalculo or novos or docs_novos or saem or conferencias or so_a_marca)
                 and (ausentes, avisos) == (mes.d["ausentes"], mes.d["avisos"])):
             return None
         nomes = {a["nome"].lower() for a in ficam}
@@ -530,6 +539,24 @@ class PublicadorPasta:
             linha["drive_id"] = id_  # o banco usa o do arquivo antigo quando há troca
         return {"p_arquivos": [{"id": a["id"]} for a in ficam] + entram, "p_conferencias": conferencias, "p_ausentes": ausentes,
                 "p_sem_original": sem_original, "p_avisos": avisos}
+
+    def _sem_devolver(self, mes: _Mes, lidos: list[tuple[Lido, str]], publicadas: list[dict],
+                      abertas: dict[str, Conferencia]) -> list[tuple[Lido, str]]:
+        """O acervo que vai de carona não é pedido de novo: a nota que o monitor entregou e o escritório tirou da pasta não volta por ele.
+        A versão melhor é novidade, e vai; a que diverge abre a conferência, sem ir para a pasta."""
+        de_carona = {i for lido, caminho in lidos if caminho in mes.carona for i in lido.itens}
+        linhas = [a for a in publicadas if de_carona & {i["id"] for i in a["itens"]}]
+        apagados = self._apagados(mes, linhas) if linhas else set()
+        tiradas = {i.id: i for a in linhas if a["id"] in apagados for i in _publicado(a).itens if i.id in de_carona}
+        saida = []
+        for lido, caminho in lidos:
+            if caminho in mes.carona:
+                como = {i: selecao.comparar(tiradas[i], v, abertas.get(i)) for i, v in lido.itens.items() if i in tiradas}
+                lido = selecao.segurar(lido, {i for i, c in como.items() if c == "divergente"})
+                if fora := {i for i, c in como.items() if c in ("igual", "pior")}:  # `de_fora`: o ZIP vai desmontado, senão levaria a nota junto
+                    lido = dataclasses.replace(lido, itens={i: v for i, v in lido.itens.items() if i not in fora}, de_fora=lido.de_fora + 1)
+            saida.append((lido, caminho))
+        return saida
 
     def _receber(self, mes: _Mes, publicados: Sequence[Publicado], lido: Lido, abertas: dict[str, Conferencia],
                  fontes: dict[str, str], abertos: dict[str, Lido]) -> tuple[selecao.Decisao, set[str]]:
