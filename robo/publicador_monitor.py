@@ -49,6 +49,10 @@ class _Basta(Pendente):
         super().__init__("ocupado", "O monitor continua na próxima passada.")
 
 
+def _na_pasta(mes: _Mes) -> set[str]:
+    return {i["id"] for a in mes.no_estado("publicada") for i in a["itens"]}
+
+
 class _Recusada(RuntimeError):
     """O banco não aceitou a decisão, nem depois de reler tudo."""
 
@@ -112,13 +116,14 @@ class EntregaMonitor:
             if self._sem_retirada.get((org, mes["competencia"])) != mes["carimbo"]:
                 self._continuar()
                 try:
-                    inteiro = self._retirar_do_mes(org, reserva, mes["competencia"])
+                    falharam = self._retirar_do_mes(org, reserva, mes["competencia"])
                 except Exception as erro:
                     self._continuar()  # se foi o tempo, é ele que se diz
                     self._registrar(f"Retirada de notas em {mes['competencia'][:7]}", erro)
-                else:
-                    if inteiro:
-                        self._sem_retirada[org, mes["competencia"]] = mes["carimbo"]
+                    falharam = [""]
+                self._dizer((org, "retirada", "", mes["competencia"][:7]), reserva, mes["competencia"], {"falhou": falharam}, fim=True)
+                if not falharam:
+                    self._sem_retirada[org, mes["competencia"]] = mes["carimbo"]
         for linha in self.p.banco.rpc("xml_monitor_meses", p_org=org):
             if linha["origem"] in ORIGENS:
                 self._continuar()
@@ -127,18 +132,21 @@ class EntregaMonitor:
                 except Exception as erro:
                     self._continuar()
                     self._registrar(f"Monitor {linha['origem']} de {linha['cnpj']} em {linha['competencia'][:7]}", erro)
+                    if not (isinstance(erro, Pendente) and erro.motivo == "ocupado"):
+                        self._dizer((org, linha["origem"], linha["cnpj"], linha["competencia"][:7]), reserva, linha["competencia"], {"falhou": [""]}, fim=False)
 
-    def _retirar_do_mes(self, org: str, reserva: str, competencia: str) -> bool:
-        inteiro = True
+    def _retirar_do_mes(self, org: str, reserva: str, competencia: str) -> list[str]:
+        """As pastas em que não deu: a cancelada continua à vista da Domínio, e a LotiVisse precisa saber."""
+        falharam = []
         for ie in self.p.banco.rpc("xml_monitor_retirar", p_org=org, p_mes=competencia):
             self._continuar()
             try:
                 self._retirar(org, reserva, ie, competencia[:7])
             except Exception as erro:
                 self._continuar()
-                inteiro = False
+                falharam.append(ie)
                 self._registrar(f"Retirada de notas em {competencia[:7]} de {ie}", erro)
-        return inteiro
+        return falharam
 
     def _abrir(self, org: str, reserva: str, ie: str, competencia: str) -> _Mes:
         mes = _Mes(self.p, org, reserva, ie, competencia)
@@ -160,9 +168,13 @@ class EntregaMonitor:
         parados: dict[str, list[str]] = defaultdict(list)
         esperar = False
         valem = {c for c, n in d["notas"].items() if not n["presa"] and n["situacao"] != "cancelada"}
-        if sem_arquivo := {c for c in valem if f"nota:{c}" not in salvos and f"nota:{c}" not in d["itens"]}:
-            for s in self._de_outra_empresa(org, linha["origem"], cnpj, mes, sem_arquivo):
-                (danfes if s.caminho.suffix == ".pdf" else salvos).setdefault(s.item, s)
+        if de_fora := {c for c in valem if f"nota:{c}" not in salvos}:
+            sem_arquivo = {c for c in de_fora if f"nota:{c}" not in d["itens"]}
+            for s in self._de_outra_empresa(org, linha["origem"], cnpj, mes, de_fora):
+                if s.caminho.suffix == ".pdf":  # também o da nota já entregue: o envio pode ter parado entre ela e o DANFE
+                    danfes.setdefault(s.item, s)
+                elif chave_de(s.item) in sem_arquivo:
+                    salvos.setdefault(s.item, s)
             parados["sem_arquivo"] = [c for c in sem_arquivo if f"nota:{c}" not in salvos]
         devidos, avulsas = [], []  # avulsas: as cartas de correção da nota que só o ATF trouxe
         for item, s in salvos.items():
@@ -183,9 +195,10 @@ class EntregaMonitor:
         self._dizer(k, reserva, linha["competencia"], parados, fim=False)  # a carga de um mês grande leva horas
         falhou = None
         for ie in sorted({*d["pastas"], *por_pasta} & {*(linha["ies"] or (*d["pastas"], *por_pasta))}):
+            pasta = None
             try:
                 pasta = self._abrir(org, reserva, ie, f"{mes}-01")
-                na_pasta = {i["id"] for a in pasta.no_estado("publicada") for i in a["itens"]}
+                na_pasta = _na_pasta(pasta)
                 cartas = [s for s in avulsas if f"nota:{chave_de(s.item)}" in na_pasta]
                 avulsas = [s for s in avulsas if s not in cartas]
                 esperar |= self._entregar(pasta, linha["origem"], cnpj, [*por_pasta.get(ie, []), *cartas], parados)
@@ -195,7 +208,8 @@ class EntregaMonitor:
                 if isinstance(erro, Pendente) and erro.motivo == "ocupado":
                     raise
                 self._registrar(f"Monitor {linha['origem']} de {cnpj} em {mes}, pasta de {ie}", erro)
-                parados["falhou"] += [chave_de(s.item) for s in por_pasta.get(ie, [])] or [""]
+                entraram = _na_pasta(pasta) if pasta else set()
+                parados["falhou"] += [chave_de(s.item) for s in por_pasta.get(ie, []) if s.item not in entraram] or [""]
                 falhou = erro
         self._dizer(k, reserva, linha["competencia"], parados, fim=True)
         if not falhou:
@@ -312,7 +326,7 @@ class EntregaMonitor:
         cartas = [s for s in devidos if s.item.startswith("evento:")]
         for parte in (*batched(notas, LEITURA), *batched(cartas, LEITURA)):
             self._continuar()
-            na_pasta = {i["id"] for a in mes.no_estado("publicada") for i in a["itens"]}
+            na_pasta = _na_pasta(mes)
             if sem_nota := {s for s in parte if s.item.startswith("evento:") and f"nota:{chave_de(s.item)}" not in na_pasta}:
                 parte, orfaos = [s for s in parte if s not in sem_nota], True
             lidos: list[tuple[Lido, str, str]] = []
@@ -418,30 +432,23 @@ class EntregaMonitor:
         """Tira a cancelada e a que é de outra inscrição, atualiza o aviso e leva o XML da cancelada para Canceladas."""
         mes = self._abrir(org, reserva, ie, f"{competencia}-01")
         for _ in range(3):
-            decisao = self.p.calcular(mes, [], monitor=True)
-            do_drive = self._so_no_drive(mes, decisao)
-            if self._gravar(mes, decisao, []):
-                self._consulta(mes, {}, do_drive)
+            if self._gravar(mes, self.p.calcular(mes, [], monitor=True), []):
+                self._consulta(mes, {})
                 return
         raise _Recusada("o banco recusou a retirada")
 
-    def _so_no_drive(self, mes: _Mes, decisao: dict | None) -> list[Documento]:
-        """O XML das canceladas que vão sair e que o servidor já não tem: lido do Drive antes, porque depois de sair não há de onde tirar."""
-        saem = {a["sai"] for a in (decisao["p_arquivos"] if decisao else ()) if a.get("motivo") == "cancelada"}
-        soltas = {chave_de(a["itens"][0]["id"]): a for a in mes.no_estado("publicada") if a["id"] in saem and a["itens"][0]["id"].startswith("nota:")}
-        achados = self._procurar(mes, {*soltas}, {*soltas}) if soltas else {}
-        saida = []
-        for chave, a in soltas.items():
-            nome = f"{chave}.xml"
-            if nome not in {d.nome for d in achados.get(chave, ())} and (dados := self.p.drive.baixar(a["drive_id"])) and _md5(dados) == a["md5"]:
-                saida.append(Documento(f"doc:{CANCELADAS}/{nome}", CANCELADAS, nome, "mon_consulta", a["caminho"], dados))
-        return saida
+    def _que_saiu(self, mes: _Mes, chave: str) -> Documento | None:
+        """A cópia que saiu da pasta, lida da lixeira do Drive: pode ser a única, se o servidor já não tem o arquivo."""
+        copia = mes.d["canceladas"].get(chave, {}).get("copia")
+        if not copia or (dados := self.p.drive.baixar(copia["drive_id"])) is None or _md5(dados) != copia["md5"]:
+            return None
+        return Documento(f"doc:{CANCELADAS}/{chave}.xml", CANCELADAS, f"{chave}.xml", "mon_consulta", copia["caminho"], dados)
 
-    def _consulta(self, mes: _Mes, danfes: dict[str, _Salvo], do_drive: Sequence[Documento] = ()) -> None:
+    def _consulta(self, mes: _Mes, danfes: dict[str, _Salvo]) -> None:
         """Consulta Monitor Fiscal/<pasta>/<mês>: o DANFE das notas do monitor que estão na pasta e, em Canceladas, o XML das que o aviso cita."""
         do_monitor = mes.d["avisos"].get("monitor", {})
         canceladas, outra = {*do_monitor.get("canceladas", ())}, {*do_monitor.get("outra", ())}
-        na_pasta = {i["id"] for a in mes.no_estado("publicada") for i in a["itens"]}
+        na_pasta = _na_pasta(mes)
         danfes = {i: s for i, s in danfes.items() if i in na_pasta and chave_de(i) not in canceladas}
         if not (danfes or canceladas or outra):
             return
@@ -453,10 +460,16 @@ class EntregaMonitor:
         entram = [(f"doc:{s.caminho.name}", s) for s in danfes.values()
                   if atuais.get(f"doc:{s.caminho.name}", {}).get("md5") != self._ler(s)[2]]
         achados = self._procurar(mes, canceladas, faltam - sem_xml) if canceladas else {}
-        for d in do_drive:
-            if d.nome not in {x.nome for x in achados[d.nome[:44]]}:
-                achados[d.nome[:44]].append(d)
-        sem_xml = {c for c in faltam if f"{c}.xml" not in {d.nome for d in achados.get(c, ())}}
+        sem_achar, falha = {c for c in faltam if f"{c}.xml" not in {d.nome for d in achados[c]}}, None
+        for c in sorted(sem_achar - sem_xml):
+            try:
+                if copia := self._que_saiu(mes, c):
+                    achados[c].append(copia)
+                    sem_achar.remove(c)
+            except OSError as erro:  # o Drive não entregou agora: as outras seguem, e esta é tentada de novo
+                falha = erro
+                sem_achar.remove(c)
+        sem_xml = sem_achar
         entram = [d for c in sorted(achados) for d in achados[c] if d.id not in atuais] + entram
         saem = {}
         for id_, a in atuais.items():
@@ -472,6 +485,8 @@ class EntregaMonitor:
                     break
             else:
                 raise _Recusada("o banco recusou a consulta")
+        if falha:
+            raise falha
 
     def _da_consulta(self, consulta: _Mes, lote: Sequence, saem: dict[str, str], avisos: dict) -> dict:
         atuais = {a["itens"][0]["id"]: a for a in consulta.no_estado("publicada")}
@@ -505,9 +520,9 @@ class EntregaMonitor:
                     lido = selecao.ler(a.read_bytes(), a.name, "", mes.competencia[:7], lambda info: True)
                 except selecao.Ilegivel:
                     continue
-                for i in lido.itens:
+                for i, dados in (*lido.xmls.items(), *((i, x) for (i, _), x in lido.xmls_divergentes.items())):  # de duas versões, a primeira
                     if chave_de(i) in faltam and (i.startswith("nota:") or i.split(":")[2:3] == [CANCELAMENTO]):
-                        achou(chave_de(i), f"{'-'.join(i.split(':')[1:])}.xml", a, lido.xmls[i])
+                        achou(chave_de(i), f"{'-'.join(i.split(':')[1:])}.xml", a, dados)
         return saida
 
     def _do_atf(self, mes: _Mes) -> Iterator[Path]:

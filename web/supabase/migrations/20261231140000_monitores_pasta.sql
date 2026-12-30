@@ -169,12 +169,12 @@ revoke all on public.xml_monitor_entregas from public, anon, authenticated, serv
 -- O que não foi, e por quê: nada fica parado em silêncio. O robô regrava a cada conferência do mês
 create table if not exists public.xml_monitor_pendencias (
   org_id      uuid not null references public.organizacoes(id) on delete cascade,
-  origem      text not null check (origem in ('nfe_recebidas', 'nfe_emitidas', 'nfce_monitor')),
-  cnpj        text not null check (cnpj ~ '^[0-9]{14}$'),
+  origem      text not null check (origem in ('nfe_recebidas', 'nfe_emitidas', 'nfce_monitor', 'retirada')),  -- retirada: nota que devia sair da pasta
+  cnpj        text not null check (cnpj ~ '^[0-9]{14}$' or origem = 'retirada' and cnpj = ''),
   competencia date not null check (extract(day from competencia) = 1),
   motivo      text not null check (motivo in ('sem_pasta', 'monitor_inscricao', 'sem_arquivo', 'nao_abre', 'fora_da_tabela', 'zip_perdido', 'recusada', 'falhou')),
   quantidade  integer not null check (quantidade > 0),
-  exemplos    text[] not null default '{}',   -- algumas das chaves
+  exemplos    text[] not null default '{}',   -- algumas das chaves. Na retirada, as pastas
   desde       timestamptz not null default now(),
   primary key (org_id, origem, cnpj, competencia, motivo)
 );
@@ -237,7 +237,7 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
     left join pedidos d on d.origem = n.origem and d.cnpj = n.cnpj and d.mes = m.mes
     left join tratadas t on t.origem = n.origem and t.cnpj = n.cnpj and t.competencia = m.mes
     left join pastas f on f.cnpj = n.cnpj
-    cross join lateral (select m.mes >= date_trunc('month', r.desde at time zone 'America/Fortaleza')::date - interval '1 month' or n.ultima >= r.desde as todo) x
+    cross join lateral (select m.mes >= date_trunc('month', r.desde at time zone 'America/Fortaleza')::date - interval '1 month' or coalesce(n.ultima >= r.desde, false) as todo) x
     cross join lateral (select case when not x.todo then d.ies end as ies) a
    where x.todo or d.ies is not null;
 $$;
@@ -443,11 +443,12 @@ begin
       cross join unnest(public.xml_tipos_expandidos(n.tipos)) s(servico) where t.id = p_tarefa), '[]'::jsonb),
     'versao', coalesce((select m.versao from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), 0),
     'acervo_atf', coalesce((select m.acervo_atf from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), false),
-    'cnpj', case when v_pasta.ie ~ '^[0-9]{14}$' then v_pasta.ie else coalesce((select e.cnpj from public.xml_empresas e where e.org_id = p_org and e.ie = v_pasta.ie), '') end,
     'em_outra', case when extract(day from p_competencia) = 1 and exists (select 1 from public.xml_publicacoes a where a.pasta_id = v_pasta.id and a.competencia = p_competencia
         and a.estado = 'publicada' and a.servico like 'mon\_%') then coalesce((select jsonb_object_agg(o.chave, o.nome) from public.xml_notas_em_outra(p_org, p_competencia, v_pasta.id) o), '{}'::jsonb) else '{}'::jsonb end,
-    'canceladas', case when extract(day from p_competencia) = 1 then coalesce((select jsonb_object_agg(c.chave, to_jsonb(c) - 'chave')
-      from public.xml_notas_canceladas(p_org, p_competencia) c), '{}'::jsonb) else '{}'::jsonb end,
+    'canceladas', case when extract(day from p_competencia) = 1 then coalesce((select jsonb_object_agg(c.chave, jsonb_build_object('valor', c.valor, 'copia', r.copia))
+      from public.xml_notas_canceladas(p_org, p_competencia) c left join (  -- a cópia que saiu da pasta: está na lixeira do Drive, e pode ser a única
+        select distinct on (a.nome) a.nome, jsonb_build_object('drive_id', a.drive_id, 'md5', a.md5, 'caminho', a.caminho) as copia from public.xml_publicacoes a
+         where a.pasta_id = v_pasta.id and a.competencia = p_competencia and a.estado in ('retirar', 'retirada') order by a.nome, a.ordem desc) r on r.nome = c.chave || '.xml'), '{}'::jsonb) else '{}'::jsonb end,
     'ausentes', coalesce((select m.ausentes from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
     'avisos', coalesce((select m.avisos from public.xml_pasta_meses m where m.pasta_id = v_pasta.id and m.competencia = p_competencia), '{}'::jsonb),
     -- a primeira entrega do mês leva o que o acervo já tinha, menos o que só veio em pedido cancelado ou excluído

@@ -563,7 +563,20 @@ def test_o_defeito_de_um_mes_nao_para_os_outros(m):
     pasta = next(m.lab.raiz.rglob("102026"))
     (pasta.parent / "2026-10").mkdir()  # duas pastas do mesmo mês: o armazenamento recusa
     m.passar()
-    assert m.lab.notas() == Counter("1")
+    assert m.lab.notas() == Counter("1") and m.pendencias() == {"falhou": 1}
+    (pasta.parent / "2026-10").rmdir()
+    m.passar()
+    assert m.lab.notas() == Counter("1") and m.pendencias() == {} and len(m.anotadas()) == 2
+
+
+def test_mes_que_falha_antes_de_comecar_nao_apaga_o_que_ja_estava_dito(m):
+    m.salvar(rec(1), rec(2))
+    next(m.lab.raiz.rglob(f"{ch(2)}.xml")).unlink()
+    m.passar()
+    pasta = next(m.lab.raiz.rglob("092026"))
+    (pasta.parent / "2026-09").mkdir()
+    m.novo_robo()
+    assert m.pendencias() == {"sem_arquivo": 1, "falhou": 1}
 
 
 def test_nota_cancelada_no_meio_do_calculo_nao_entra(m):
@@ -622,6 +635,7 @@ def test_defeito_na_retirada_de_um_mes_nao_para_a_entrega_do_escritorio(m, monke
     m.salvar(rec(2))
     m.passar()
     assert m.lab.notas() == Counter("12")
+    assert m.pendencias() == {"falhou": 1}
     quebra = {"xml_monitor_retirar_meses"}
     m.salvar(rec(3))
     m.passar()
@@ -639,15 +653,17 @@ def test_nota_baixada_por_outra_empresa_do_escritorio_chega_a_quem_comprou(m):
 
 
 def test_defeito_no_drive_no_fim_do_mes_nao_esconde_o_que_nao_foi(m, monkeypatch):
-    m.salvar(rec(1), rec(2), pdf=True)
+    m.salvar(rec(1), rec(2), rec(3), pdf=True)
     next(m.lab.raiz.rglob(f"{ch(2)}.xml")).unlink()
     original = m.entrega._consulta
     monkeypatch.setattr(m.entrega, "_consulta", lambda *a, **k: 1 / 0)
-    m.passar(3)
-    assert m.lab.notas() == Counter("1") and m.pendencias() == {"sem_arquivo": 1, "falhou": 1}
+    m.passar()
+    assert m.lab.notas() == Counter("13") and m.pendencias() == {"sem_arquivo": 1, "falhou": 1}, "as que entraram não contam"
+    m.passar(2)
+    assert m.pendencias() == {"sem_arquivo": 1, "falhou": 1}
     monkeypatch.setattr(m.entrega, "_consulta", original)
     m.passar()
-    assert m.pendencias() == {"sem_arquivo": 1} and list(m.consulta()) == [f"{ch(1)}.pdf"]
+    assert m.pendencias() == {"sem_arquivo": 1} and sorted(m.consulta()) == [f"{ch(1)}.pdf", f"{ch(3)}.pdf"]
 
 
 def test_a_vez_acaba_no_meio_da_carga_e_o_que_nao_vai_ja_esta_dito(m, monkeypatch):
@@ -761,7 +777,8 @@ def test_o_que_chega_depois_a_canceladas_entra_e_o_que_faltava_e_procurado_de_no
     m.passar()
     caminho = next(m.lab.raiz.rglob(f"{ch(1)}.xml"))
     caminho.unlink()
-    m.lab.antes["baixar"] = lambda: m.lab.real.f.pop(m.lab.real.achar(f"{ch(1)}.xml"))  # sumiu do Drive também
+    id_ = m.lab.real.achar(f"{ch(1)}.xml")
+    m.lab.antes["baixar"] = lambda: m.lab.real.f.pop(id_)  # sumiu do Drive também
     m.cancelar(1)
     m.passar()
     m.lab.antes.clear()
@@ -826,10 +843,10 @@ def test_retirada_que_falhou_e_tentada_de_novo_mesmo_sem_nada_mudar(m, monkeypat
     original = m.entrega._retirar
     monkeypatch.setattr(m.entrega, "_retirar", lambda *a: 1 / 0)
     m.passar(2)
-    assert m.lab.notas() == Counter("12")
+    assert m.lab.notas() == Counter("12") and m.lab.sql("select origem||cnpj||motivo||exemplos::text from xml_monitor_pendencias") == f"retiradafalhou{{{IE}}}"
     monkeypatch.setattr(m.entrega, "_retirar", original)
     m.passar()
-    assert m.lab.notas() == Counter("2")
+    assert m.lab.notas() == Counter("2") and m.pendencias() == {}
 
 
 def test_arquivo_com_outra_nota_dentro_nao_vai(m):
@@ -848,7 +865,8 @@ def test_xml_de_outro_escritorio_nunca_e_usado(m):
     m.lab.entregar((f"{ch(2)}.xml", rec(2)), servico="nfe_entrada")
     [arq] = [a for a in m.lab.raiz.rglob(f"{ch(2)}.xml") if "sefaz_pb" in str(a)]
     arq.unlink()
-    m.lab.antes["baixar"] = lambda: m.lab.real.f.pop(m.lab.real.achar(f"{ch(2)}.xml"))
+    id_ = m.lab.real.achar(f"{ch(2)}.xml")
+    m.lab.antes["baixar"] = lambda: m.lab.real.f.pop(id_)
     m.registrar(ch(2), situacao="cancelada")
     m.passar(2)
     assert not m.lab.visivel() and not m.consulta() and m.pendencias() == {"sem_arquivo": 1} and ch(2) in m.aviso()
@@ -861,3 +879,107 @@ def test_carta_de_correcao_de_cancelada_que_ficou_num_zip_nao_vai(m):
     m.evento(1, cce(1))
     m.passar(2)
     assert list(m.lab.visivel()) == ["a.zip"] and "recusada" not in m.pendencias()
+
+
+def _so_no_drive(m, *notas):
+    """O servidor perdeu o original (a retenção de 60 dias, por exemplo)."""
+    for n in notas:
+        for a in list(m.lab.raiz.rglob(f"{ch(n)}.xml")):
+            a.unlink()
+
+
+def _cortar_depois_da_decisao(m):
+    """Chega um pedido do escritório assim que a pasta muda."""
+    m.entrega.ha_pedido = lambda: "xml_pasta_decidir_monitor" in m.lab.vigia.nomes[antes:]
+    antes = len(m.lab.vigia.nomes)
+    m.passar()
+    assert "xml_pasta_decidir_monitor" in m.lab.vigia.nomes[antes:]
+    m.entrega.ha_pedido = lambda: False
+
+
+def test_cancelada_que_so_existia_no_drive_vai_para_canceladas_mesmo_com_corte(m):
+    m.salvar(rec(1), rec(2))
+    m.passar()
+    _so_no_drive(m, 1)
+    m.cancelar(1)
+    _cortar_depois_da_decisao(m)
+    assert not m.consulta()
+    m.novo_robo()
+    assert m.lab.notas() == Counter("2") and m.consulta() == {f"Canceladas/{ch(1)}.xml": rec(1)}
+    quieto(m)
+
+
+def test_cancelada_que_o_pedido_do_atf_tirou_e_que_so_existia_no_drive_vai_para_canceladas(m):
+    m.salvar(rec(1), rec(2))
+    m.passar()
+    _so_no_drive(m, 1)
+    m.cancelar(1)
+    m.lab.entregar((f"{ch(3)}.xml", rec(3)), servico="nfe_entrada")
+    assert m.lab.notas() == Counter("23")
+    m.passar()
+    assert m.consulta() == {f"Canceladas/{ch(1)}.xml": rec(1)}
+
+
+def test_o_drive_que_nao_entrega_a_copia_nao_segura_a_cancelada_na_pasta(m, monkeypatch):
+    m.salvar(rec(1), rec(2), rec(3))
+    m.passar()
+    _so_no_drive(m, 1)
+    m.cancelar(1, 2)
+
+    def recusa(_):
+        raise OSError("GET: o Drive respondeu 403.")
+    with monkeypatch.context() as c:
+        c.setattr(m.lab.real, "baixar", recusa)
+        m.passar(2)
+    assert m.lab.notas() == Counter("3") and list(m.consulta()) == [f"Canceladas/{ch(2)}.xml"] and m.pendencias() == {"falhou": 1} and ch(1) in m.aviso()
+    m.passar()
+    assert sorted(m.consulta()) == [f"Canceladas/{ch(1)}.xml", f"Canceladas/{ch(2)}.xml"] and m.pendencias() == {}
+    quieto(m)
+
+
+def test_copia_mexida_pelo_escritorio_nao_passa_por_original(m):
+    m.salvar(rec(1), rec(2))
+    m.passar()
+    _so_no_drive(m, 1)
+    m.lab.real.atualizar(m.lab.real.achar(f"{ch(1)}.xml"), b"<mexido/>")
+    m.cancelar(1)
+    m.passar(2)
+    assert not m.consulta() and ch(1) in m.aviso()
+    baixou = m.lab.vigia.nomes.count("baixar")
+    m.evento(1, cce(1, "110111"), "110111")
+    m.lab.entregar((f"{ch(3)}.xml", rec(3)), servico="nfe_entrada")
+    m.passar(2)
+    assert list(m.consulta()) == [f"Canceladas/{ch(1)}-110111-1.xml"] and m.lab.vigia.nomes.count("baixar") == baixou, "no Drive se procura uma vez"
+
+
+def test_danfe_baixado_por_outra_empresa_nao_se_perde_se_a_passada_para_no_meio(m):
+    m.salvar(rec(1), cnpj=TERCEIRO, pdf=True)
+    m.registrar(ch(1), CNPJ)
+    _cortar_depois_da_decisao(m)
+    assert m.anotadas() and not m.consulta()
+    m.novo_robo()
+    assert m.consulta() == {f"{ch(1)}.pdf": b"%PDF 000000001"}
+    m.apagar(f"{ch(1)}.xml")
+    next(m.lab.raiz.rglob(f"{ch(1)}.xml")).write_bytes(rec(1) + b"\n")
+    quieto(m)
+    assert not m.lab.visivel(), "o XML da outra empresa não traz de volta o que o escritório apagou"
+
+
+def test_cancelada_que_o_atf_mandou_em_duas_versoes_vai_para_canceladas(m):
+    m.registrar(ch(1), situacao="cancelada")
+    m.lab.entregar(("a.zip", zipar(rec(1), rec(1, valor=300.0), rec(2))), servico="nfe_entrada")
+    m.passar(2)
+    assert m.lab.notas() == Counter("2") and m.consulta() == {f"Canceladas/{ch(1)}.xml": rec(1)}
+    quieto(m)
+
+
+def test_o_aviso_da_cancelada_diz_o_que_fazer_na_emitida_e_na_recebida(m):
+    """PO-78-50."""
+    m.lab.entregar((f"{ch(1, CNPJ)}.xml", rec(1, CNPJ, TERCEIRO)))
+    m.lab.entregar((f"{ch(2)}.xml", rec(2)), servico="nfe_entrada")
+    m.registrar(ch(1, CNPJ), TERCEIRO, "cancelada")
+    m.cancelar(2)
+    m.passar(2)
+    emitidas, recebidas = m.aviso().split("NOTAS CANCELADAS RECEBIDAS")
+    assert "Lance a nota como cancelada, sem valores. Se já importou, corrija o lançamento." in emitidas
+    assert "Não importe. Se já importou, exclua o lançamento da entrada e o crédito do imposto." in recebidas

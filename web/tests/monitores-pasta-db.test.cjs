@@ -186,7 +186,7 @@ test("PO-78-43: a cancelada sai da pasta e não volta, nem pelo ZIP do ATF; a do
   await assert.rejects(monitor([{ id: l["2.xml"].id }, { id: l["atf.zip"].id }, { sai: l["1.xml"].id, motivo: "cancelada" }], []), /já entregue/, "ela ainda vale");
   await nota("nfe_recebidas", 1, { situacao: "cancelada" });
   await nota("nfe_recebidas", 3, { situacao: "cancelada" });
-  assert.deepEqual((await ler()).canceladas[chave(1)], { origem: "nfe_recebidas", numero: "1", serie: "1", valor: 10.5 });
+  assert.deepEqual((await ler()).canceladas[chave(1)], { valor: 10.5, copia: null });
   assert.equal(await monitor([{ id: l["2.xml"].id }, { id: l["atf.zip"].id }, { sai: l["1.xml"].id, motivo: "cancelada" }], []), true);
   await convergir();
   assert.deepEqual(await naPasta(), [2, 3, 4], "o ZIP do ATF que já estava lá não é alterado (PO-78-22)");
@@ -443,11 +443,24 @@ test("as canceladas são do escritório e do mês, nas três origens", async () 
     await nota(o, 30 + i, { situacao: "cancelada", org: B });
     await nota(o, 40 + i, { situacao: "cancelada", chave: chave(40 + i, "2610") });
   }
-  assert.deepEqual(Object.entries((await ler()).canceladas).map(([c, v]) => [Number(c.slice(25, 34)), v.origem]).sort(), ORIGENS.map((o, i) => [20 + i, o]));
+  assert.deepEqual(Object.entries((await ler()).canceladas).map(([c]) => Number(c.slice(25, 34))).sort(), [20, 21, 22]);
   await forcar(A, TODAS, Object.fromEntries(ORIGENS.map((o) => [o, "2026-12-01T01:30:00Z"])));
   await db.exec(`delete from xml_nfe_notas where org_id='${A}'; delete from xml_nfe_notas_empresas where org_id='${A}'; delete from xml_nfe_emit_notas where org_id='${A}'; delete from xml_nfce_notas where org_id='${A}'`);
   for (const [i, o] of ORIGENS.entries()) await nota(o, 50 + i, { org: B });
   assert.deepEqual(await mesesDe(), [], "nota de outro escritório não abre mês");
+});
+
+test("a cópia da cancelada é a última que saiu desta pasta e deste mês", async () => {
+  await nota("nfe_recebidas", 1, { situacao: "cancelada" });
+  const outra = "00000000-0000-4000-8000-0000000000fc";
+  await db.exec(`insert into xml_pastas_entrega(id,org_id,ie,codigo,apelido) values('${outra}','${B}','160100099','9','De B')`);
+  const saiu = (pasta, mes, drive, estado) => db.exec(`insert into xml_pasta_meses(pasta_id,competencia,versao) values('${pasta}','${mes}',1) on conflict do nothing;
+    insert into xml_publicacoes(pasta_id,competencia,subpasta,nome,servico,origem,caminho,solto,md5,tamanho,itens,drive_id,estado,retirada_em) values('${pasta}','${mes}','','${chave(1)}.xml','mon_recebidas','${hex(64, "a")}','x',true,'${hex(32, "a")}',1,'[{"id":"nota:${chave(1)}"}]','${drive}','${estado}',case when '${estado}'='retirada' then now() end)`);
+  const copia = async () => (await ler()).canceladas[chave(1)].copia?.drive_id;
+  await saiu(outra, MES, "de-b", "retirada"); await saiu(PASTA, "2026-10-01", "outro-mes", "retirada");
+  assert.equal(await copia(), undefined);
+  await saiu(PASTA, MES, "velha", "retirada"); await saiu(PASTA, MES, "nova", "retirar"); await saiu(outra, MES, "de-b2", "retirada");
+  assert.equal(await copia(), "nova");
 });
 
 test("a decisão do monitor espera a anterior chegar ao Drive", async () => {
@@ -530,6 +543,8 @@ test("o mês antigo pedido no ATF abre só para a inscrição pedida e só com p
   assert.deepEqual(await abertos(), [["nfe_recebidas", [IE]]], "a mesma inscrição noutro escritório não abre mês aqui");
   await db.exec(`delete from xml_empresas where org_id='${B}' and ie='${IE}'`);
   await terminou("tipos='{nfe_saida,nfce}'"); assert.deepEqual(await abertos(), [["nfce_monitor", [IE]], ["nfe_emitidas", [IE]]]);
+  await terminou("tipos='{nfe_entrada}'"); await nota("nfe_recebidas", 1, { pronta: false });
+  assert.deepEqual(await abertos(), [["nfe_recebidas", [IE]]], "só com resumo, continua só para a inscrição pedida");
   await nota("nfe_recebidas", 2, { em: "2027-02-12T00:00:00Z" });
   await terminou("tipos='{nfe_entrada}'"); assert.deepEqual(await abertos(), [["nfe_recebidas", null]], "nota nova abre o mês inteiro");
 });

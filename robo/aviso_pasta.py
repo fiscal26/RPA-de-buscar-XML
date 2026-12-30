@@ -32,14 +32,15 @@ def texto(empresa: str, competencia: str, conferencias: Mapping[str, bool], avis
             blocos.append("\n".join((titulo, explicacao, *(f"- {linha}" for linha in linhas))))
     onde = (f"O XML fica em Consulta Monitor Fiscal/{empresa}/{competencia[5:7]}{competencia[:4]}/Canceladas. Se ele não estiver lá, é porque o sistema não o "
             "encontrou.")
-    bloco("NOTAS CANCELADAS EMITIDAS POR ESTA EMPRESA", f"Foram canceladas depois de autorizadas e não estão mais nesta pasta. {onde} Lance o "
-          "cancelamento na Domínio. Se a nota já foi importada, corrija o lançamento.",
+    bloco("NOTAS CANCELADAS EMITIDAS POR ESTA EMPRESA", f"Foram canceladas depois de autorizadas e não estão mais nesta pasta. {onde} Lance a "
+          "nota como cancelada, sem valores. Se já importou, corrija o lançamento.",
           (_cancelada(c) for c in canceladas if c["propria"] and not c["no_zip"]))
-    bloco("NOTAS CANCELADAS RECEBIDAS POR ESTA EMPRESA", f"O emitente cancelou estas notas, e elas não estão mais nesta pasta. {onde} Se a nota já foi "
-          "importada, corrija o lançamento na Domínio.", (_cancelada(c) for c in canceladas if not c["propria"] and not c["no_zip"]))
+    bloco("NOTAS CANCELADAS RECEBIDAS POR ESTA EMPRESA", f"O emitente cancelou estas notas, e elas não estão mais nesta pasta. {onde} Não importe. "
+          "Se já importou, exclua o lançamento da entrada e o crédito do imposto.", (_cancelada(c) for c in canceladas if not c["propria"] and not c["no_zip"]))
     bloco("NOTAS CANCELADAS DENTRO DE UM ZIP JÁ ENTREGUE", "O ZIP não é alterado depois de entregue. Quem importar o ZIP vai lançar estas notas "
-          f"como válidas: corrija o lançamento na Domínio. {onde}",
-          (f"{_cancelada(c)}{', emitida por esta empresa' if c['propria'] else ''}" for c in canceladas if c["no_zip"]))
+          "como válidas. Nas recebidas, exclua o lançamento da entrada e o crédito do imposto. Nas emitidas, corrija o lançamento: a nota fica como "
+          f"cancelada, sem valores. {onde}",
+          (f"{_cancelada(c)}, {'emitida' if c['propria'] else 'recebida'} por esta empresa" for c in canceladas if c["no_zip"]))
     bloco("NOTAS QUE ESTÃO NA PASTA DE OUTRA INSCRIÇÃO", "São de outra inscrição estadual do mesmo CNPJ e saíram desta pasta.",
           (f"chave {chave}: pasta {pasta}" for chave, pasta in (outra or {}).items()))
     for entregue, situacao in ((False, "Nenhuma das versões foi colocada nesta pasta."),
