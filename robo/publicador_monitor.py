@@ -1,7 +1,7 @@
 """Spec 03, etapa 7c: as notas dos monitores na pasta que a Domínio importa, com o mesmo publicador, banco e Drive do ATF.
 
 Não há pedido: a cada passada compara-se o que o monitor salvou com o que o banco diz que já foi tratado, e vai o que falta, em lotes
-pequenos e depois de tudo o que o escritório pediu. O que ele apagou não volta (PO-78-29). Nota cancelada sai da pasta (PO-78-43), e o que
+pequenos e depois de tudo o que o escritório pediu. O que ele apagou só volta se ele pedir o mês (PO-78-29 e 45). Nota cancelada sai da pasta (PO-78-43), e o que
 não pôde ir fica registrado com o motivo."""
 from __future__ import annotations
 
@@ -10,8 +10,9 @@ import math
 import re
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from itertools import batched
 from pathlib import Path
 
@@ -138,6 +139,8 @@ class EntregaMonitor:
                     self._registrar(f"Monitor {linha['origem']} de {linha['cnpj']} em {linha['competencia'][:7]}", erro)
                     if not (isinstance(erro, Pendente) and erro.motivo == "ocupado"):
                         self._dizer((org, linha["origem"], linha["cnpj"], linha["competencia"][:7]), reserva, linha["competencia"], {"falhou": [""]}, fim=False)
+                        if (pedido := linha.get("pedido")) and pedido["vencido"]:
+                            self._fechar(org, reserva, pedido, {"falhou": [""]})
 
     def _retirar_do_mes(self, org: str, reserva: str, competencia: str) -> list[str]:
         """As pastas em que não deu: a cancelada continua à vista da Domínio, e a LotiVisse precisa saber."""
@@ -200,7 +203,7 @@ class EntregaMonitor:
                     parados["fora_da_tabela"].append(chave)
         por_pasta = self._repartir(org, linha["origem"], cnpj, devidos, salvos, linha["ies"], parados)
         self._dizer(k, reserva, linha["competencia"], parados, fim=False)  # a carga de um mês grande leva horas
-        falhou = None
+        falhou, pedido = None, linha.get("pedido")
         for ie in sorted({*d["pastas"], *por_pasta} & {*(linha["ies"] or (*d["pastas"], *por_pasta))}):
             pasta = None
             try:
@@ -210,6 +213,8 @@ class EntregaMonitor:
                 avulsas = [s for s in avulsas if s not in cartas]
                 esperar |= self._entregar(pasta, linha["origem"], cnpj, [*por_pasta.get(ie, []), *cartas], parados)
                 self._consulta(pasta, danfes)
+                if pedido:
+                    self._devolver(pasta, linha, d, salvos)
             except Exception as erro:
                 self._continuar()
                 if isinstance(erro, Pendente) and erro.motivo == "ocupado":
@@ -219,6 +224,8 @@ class EntregaMonitor:
                 parados["falhou"] += [chave_de(s.item) for s in por_pasta.get(ie, []) if s.item not in entraram] or [""]
                 falhou = erro
         self._dizer(k, reserva, linha["competencia"], parados, fim=True)
+        if pedido and (not falhou or pedido["vencido"]):  # a falha costuma passar: o pedido espera um dia por ela
+            self._fechar(org, reserva, pedido, parados)
         if not falhou:
             self._feitos[k] = (linha["carimbo"], disco, agora + REVER if self._pendencias[k] or esperar or avulsas else math.inf)
 
@@ -436,6 +443,82 @@ class EntregaMonitor:
             mes.ler()
             self.p._convergir(mes)
         return gravou
+
+    # ------------------------------------------------------------------------------------------------ "Entregar este mês" (PO-78-45)
+    def _fechar(self, org: str, reserva: str, pedido: dict, parados: dict[str, list[str]]) -> None:
+        if not self.p.banco.rpc("xml_monitor_pedido_fechar", p_org=org, p_reserva=reserva, p_pedido=pedido["id"], p_pendentes=len({c for cs in parados.values() for c in cs})):
+            raise Pendente("ocupado")
+
+    def _devolver(self, mes: _Mes, linha: dict, d: dict, salvos: dict[str, _Salvo]) -> None:
+        """Traz de volta o que o escritório apagou do que este monitor entregou no mês, com o DANFE e o que está em Canceladas. Só o que foi publicado antes
+        do pedido: o que chegou depois, ele pode já ter importado e tirado. O que veio do ATF só se conta, porque volta com pedido do ATF."""
+        pedido, servico = linha["pedido"], ORIGENS[linha["origem"]].servico
+        feito, em = {"vistos": {}, "no_atf": 0, "nao_voltaram": 0} | pedido["andamento"], datetime.fromisoformat(pedido["em"])
+        for lugar in (mes, self._abrir(mes.org, mes.reserva, mes.ie, f"{mes.competencia[:7]}-{DIA_MONITOR}")):
+            onde = f"{mes.ie}:{lugar.competencia}"
+
+            def desta(a: dict, lugar: _Mes = lugar) -> int:
+                """Quantas notas do arquivo são deste monitor."""
+                chaves = {re.sub(r".*?([0-9]{44}).*", r"\1", i["id"]) for i in a["itens"]}
+                return len(chaves) if a["servico"] == servico else 1 if a["texto"] is not None and lugar is mes else len(chaves & d["notas"].keys())
+            linhas = [a for a in lugar.no_estado("publicada") if a["ordem"] > feito["vistos"].get(onde, 0) and datetime.fromisoformat(a["publicada_em"]) < em and desta(a)]
+            for lote in batched(self.p.fora_do_lugar(lugar, linhas) if linhas else (), LOTE):
+                self._continuar()
+                apagados = [a for a in lote if self.p.sumiu(lugar, a)]
+                do_atf = [a for a in apagados if a["texto"] is None and not a["servico"].startswith("mon_")]
+                feito["no_atf"] += sum(map(desta, do_atf))
+                feito["nao_voltaram"] += self._voltar(lugar, [a for a in apagados if a not in do_atf], linha, d, salvos)
+                feito["vistos"][onde] = lote[-1]["ordem"]
+                if not lugar.rpc("xml_monitor_pedido_andar", p_pedido=pedido["id"], p_andamento=feito):
+                    raise Pendente("ocupado")
+
+    def _voltar(self, mes: _Mes, apagados: Sequence[dict], linha: dict, d: dict, salvos: dict[str, _Salvo]) -> int:
+        """Quantos não voltaram. Como na entrega, um arquivo ruim não barra os outros."""
+        tem = [a for a in apagados if a["texto"] is not None or self._com_original(mes, a, salvos)]
+        if not tem:
+            return len(apagados)
+        ids, itens = {a["id"] for a in tem}, []
+        try:
+            for _ in range(3):
+                if mes.competencia.endswith("-01"):
+                    decisao = self.p.calcular(mes, [], monitor=True, voltam=ids)
+                    itens = [{"origem": linha["origem"], "cnpj": linha["cnpj"], "item": i["id"], "md5": d["itens"].get(i["id"], x["md5"]), "destino": "pasta"}
+                             for x in decisao["p_arquivos"] if x.get("servico") == ORIGENS[linha["origem"]].servico for i in x["itens"]]
+                else:
+                    decisao = self._da_consulta(mes, [Documento(a["itens"][0]["id"], a["subpasta"], a["nome"], a["servico"], a["caminho"],
+                                                                self.p.original(mes, a)) for a in tem], {}, mes.d["avisos"])
+                if self._gravar(mes, decisao, itens):
+                    return len(apagados) - len(tem)
+            raise _Recusada("o banco recusou a devolução")
+        except (Pendente, OSError):
+            raise
+        except Exception as erro:
+            mes.ler()  # se foi o banco que caiu, falha de novo aqui
+            if len(tem) == 1:
+                log.warning("O arquivo %s não voltou para a pasta de %s: %s", tem[0]["nome"], mes.ie, erro, exc_info=not isinstance(erro, _Recusada))
+                return len(apagados)
+            faltam = len(apagados) - len(tem)
+            for metade in (tem[:len(tem) // 2], tem[len(tem) // 2:]):
+                self._continuar()
+                faltam += self._voltar(mes, metade, linha, d, salvos)
+            return faltam
+
+    def _com_original(self, mes: _Mes, a: dict, salvos: dict[str, _Salvo]) -> bool:
+        """O arquivo que foi à pasta ainda existe, no servidor ou na lixeira do Drive. Senão, serve o que o monitor tem hoje da mesma nota."""
+        try:
+            return bool(self.p.original(mes, a))
+        except Pendente:
+            if not (s := salvos.get(a["itens"][0]["id"])):
+                return False
+        caminho = s.caminho.relative_to(self.p.raiz).as_posix()
+        try:
+            lido = selecao.ler(dados := s.caminho.read_bytes(), s.caminho.name, a["servico"], mes.competencia[:7], lambda info: True)
+        except (selecao.Ilegivel, FileNotFoundError):
+            return False
+        if {*lido.itens} != {s.item} or selecao.comparar(selecao.do_banco(a["itens"][0]), lido.itens[s.item], None) not in ("igual", "melhor"):
+            return False
+        a |= {"origem": lido.sha256, "caminho": caminho, "md5": _md5(dados), "itens": [lido.itens[s.item].para_banco()]}  # a decisão parte daqui
+        return True
 
     # ------------------------------------------------------------------------------------------------ canceladas e consulta
     def _retirar(self, org: str, reserva: str, ie: str, competencia: str) -> None:

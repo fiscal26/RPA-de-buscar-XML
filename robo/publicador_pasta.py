@@ -338,6 +338,9 @@ class PublicadorPasta:
                     return dados
         return None
 
+    def original(self, mes: _Mes, a: dict) -> bytes:
+        return self._original(mes, a["caminho"], a["origem"])
+
     def _original(self, mes: _Mes, caminho: str, sha256: str) -> bytes:
         """Do acervo ou, se ele já não tem, do próprio arquivo publicado."""
         if (dados := self._do_acervo(mes.org, caminho, sha256)) is not None:
@@ -462,17 +465,17 @@ class PublicadorPasta:
 
     def calcular(self, mes: _Mes, lidos: list[tuple[Lido, str]], documentos: Sequence[Documento] = (), avisos: dict | None = None,
                  incompletos: Collection[str] = (), copias: Sequence[tuple[Lido, str]] = (), tentativa: str | None = None,
-                 monitor: bool = False, resolvidas: Collection[str] = ()) -> dict | None:
-        """`resolvidas`: notas do aviso que a pasta já tem na versão nova."""
+                 monitor: bool = False, resolvidas: Collection[str] = (), voltam: Collection[str] = ()) -> dict | None:
+        """`resolvidas`: notas do aviso que a pasta já tem na versão nova. `voltam`: no monitor, os arquivos que o escritório apagou e pediu de novo."""
         try:
-            return self._calcular(mes, lidos, documentos, avisos or {}, incompletos, copias, tentativa, monitor, resolvidas)
+            return self._calcular(mes, lidos, documentos, avisos or {}, incompletos, copias, tentativa, monitor, resolvidas, voltam)
         except BaseException:  # nada foi decidido: os bytes já separados não servem a ninguém
             shutil.rmtree(self._separados(mes), ignore_errors=True)
             raise
 
     def _calcular(self, mes: _Mes, lidos: list[tuple[Lido, str]], documentos: Sequence[Documento], avisos: dict,
                   incompletos: Collection[str], copias: Sequence[tuple[Lido, str]], tentativa: str | None, monitor: bool,
-                  resolvidas: Collection[str]) -> dict | None:
+                  resolvidas: Collection[str], voltam: Collection[str]) -> dict | None:
         """A decisão no formato do banco. São três: de um pedido (com `tentativa`), em que volta o que o escritório apagou; do `monitor`, em que
         só vai o que é novo; e o recálculo da escolha da LotiVisse. Nulo: nada muda. O recálculo é gravado sempre: é ele que dá as escolhas
         por aplicadas."""
@@ -491,7 +494,7 @@ class PublicadorPasta:
         docs = {a["itens"][0]["id"]: a for a in publicadas if a["itens"][0]["id"].startswith("doc:")}
         abertas = {i: c for i, c in mes.conferencias().items() if not fora(i)}
         versoes = {(i, v["versao"]): v for i, c in mes.d["conferencias"].items() for v in c["versoes"]}
-        publicados, apagados, sem_original = tuple(atuais), set(), []
+        publicados, apagados, sem_original = tuple(atuais), {*voltam}, []
         if monitor:  # a nota que espera a LotiVisse não entra por outro caminho
             esperam = {i for i, c in abertas.items() if c.vale is None} - {i.id for p in publicados for i in p.itens}
             lidos = [(selecao.segurar(lido, esperam), caminho) for lido, caminho in lidos]
@@ -818,12 +821,19 @@ class PublicadorPasta:
 
     def _apagados(self, mes: _Mes, linhas: list[dict]) -> set[str]:
         """Dos arquivos deste pedido, os que o escritório apagou. Movido ou renomeado continua entregue."""
+        return {a["id"] for a in self.fora_do_lugar(mes, linhas) if self.sumiu(mes, a)}
+
+    def fora_do_lugar(self, mes: _Mes, linhas: list[dict]) -> list[dict]:
+        """Os arquivos que não estão na pasta em que foram postos: apagados, movidos, ou com a pasta inteira apagada. Custa uma listagem."""
         presentes = set()
         for subpasta in {a["subpasta"] for a in linhas}:
             pasta = mes.d["pastas"].get(PurePosixPath(self._caminho(mes), subpasta).as_posix())
             if pasta and not self._sumiu(mes, self.drive.ver(pasta)):
                 presentes |= {f["id"] for f in self.drive.listar(pasta)}
-        return {a["id"] for a in linhas if a["drive_id"] not in presentes and self._sumiu(mes, self.drive.ver(a["drive_id"]))}
+        return [a for a in linhas if a["drive_id"] not in presentes]
+
+    def sumiu(self, mes: _Mes, a: dict) -> bool:
+        return self._sumiu(mes, self.drive.ver(a["drive_id"]))
 
     def _sumiu(self, mes: _Mes, visto: dict | None) -> bool:
         """Apagado para o escritório: não existe, está na lixeira ou saiu de baixo da pasta configurada. É o que acontece quando
