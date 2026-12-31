@@ -206,7 +206,7 @@ def test_cte_danificado_que_nao_da_para_refazer_sai_da_entrega_e_e_avisado(pasta
     render.falhar = {4}
     r = rodar()
     assert not arquivo.exists()
-    assert len(r["pdf_pendente"]) == 1 and r["pdf_refeitos"]
+    assert len(r["pdf_pendente"]) == 1 and r["pdf_refeitos"] == [] and arquivo.name in r["pdf_retirados"][0]  # só saiu: não foi refeito
     texto = (tipo / arquivos.AVISO_DO_SISTEMA).read_text(encoding="utf-8-sig")
     assert "Não foi possível gerar o PDF destes CT-e" in texto
     render.falhar = set()  # renderizador de volta: o PDF volta e o aviso de falha some

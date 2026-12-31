@@ -7,6 +7,7 @@ const { pgcrypto } = require("@electric-sql/pglite/contrib/pgcrypto");
 
 const ORG = "00000000-0000-4000-8000-000000000001", ID = "00000000-0000-4000-8000-0000000000a1", CNPJ = "11222333000181", DONO = "00000000-0000-4000-8000-0000000000d1";
 const MIGRACAO = fs.readFileSync(require.resolve("../supabase/migrations/20261231150000_reconsulta_termina.sql"), "utf8");
+const LIMITE = fs.readFileSync(require.resolve("../supabase/migrations/20261231190000_reconsulta_sem_resposta.sql"), "utf8");
 const SCHEMA = fs.readFileSync(require.resolve("../supabase/schema.sql"), "utf8");
 const MONITORES = [["NFC-e", "xml_nfce", "65"], ["NF-e emitidas", "xml_nfe_emit", "55"]];
 let db;
@@ -19,13 +20,14 @@ before(async () => {
     create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('t.uid', true),'')::uuid$$;`);
   await db.exec(SCHEMA);
   await db.exec(MIGRACAO);
+  await db.exec(LIMITE);
   await db.exec(`insert into auth.users values('${DONO}'); insert into organizacoes(id,nome) values('${ORG}','A');
     insert into perfis(id,papel) values('${DONO}','admin') on conflict (id) do update set papel='admin';
     insert into xml_nfse_certificados(org_id,cnpj,nome,pfx_cifrado,senha_cifrada) values ('${ORG}','${CNPJ}','M','v2:p','v1:s')`);
 });
 after(() => db.close());
 
-test("o schema traz a migração", () => assert.ok(SCHEMA.includes(MIGRACAO)));
+test("o schema traz a migração", () => assert.ok(SCHEMA.includes(MIGRACAO) && SCHEMA.includes(LIMITE)));
 
 test("o mês anterior é conferido a partir do dia 3, no horário de Fortaleza", async () => {
   const desde = async (agora) => (await linhas("select xml_conferir_desde($1) d", [agora]))[0].d?.toISOString() ?? null;
@@ -68,6 +70,31 @@ for (const [nome, t, modelo] of MONITORES) {
       await concluir(l, [], true);
       await pedir();
       assert.equal((await pegar()).situacao.length, 400, "um pedido novo confere todas de novo");
+    });
+
+    await s.test("nota sem resposta da SEFAZ mantém o pedido, só com ela, e a terceira consulta completa o encerra", async () => {
+      const estado = async () => (await linhas(`select reconsultar, reconsulta_sem_resposta as vezes from ${t}_monitor`))[0];
+      const terminar = async (l, espera, status = "ok") => assert.notEqual((await linhas(`select ${t}_concluir($1,$2,'[]','[]',$3,'',$4,false) n`, [ID, l.tentativa_id, status, espera]))[0].n, null);
+      await notas(1, 5, await mes(0));
+      await pedir();
+      let l = await pegar();
+      await concluir(l, l.situacao.filter((x) => x.numero !== 3).map((x) => x.chave), false);
+      assert.deepEqual(await estado(), { reconsultar: true, vezes: 1 });
+      for (const [espera, status] of [[15, "ok"], [61, "erro"]]) { // lista que continua e SEFAZ fora do ar não gastam as três vezes
+        l = await pegar();
+        assert.deepEqual(l.situacao.map((x) => x.numero), [3], "só a que ficou sem resposta volta");
+        await terminar(l, espera, status);
+        assert.deepEqual(await estado(), { reconsultar: true, vezes: 1 });
+      }
+      await terminar(await pegar(), 0);
+      assert.deepEqual(await estado(), { reconsultar: true, vezes: 2 });
+      await terminar(await pegar(), 0);
+      assert.deepEqual(await estado(), { reconsultar: false, vezes: 0 });
+      await pedir();
+      l = await pegar();
+      assert.equal(l.situacao.length, 5, "o pedido novo começa do zero");
+      await concluir(l, l.situacao.map((x) => x.chave), true);
+      assert.deepEqual(await estado(), { reconsultar: false, vezes: 0 });
     });
 
     await s.test("pedir outra vez com o pedido em andamento não recomeça", async () => {

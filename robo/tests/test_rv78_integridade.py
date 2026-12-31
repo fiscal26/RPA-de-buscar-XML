@@ -432,8 +432,8 @@ def test_rv78_03_falha_total_vira_rodada_nao_concluida_com_motivo_de_pdf(tmp_pat
     _rodada(raiz, _lote(*(nfe_xml(n) for n in (1, 2))))
     r.falhar_todas = True
     resultado, _ = _rodada(raiz, _lote(*(nfe_xml(n) for n in (1, 2, 3))))
-    texto = (resultado.mensagem + " " + str(resultado.detalhes)).lower()
-    assert resultado.status != "concluido" or "pdf" in texto, "rodada concluída sem sinal de PDF faltando"
+    assert resultado.detalhes["nfe_saida"]["pdf"] == {"pendentes": 1, "chaves": [_chave(3)], "refeitos": []}
+    assert "PDF de 1 nota(s) ainda não foi gerado; os XML estão completos" in resultado.mensagem
 
 
 @pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo condicional

@@ -1,0 +1,234 @@
+"""Cenários da revisão humana de 11/12/2026 (PR 78, commit e410d07) que nenhum teste cobria exatamente. Dados fictícios."""
+import json
+from collections import Counter
+from datetime import date
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+
+import arquivos
+import nfce
+import nfe_emitidas
+import pdf_fiscal
+import test_nfce as tn
+import test_nfe_emitidas as te
+from test_rv78_integridade import (BASE_NFE, CTX, EMPRESA, Renderizador, _avisos, _chave, _lote, _observado, _pasta_tipo,  # noqa: F401
+                                   _pdfs, _rodar, pasta, raiz, render)
+from util import IE_EMPRESA, chave, cte, evento_cte
+
+EMITENTE = "22334455000199"
+agrupado = pytest.mark.usefixtures("agrupado_nfe_atf_ligado")  # PO-78-23: ramo desligado na V1
+
+
+def _zip(*xmls):
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as z:
+        for n, xml in enumerate(xmls):
+            z.writestr(f"{n}.xml", xml)
+    return buffer.getvalue()
+
+
+def _entregues(pasta_, tipo="*.pdf"):
+    return [p for p in Path(pasta_).rglob(tipo) if "_diagnostico" not in p.parts]
+
+
+# ------------------------------------------------------------------ cancelamento no acervo antigo: CT-e e evento que chega depois
+@pytest.mark.parametrize("evento_depois", [False, True])
+@pytest.mark.parametrize("na_raiz", [False, True])
+def test_cte_cancelado_no_acervo_antigo_nao_volta_ao_total_nem_ao_pdf(tmp_path_factory, monkeypatch, evento_depois, na_raiz):
+    monkeypatch.setattr(pdf_fiscal, "gerar", Renderizador())
+    empresa, nome = tmp_path_factory.mktemp("legado"), arquivos.TIPOS["cte_dest"]
+    antiga = empresa / "092026" if na_raiz else empresa / "092026" / f"{nome} - R$ 50,00"
+    antiga.mkdir(parents=True)
+    um, dois = (cte(EMITENTE, EMPRESA, n, ie_dest=IE_EMPRESA, valor=v) for n, v in ((1, 50), (2, 70)))
+    cancelamento = evento_cte(EMITENTE, chave(EMITENTE, "2609", "57", 1))
+    legado = _zip(um) if evento_depois else _zip(um, cancelamento)
+    (antiga / f"{nome} 2026-09.zip").write_bytes(legado)
+    lotes = [("novo.zip", _zip(um, dois)), *([("evento.zip", _zip(cancelamento))] if evento_depois else [])]
+    for _ in range(2):
+        r = arquivos.salvar_originais(lotes, empresa, arquivos.Alvo(IE_EMPRESA, EMPRESA, ["cte_dest"]), "cte_dest", "2026-09",
+                                      periodo=(date(2026, 9, 1), date(2026, 9, 30)))
+        assert (r["notas"], r["valor"]) == (1, 70.0)
+        assert {p.stem for p in _entregues(empresa)} == {chave(EMITENTE, "2609", "57", 2)}
+        assert any(z.read_bytes() == legado for z in empresa.rglob("*.zip")), "o ZIP antigo precisa continuar igual"
+
+
+# ------------------------------------------------------------------ composição exata do DANFE agrupado
+def _pdf_com_chaves(*numeros):
+    from fpdf import FPDF
+    pdf = FPDF()
+    pdf.set_font("Helvetica", size=8)
+    for n in numeros:
+        pdf.add_page()
+        c = _chave(n)
+        pdf.cell(0, 5, " ".join(c[i:i + 4] for i in range(0, 44, 4)) if n % 2 else c)  # impressa em grupos ou corrida
+    return bytes(pdf.output())
+
+
+def _registro_antigo(pasta_):
+    """Registro das versões anteriores: dentro de PDF/, sem hash das partes nem dos XML."""
+    atual = _pasta_tipo(pasta_) / arquivos.PASTA_ESTADO / arquivos.CONJUNTO_PDF
+    dados = {k: v for k, v in json.loads(atual.read_text(encoding="utf-8")).items() if k not in ("partes_sha256", "xml_sha256")}
+    atual.unlink()
+    (_pdfs(pasta_) / arquivos.CONJUNTO_PDF).write_text(json.dumps(dados), encoding="utf-8")
+
+
+@agrupado
+@pytest.mark.parametrize(("no_pdf", "vale"), [((1,), True), ((1, 2), False), ((1, 3), False), ((2,), False)])
+def test_pdf_antigo_so_vale_com_exatamente_as_notas_do_conjunto(pasta, render, no_pdf, vale):
+    _rodar(pasta, [1])
+    _registro_antigo(pasta)
+    next(_pdfs(pasta).glob("*.pdf")).write_bytes(_pdf_com_chaves(*no_pdf))
+    render.falhar_todas = True
+    r = _rodar(pasta, [1])
+    assert bool(_entregues(pasta)) == vale and r["pdf_pendente"] == ([] if vale else [_chave(1)])
+    assert r["pdf_refeitos"] == [] and "foram refeitos" not in _avisos(Path(pasta))
+
+
+@agrupado
+def test_sem_registro_cancelamento_e_falha_total_nao_deixam_a_cancelada_na_entrega(pasta, render):
+    _rodar(pasta, [1, 2, 3])
+    (_pasta_tipo(pasta) / arquivos.PASTA_ESTADO / arquivos.CONJUNTO_PDF).unlink()
+    antigo = next(_pdfs(pasta).glob("*.pdf")).read_bytes()
+    render.falhar_todas = True
+    r = _rodar(pasta, [1, 2, 3], cancelar=[3])
+    assert not _entregues(pasta) and sorted(r["pdf_pendente"]) == [_chave(1), _chave(2)]
+    assert all(_chave(n) in _avisos(Path(pasta)) for n in (1, 2))
+    assert any(p.read_bytes() == antigo for p in Path(pasta).rglob("*.pdf")), "o PDF sai da entrega, mas não é apagado"
+    render.falhar_todas = False
+    r = _rodar(pasta, [1, 2, 3], cancelar=[3])
+    assert r["pdf_pendente"] == [] and _observado(pasta) == (Counter({BASE_NFE + 1: 1, BASE_NFE + 2: 1}), [])
+
+
+@agrupado
+def test_sem_registro_e_falha_total_a_parte_que_so_traz_notas_validas_fica(pasta, render):
+    _rodar(pasta, [1, 2])
+    (_pasta_tipo(pasta) / arquivos.PASTA_ESTADO / arquivos.CONJUNTO_PDF).unlink()
+    parte = next(_pdfs(pasta).glob("*.pdf"))
+    parte.write_bytes(_pdf_com_chaves(1, 2))
+    render.falhar_todas = True
+    r = _rodar(pasta, [1, 2, 3])
+    assert len(_entregues(pasta)) == 1 and r["pdf_pendente"] == [_chave(3)]
+
+
+# ------------------------------------------------------------------ arquivo do escritório com o nome do registro
+@agrupado
+@pytest.mark.parametrize("registro_do_robo", [True, False])
+def test_conjunto_json_do_escritorio_fica_quando_todas_as_notas_sao_canceladas(pasta, render, registro_do_robo):
+    _rodar(pasta, [1, 2])
+    particular = b'{"anotacao": "do escritorio"}'
+    (_pdfs(pasta) / arquivos.CONJUNTO_PDF).write_bytes(particular)
+    if not registro_do_robo:
+        (_pasta_tipo(pasta) / arquivos.PASTA_ESTADO / arquivos.CONJUNTO_PDF).unlink()
+    for _ in range(2):
+        _rodar(pasta, [1, 2], cancelar=[1, 2])
+        assert [p.read_bytes() for p in _entregues(pasta, arquivos.CONJUNTO_PDF)] == [particular]
+        assert not _entregues(pasta)
+
+
+@agrupado
+def test_registro_antigo_do_robo_continua_saindo_da_entrega(pasta, render):
+    _rodar(pasta, [1, 2])
+    _registro_antigo(pasta)
+    _rodar(pasta, [1, 2], cancelar=[1, 2])
+    assert not _entregues(pasta) and not _entregues(pasta, arquivos.CONJUNTO_PDF)
+
+
+# ------------------------------------------------------------------ PDF danificado que não pôde ser refeito
+def _rodada_cte(raiz_, com_drive):
+    """Do anexo ao resultado, pelo mesmo caminho da rodada real."""
+    from atf_pb import Envio, Recolha
+    from robo_xml import Executor, Trabalho
+    t = Trabalho(IE_EMPRESA, "Empresa fictícia", "teste", "fictícia", ["cte_dest"], date(2026, 9, 1), date(2026, 9, 30), EMPRESA, contexto=CTX)
+    ex = Executor({"pastas": {"destino": str(raiz_)}, "atf": {"leituras_mensagens": 1}})
+    ex.confirmar_entrega_drive = com_drive
+    k = (t.ie, "cte_dest")
+    recolha = Recolha(respostas={k: _lote(cte(EMITENTE, EMPRESA, 1, ie_dest=IE_EMPRESA))})
+    destinos = ex._salvar_recolha([t], [arquivos.Alvo(t.ie, EMPRESA, t.tipos)], recolha, salvar_empresas=False)
+    r = ex._resultado(t, {k: Envio(*k)}, destinos, recolha, set())
+    return r, raiz_ / r.pasta
+
+
+@pytest.mark.parametrize(("com_drive", "status"), [(True, "erro"), (False, "concluido")])  # sem Drive, o robô só promete o XML
+def test_cte_danificado_sem_refazer_nao_e_anunciado_como_refeito_e_a_retomada_avisa(raiz, render, com_drive, status):
+    r, empresa = _rodada_cte(raiz, com_drive)
+    assert r.status == "concluido" and "pdf" not in r.detalhes["cte_dest"]
+    (pdf,) = _entregues(empresa)
+    pdf.write_bytes(b"danificado")
+    render.falhar_todas = True
+    for vez in (1, 2):  # na segunda, o arquivo já não está lá: continua faltando, sem novo "retirado"
+        r, _ = _rodada_cte(raiz, com_drive)
+        assert not _entregues(empresa) and r.status == status
+        assert r.detalhes["cte_dest"]["pdf"] == {"pendentes": 1, "chaves": [pdf.stem], "refeitos": []}
+        assert "PDF de 1 nota(s) ainda não foi gerado" in r.mensagem and "refeito" not in r.mensagem
+        assert ("retirado(s) da pasta" in r.mensagem) == (vez == 1)
+        aviso = _avisos(empresa)
+        assert "refeitos a partir" not in aviso and "Refeito em" not in aviso and f"- {pdf.name}\n" in aviso and "saíram desta pasta" in aviso
+    render.falhar_todas = False
+    r, _ = _rodada_cte(raiz, com_drive)
+    assert r.status == "concluido" and _entregues(empresa) == [pdf] and "1 PDF(s) danificado(s) refeito(s)" in r.mensagem
+    assert r.detalhes["cte_dest"]["pdf"] == {"pendentes": 0, "chaves": [], "refeitos": r.detalhes["cte_dest"]["pdf"]["refeitos"]}
+    assert "Refeito em" in _avisos(empresa) and "saíram desta pasta" not in _avisos(empresa)
+    r, _ = _rodada_cte(raiz, com_drive)
+    assert "pdf" not in r.detalhes["cte_dest"], "o refeito é anunciado uma vez"
+
+
+# ------------------------------------------------------------------ monitores
+def test_ultima_consulta_do_vago_no_dia_2_acontece_mesmo_com_a_cota_curta():
+    """A cota acaba nas notas novas. As rodadas seguintes do próprio dia 2 chegam ao número, e a nota que apareceu entra."""
+    notas = {n: {"chave": tn.chave(n, "2611" if n < 14 else "2612")} for n in range(10, 40)}
+    s = nfce.EstadoSerie("001", tn.chave(13, "2611"), maior_numero=13, menor_consultado=1, vagos=[12], conhecidos={10, 11, 13},
+                         vagos_estado={"12": {"visto": "2026-11-30", "ultima": "2026-12-01"}})
+    for rodada in range(1, 13):
+        try:
+            nfce.descobrir(tn._cliente(tn.SvrsFalsa(notas), limite=5), s, historico=5, tolerancia=3, hoje=date(2026, 12, 2))
+        except nfce.Pausa:
+            assert not s.vagos_estado.get("12", {}).get("encerrado"), "encerrado sem a última consulta"
+        s.conhecidos |= set(s.achadas)
+        s.maior_numero = max(s.conhecidos)
+        if 12 in s.conhecidos:
+            break
+    assert 12 in s.conhecidos and rodada > 1, "a primeira rodada precisa ter acabado na cota"
+
+
+class _Muda:
+    """A SEFAZ responde 999 só para uma nota; as outras têm resposta."""
+
+    def __init__(self, svrs, nota):
+        self.svrs, self.nota = svrs, nota
+
+    def __getattr__(self, nome):
+        return getattr(self.svrs, nome)
+
+    def post(self, url, data, headers, timeout):
+        r = self.svrs.post(url, data, headers, timeout)
+        return tn.Resposta(tn._ret("999", "Rejeicao: erro nao catalogado", self.nota)) if self.nota in data.decode() else r
+
+
+@pytest.mark.parametrize("monitor", ["nfce", "emitidas"])
+@pytest.mark.parametrize("pendente", [False, True])
+def test_reconsultar_so_termina_quando_a_sefaz_respondeu_sobre_todas(tmp_path, monitor, pendente):
+    if monitor == "nfce":
+        chaves = [tn.chave(n) for n in range(2570, 2582)]
+        svrs = _Muda(tn.SvrsFalsa({n: {"chave": tn.chave(n)} for n in range(2570, 2582)}), chaves[5])
+        empresa = tn._reconsulta({c: False for c in chaves}) | {"reconsultar": True, "danfe": False}
+        rodar = lambda s, e: nfce.monitorar(tn._cliente(s), e, tmp_path, {"historico": 0, "tolerancia": 0})  # noqa: E731
+    else:
+        chaves = [te.chave(n) for n in range(6989, 6999)]
+        svrs = _Muda(te.SvrsFalsa({n: {"chave": te.chave(n)} for n in range(6989, 6999)}), chaves[5])
+        empresa = te._empresa(reconsultar=True, baixar_xml=False, conhecidos={"001": [*range(6989, 6999)]},
+                              situacao=[{"chave": c, "pendente": False} for c in chaves])
+        rodar = lambda s, e: nfe_emitidas.monitorar(te._cliente(s), e, tmp_path, {"historico": 0, "tolerancia": 0}, portal=None)  # noqa: E731
+    for x in empresa["situacao"]:
+        x["pendente"] = pendente and x["chave"] == chaves[5]
+    r = rodar(svrs, empresa)
+    conferidas = {c for c, n in r.notas.items() if n.situacao_consultada}
+    assert r.status == "ok" and set(chaves) - conferidas == {chaves[5]}
+    # a pendente volta sozinha em seis horas, com ou sem pedido
+    assert (r.reconsultado, r.espera_minutos) == (pendente, 0)
+    assert ("a SEFAZ não respondeu sobre 1 nota(s)" in r.mensagem) == (not pendente) and "999" not in r.mensagem
+    # a consulta seguinte traz do banco só a que faltou; com resposta, o pedido termina
+    r = rodar(svrs.svrs, empresa | {"situacao": [{"chave": chaves[5], "pendente": False}]})
+    assert r.reconsultado and r.notas[chaves[5]].situacao_consultada and "não respondeu" not in r.mensagem

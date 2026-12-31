@@ -85,7 +85,7 @@ Reserve uma hora, longe das 4h da manhã (a VPS religa os robôs nesse horário)
 
    Anote o nome da cópia. Ela tem dados fiscais e senhas cifradas: não a tire do servidor. Depois, cole o `web/supabase/schema.sql` da V1, inteiro, no SQL Editor e clique em **Run**. Ele leva o banco à V1 a partir de qualquer versão anterior e não apaga dados. Se parar no meio (o portal pode estar usando uma tabela), rode de novo inteiro.
    Se ele se recusar porque já há escritório na entrega nova (só pode acontecer no ambiente de teste), aplique apenas as migrações que faltam, em ordem.
-   Confira com `select public.xml_monitor_na_pasta();`, que precisa dar `true`. Anote a última migração incluída, `20261231180000_monitores_busca.sql`.
+   Confira com `select public.xml_monitor_na_pasta();`, que precisa dar `true`. Anote a última migração incluída, `20261231190000_reconsulta_sem_resposta.sql`.
 7. **Portal.** Publique a versão da V1 na Vercel (é o merge autorizado na `main`) e espere o *deploy* terminar. As variáveis estão em `web/IMPLANTACAO.md`, seção 8.
 8. **Robô.** Atualize. O comando já religa o robô:
 

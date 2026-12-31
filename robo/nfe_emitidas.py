@@ -176,6 +176,7 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
             cliente.inconclusivas = 0
         else:
             if exigir_conclusiva(r, f"a situação da chave {chave}", cliente):
+                sem_resposta.add(chave)
                 return  # inconclusiva isolada: a chave continua pendente e volta na próxima rodada
             if r.cstat not in nfce.SEM_NOTA:
                 log.warning("   NF-e %s: a SVRS respondeu %s %s", chave, r.cstat, r.motivo[:80])
@@ -183,6 +184,7 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
             res.notas.setdefault(chave, NotaEmitida(chave, situacao="pendente" if pendente else "autorizada")).situacao_consultada = True
 
     procuradas: list[str] = []
+    sem_resposta: set[str] = set()
     try:
         for chave in nfce.procurar_pedidas(cliente, res.series, empresa.get("buscas") or [], res.buscas, int(opcoes.get("tolerancia", 5))):
             procuradas.append(chave)
@@ -202,8 +204,7 @@ def monitorar(cliente: ClienteSvrsNfe, empresa: dict, destino, opcoes: dict, por
                 consultar_situacao(chave, pendente=chave in res.notas)
         confirmar_fim(cliente)
         if empresa.get("reconsultar"):
-            res.reconsultado = len(pedidas) < nfce.LISTA_DO_BANCO  # lista cheia: o banco pode ter mais
-            res.espera_minutos = 0 if res.reconsultado else 15
+            nfce.encerrar_reconsulta(res, pedidas, sem_resposta, partes)
     except Pausa as e:
         partes.append(f"parou: {e}")
         if e.esperar:

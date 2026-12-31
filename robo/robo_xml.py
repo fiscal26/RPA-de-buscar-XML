@@ -814,7 +814,7 @@ class Executor:
                 exige_conferencia = True
             if r:
                 detalhes[tipo]["competencia"] = f"{t.inicio:%Y-%m}"  # o sino confere a execução mais recente de cada competência
-            if r and (r.get("pdf_pendente") or r.get("pdf_refeitos")):
+            if r and (r.get("pdf_pendente") or r.get("pdf_refeitos")):  # o danificado que só saiu está entre os pendentes
                 # Se houver divergência, a pendência dos PDFs restantes sai junto com o aviso de conferência.
                 pendente, refeitos = list(r.get("pdf_pendente") or []), list(r.get("pdf_refeitos") or [])
                 detalhes[tipo]["pdf"] = {"pendentes": len(pendente), "chaves": pendente[:20], "refeitos": refeitos[:10]}
@@ -828,6 +828,8 @@ class Executor:
                         exige_conferencia = True
                         if not (r["ilegiveis"] or incerta):
                             so_pdf.add(tipo)  # o XML está completo e não espera o PDF
+                if r.get("pdf_retirados"):
+                    partes.append(f"{nome}: {len(r['pdf_retirados'])} PDF(s) danificado(s) retirado(s) da pasta até o robô conseguir refazer")
                 if refeitos:
                     partes.append(f"{nome}: {len(refeitos)} PDF(s) danificado(s) refeito(s); veja o {arquivos.AVISO_DO_SISTEMA}")
                     log.warning("   %s %s: PDF danificado refeito: %s", t.nome, nome, "; ".join(refeitos[:10]))

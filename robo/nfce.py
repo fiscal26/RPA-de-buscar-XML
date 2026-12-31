@@ -610,6 +610,18 @@ def procurar_pedidas(cliente: ClienteSvrs, series: list[EstadoSerie], buscas: li
             respostas.append({"id": b["id"], "desfecho": desfecho, "motivo": f"{r.cstat} {r.motivo}".strip()})
 
 
+def encerrar_reconsulta(res, pedidas: dict[str, bool], sem_resposta: set[str], partes: list[str]) -> None:
+    """O pedido "Reconsultar" só termina quando a SEFAZ respondeu sobre todas as notas. As que ficaram sem resposta voltam na
+    próxima consulta da empresa, e o banco encerra o pedido na terceira vez, como na busca de nota."""
+    if len(pedidas) >= LISTA_DO_BANCO:  # lista cheia: o banco pode ter mais
+        res.espera_minutos = 15
+        return
+    faltam = sum(not pendente and chave in sem_resposta for chave, pendente in pedidas.items())
+    res.reconsultado, res.espera_minutos = not faltam, 0
+    if faltam:
+        partes.append(f"reconsulta: a SEFAZ não respondeu sobre {faltam} nota(s), que continuam com a situação anterior")
+
+
 def sem_as_da_queda(res) -> list[dict]:
     """O serviço caiu nesta rodada: a busca sem resposta não gasta tentativa."""
     return [b for b in res.buscas if res.status != "erro" or b["desfecho"] != "inconclusiva"]
@@ -775,6 +787,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
             cliente.inconclusivas = 0
         else:
             if exigir_conclusiva(r, f"a situação da chave {chave}", cliente):
+                sem_resposta.add(chave)
                 return  # inconclusiva isolada: a chave continua pendente e volta na próxima rodada
             if r.cstat not in SEM_NOTA:
                 log.warning("   NFC-e %s: a SVRS respondeu %s %s", chave, r.cstat, r.motivo[:80])
@@ -782,6 +795,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
             res.notas.setdefault(chave, NotaNfce(chave, situacao="pendente" if pendente else "autorizada")).situacao_consultada = True
 
     procuradas: list[str] = []
+    sem_resposta: set[str] = set()
     try:
         for chave in procurar_pedidas(cliente, res.series, empresa.get("buscas") or [], res.buscas, int(opcoes.get("tolerancia", 5))):
             procuradas.append(chave)
@@ -803,8 +817,7 @@ def monitorar(cliente: ClienteSvrs, empresa: dict, destino, opcoes: dict, captch
                 consultar_situacao(chave, pendente=chave in res.notas)
         confirmar_fim(cliente)
         if empresa.get("reconsultar"):
-            res.reconsultado = len(pedidas) < LISTA_DO_BANCO  # lista cheia: o banco pode ter mais
-            res.espera_minutos = 0 if res.reconsultado else 15
+            encerrar_reconsulta(res, pedidas, sem_resposta, partes)
     except Pausa as e:
         partes.append(f"parou: {e}")
         if e.esperar:
