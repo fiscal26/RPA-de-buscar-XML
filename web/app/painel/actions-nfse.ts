@@ -12,6 +12,7 @@ import { cnpjValido, cpfValido, formatarDocumento, soDigitos } from "@/lib/docum
 import { IDS_TIPOS_NFSE } from "@/lib/xml";
 import { certificadoDoCnpj, usaProcuracao } from "@/lib/nfse";
 import { corrigirNome } from "@/lib/nomes";
+import { criarPedido, pedidosAtuais, type PedidosDaPrevia } from "@/lib/pedido";
 import { empresasComCnpj } from "@/lib/cadastro-nfse";
 
 /** Situação do certificado A1 de uma empresa: o dela, o da matriz (mesma raiz do CNPJ) ou nenhum. */
@@ -22,7 +23,7 @@ export type ItemNfse = {
   certificado: SituacaoCertificado;
 };
 
-export type PreviaNfse = {
+export type PreviaNfse = PedidosDaPrevia & {
   erro?: string; ok?: string; agendamentoId?: string; agendamentoIds?: string[]; competenciasAgendadas?: string[];
   itens?: ItemNfse[]; erros?: string[]; avisos?: string[];
   nomeArquivo?: string; orgId?: string; competenciaFinal?: string; competencia?: string; executarEm?: string | null;
@@ -110,7 +111,8 @@ export async function prepararAgendamentoNfse(_: PreviaNfse | undefined, form: F
 
   const nomeArquivo = doCadastro ? "Empresas cadastradas" : (arquivo as File).name;
   const certificadoNome = escolhido ? `${escolhido.nome || formatarDocumento(escolhido.cnpj)} (${formatarDocumento(escolhido.cnpj)})` : undefined;
-  return { itens, erros: leitura.erros, avisos, nomeArquivo, orgId, competencia, competenciaFinal, executarEm, certificadoId, certificadoNome };
+  return { itens, erros: leitura.erros, avisos, nomeArquivo, orgId, competencia, competenciaFinal, executarEm, certificadoId, certificadoNome,
+    atuais: await pedidosAtuais(supabase, orgId, executarEm) };
 }
 
 export async function confirmarAgendamentoNfse(previa: PreviaNfse): Promise<PreviaNfse> {
@@ -150,14 +152,11 @@ export async function confirmarAgendamentoNfse(previa: PreviaNfse): Promise<Prev
   if (erroEmpresas) return { erro: `Não consegui salvar as empresas: ${erroEmpresas.message}` };
   const idPorCnpj = new Map((empresasDb ?? []).map((e) => [e.cnpj as string, e.id as string]));
 
-  const { data: ids, error } = await db.rpc("xml_agendar_periodo", {
-    p_org: orgId, p_criado_por: user.id, p_inicio: `${competencia}-01`, p_fim: `${competenciaFinal}-01`,
-    p_executar: executarEm, p_origem: "nfse", p_nome: previa.nomeArquivo ?? "",
-    p_empresas: empresas.map((e) => ({ id: idPorCnpj.get(e.cnpj), tipos: e.tipos })),
-    p_certificado: previa.certificadoId ?? null,
-  });
-  if (error) return { erro: `Não consegui agendar o período: ${error.message}` };
-  const agendamentoIds = (ids ?? []) as string[];
+  const r = await criarPedido(db, { orgId, usuario: user.id, competencia, competenciaFinal, executarEm, origem: "nfse",
+    nome: previa.nomeArquivo ?? "", empresas: empresas.map((e) => ({ id: idPorCnpj.get(e.cnpj), tipos: e.tipos })),
+    certificadoId: previa.certificadoId }, previa);
+  if ("erro" in r) return r;
+  const agendamentoIds = r.ids;
   revalidatePath("/painel/agendamentos");
   return { ok: `${agendamentoIds.length} ${agendamentoIds.length === 1 ? "competência agendada" : "competências agendadas"} para ${empresas.length} ${empresas.length === 1 ? "empresa" : "empresas"}.`, agendamentoId: agendamentoIds[0], agendamentoIds, competenciasAgendadas: competenciasPeriodo(competencia, competenciaFinal) };
 }

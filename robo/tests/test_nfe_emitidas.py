@@ -4,11 +4,12 @@ import re
 
 import pytest
 
+import nfce
 import nfe_emitidas as ne
 import nfe_svrs_portal as ps
 from armazenamento import ContextoArmazenamento, abrir_empresa
 from nfce import dv
-from test_nfce import SvrsFalsa
+from test_nfce import SvrsFalsa, SvrsPorChave
 from test_nfse import _pfx, chaves  # noqa: F401 (fixture)
 
 CNPJ = "11222333000181"
@@ -74,7 +75,9 @@ def test_rodada_completa_descobre_consulta_e_salva_xml_e_danfe(tmp_path):
     assert por[6999]["situacao"] == "cancelada" and chave(6999) not in portal.pedidos
     assert por[6998]["valor"] == 3257.74 and por[6998]["destinatario_doc"] == "78592532002015"
     assert por[6998]["natureza"] == "VENDA DE MERCADORIA" and por[6998]["arquivos"] and "<nfeProc" in por[6998]["xml"]
+    estado = p["series"][0].pop("vagos_estado")
     assert p["series"] == [{"serie": "001", "maior_numero": 6999, "menor_consultado": 6995, "vagos": [6997]}]
+    assert list(estado) == ["6997"] and estado["6997"]["visto"] == estado["6997"]["ultima"]
     contexto = ContextoArmazenamento("portal", ORG, "nfe_emitidas", "cnpj", CNPJ, "Empresa Exemplo", "7")
     with abrir_empresa(tmp_path, contexto, somente_leitura=True) as raiz:
         pasta = raiz / "112026" / ne.PASTA_EMITIDAS
@@ -98,6 +101,75 @@ def test_xml_enviado_pelo_escritorio_e_salvo_sem_ir_ao_portal(tmp_path):
     p = ne.monitorar(_cliente(SvrsFalsa({6998: {"chave": chave(6998)}})), empresa, tmp_path,
                      {"historico": 0, "tolerancia": 1, "pdf": False}, portal=portal).para_portal()
     assert portal.pedidos == [] and [n["arquivos"] for n in p["notas"] if n["chave"] == chave(6998)] == [True]
+
+
+def test_conferir_a_situacao_nao_baixa_de_novo_o_xml_que_ja_existe(tmp_path):
+    """Cada XML é pago. A nota sem arquivo vem na lista de documentos do banco; a que estava pendente, não."""
+    portal, notas = PortalFalso(), {n: {"chave": chave(n)} for n in (6996, 6997, 6998)}
+    empresa = _empresa(conhecidos={"001": [*notas]}, documentos=[{"chave": chave(6998)}],
+                       situacao=[{"chave": chave(n), "pendente": n == 6996} for n in notas])
+    r = ne.monitorar(_cliente(SvrsFalsa(notas)), empresa, tmp_path, {"historico": 0, "tolerancia": 1, "pdf": False}, portal=portal)
+    assert set(r.notas) == {chave(n) for n in notas} and sorted(portal.pedidos) == [chave(6996), chave(6998)]
+
+
+def test_cancelada_nesta_rodada_nao_e_baixada_e_o_xml_do_escritorio_e_guardado(tmp_path):
+    notas, portal = {n: {"chave": chave(n), "situacao": "cancelada"} for n in (6997, 6998)}, PortalFalso()
+    empresa = _empresa(conhecidos={"001": [*notas]}, situacao=[{"chave": chave(n), "pendente": False} for n in notas],
+                       documentos=[{"chave": chave(6997)}, {"chave": chave(6998), "xml": proc(chave(6998)).decode()}])
+    r = ne.monitorar(_cliente(SvrsFalsa(notas)), empresa, tmp_path, {"historico": 0, "tolerancia": 0, "pdf": False}, portal=portal)
+    assert portal.pedidos == [] and {c: (n.situacao, n.arquivos) for c, n in r.notas.items()} == {
+        chave(6997): ("cancelada", False), chave(6998): ("cancelada", True)}
+
+
+def test_autorizada_que_a_sefaz_recusa_conta_como_conferida_e_a_sem_resposta_nao(tmp_path, monkeypatch):
+    respostas = {chave(6995): "236", chave(6996): "236", chave(6997): "108", chave(6998): "100"}
+    cliente, portal = _cliente(SvrsFalsa({})), PortalFalso()
+    monkeypatch.setattr(cliente, "situacao", lambda c: nfce.Resposta(respostas[c], "x"))
+    r = ne.monitorar(cliente, _empresa(conhecidos={"001": [6995, 6996, 6997, 6998]}, documentos=[{"chave": chave(6996)}],
+                                       situacao=[{"chave": c, "pendente": c == chave(6995)} for c in respostas]), tmp_path,
+                     {"historico": 0, "tolerancia": 0, "pdf": False}, portal=portal)
+    assert {c: (n.situacao, n.situacao_consultada) for c, n in r.notas.items()} == {
+        chave(6995): ("pendente", True), chave(6996): ("autorizada", True), chave(6998): ("autorizada", True)}
+    assert portal.pedidos == [chave(6996)]
+
+
+def test_referencia_recusada_nao_prende_a_empresa(tmp_path):
+    notas = {n: {"chave": chave(n)} for n in (6996, 6997, 6998)}
+    svrs = SvrsPorChave(notas, {chave(6996): "619", chave(6998): "619"})
+    empresa = _empresa(conhecidos={"001": [*notas]}, situacao=[{"chave": chave(n), "pendente": n == 6996} for n in notas])
+    r = ne.monitorar(_cliente(svrs), empresa, tmp_path, {"historico": 0, "tolerancia": 0, "pdf": False}, portal=PortalFalso())
+    assert r.status == "ok" and {c for c, n in r.notas.items() if n.situacao_consultada} == {chave(n) for n in notas}
+
+
+def test_recusa_que_vem_em_todas_e_do_servico_e_nao_da_nota_por_conferida(tmp_path, monkeypatch):
+    cliente, portal = _cliente(SvrsFalsa({})), PortalFalso()
+    monkeypatch.setattr(cliente, "situacao", lambda c: nfce.Resposta("286", "LCR indisponivel"))
+    cs = [chave(n) for n in range(6989, 6999)]
+    r = ne.monitorar(cliente, _empresa(reconsultar=True, conhecidos={"001": [*range(6989, 6999)]}, situacao=[{"chave": c, "pendente": False} for c in cs]),
+                     tmp_path, {"historico": 0, "tolerancia": 0, "pdf": False}, portal=portal)
+    assert (r.status, r.reconsultado, r.notas) == ("erro", False, {}) and "recusou as consultas (LCR indisponivel)" in r.mensagem
+
+
+@pytest.mark.parametrize(("quantas", "fecha", "espera"), [(499, True, 0), (500, False, 15)])
+def test_reconsulta_com_a_lista_cheia_do_banco_continua(tmp_path, quantas, fecha, espera):
+    notas = {n: {"chave": chave(n)} for n in range(6000, 6000 + quantas)}
+    r = ne.monitorar(_cliente(SvrsFalsa(notas), limite=1000), _empresa(reconsultar=True, conhecidos={"001": [*notas]},
+                     situacao=[{"chave": n["chave"], "pendente": False} for n in notas.values()]), tmp_path, {"historico": 0, "tolerancia": 0})
+    assert (r.reconsultado, r.espera_minutos) == (fecha, espera)
+
+
+@pytest.mark.parametrize(("quantas", "falham", "espera"), [(30, False, 15), (29, False, 0), (30, True, 0)])
+def test_fila_de_xml_cheia_continua_logo_enquanto_houver_progresso(tmp_path, quantas, falham, espera):
+    fila = [chave(n) for n in range(6000, 6000 + quantas)]
+    r = ne.monitorar(_cliente(SvrsFalsa({})), _empresa(documentos=[{"chave": c} for c in fila]), tmp_path,
+                     {"historico": 0, "tolerancia": 1, "pdf": False}, portal=PortalFalso(falhar=set(fila if falham else ())))
+    assert (r.status, r.espera_minutos) == ("ok", espera)
+
+
+def test_sem_download_a_fila_grande_nao_faz_o_monitor_voltar_logo(tmp_path):
+    r = ne.monitorar(_cliente(SvrsFalsa({})), _empresa(baixar_xml=False, documentos=[{"chave": chave(n)} for n in range(6000, 6030)]), tmp_path,
+                     {"historico": 0, "tolerancia": 1, "xml_por_rodada": 5}, portal=PortalFalso())
+    assert (r.status, r.espera_minutos) == ("ok", 0)
 
 
 def test_sem_download_entrega_so_chave_situacao_e_protocolo(tmp_path):

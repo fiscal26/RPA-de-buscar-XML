@@ -60,7 +60,7 @@ export async function carregarNotasEmitidas(supabase: SupabaseClient, de: string
 
 export async function carregarSeriesEmitidas(supabase: SupabaseClient, monitorId: string): Promise<SerieEmitidas[]> {
   const { data, error } = await supabase.from("xml_nfe_emit_series")
-    .select("monitor_id, serie, chave_referencia, ativa, maior_numero, menor_consultado, vagos, atualizado_em")
+    .select("monitor_id, serie, chave_referencia, ativa, maior_numero, menor_consultado, vagos, vagos_estado, atualizado_em")
     .eq("monitor_id", monitorId).order("serie");
   if (error) {
     if (semTabela(error.code)) return [];

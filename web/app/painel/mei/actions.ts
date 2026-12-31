@@ -81,7 +81,7 @@ export async function reprocessarMei(_: EstadoReprocessar, form: FormData): Prom
   if (error) return { erro: error.message.includes("xml_mei_reprocessar")
     ? "A atualização MEI/NFS-e precisa ser aplicada no banco antes de reprocessar." : error.message };
   revalidatePath("/painel/agendamentos");
-  return { ok: data.existente ? "Já existem consultas na fila para este período. Acompanhe abaixo."
+  return { ok: data.existente ? "Já existem consultas na fila ou pausadas para este período. Acompanhe abaixo."
     : "Reprocessamento do período enviado à fila do robô. Os últimos valores válidos serão mantidos até a conclusão.", agendamentos: data.agendamentos, consultas: data.consultas };
 }
 

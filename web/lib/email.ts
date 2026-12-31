@@ -67,7 +67,9 @@ export async function enviarEmail(e: Email): Promise<string | null> {
     if (!r.ok) return `Brevo recusou (${r.status}): ${(corpo || await r.text()).slice(0, 200)}`;
     return null;
   } catch (erro) {
-    return `sem contato com a Brevo: ${(erro as Error).message}`;
+    // a mensagem do erro pode trazer a chave (cabeçalho inválido); só o tipo vai para o registro
+    console.error("Brevo:", (erro as Error).name);
+    return "sem contato com a Brevo; confira também a BREVO_API_KEY";
   }
 }
 

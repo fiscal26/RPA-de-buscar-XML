@@ -15,9 +15,9 @@ const proc = (ch, extra = {}) => `<?xml version="1.0"?><nfeProc xmlns="http://ww
   + `<emit><CNPJ>${ch.slice(6, 20)}</CNPJ><xNome>EMPRESA EXEMPLO</xNome><IE>200123456</IE></emit><dest><CPF>12345678909</CPF><xNome>João</xNome></dest>`
   + `<total><ICMSTot><vNF>3257.74</vNF></ICMSTot></total></infNFe></NFe>${extra.semProt ? '' : `<protNFe><infProt><chNFe>${ch}</chNFe><dhRecbto>2026-11-30T10:16:00-03:00</dhRecbto><nProt>224260000006998</nProt><cStat>${extra.cstat ?? '100'}</cStat></infProt></protNFe>`}</nfeProc>`;
 
-test('meses aceitos para a nota de referência: o atual e os 2 anteriores (virada de ano incluída)', () => {
-  assert.deepEqual(mesesAceitos(hoje), ['2612', '2611', '2610']);
-  assert.deepEqual(mesesAceitos(new Date('2027-01-10T12:00:00-03:00')), ['2701', '2612', '2611']);
+test('meses aceitos para a nota de referência: o atual e o anterior, nota dos últimos 30 dias (virada de ano incluída)', () => {
+  assert.deepEqual(mesesAceitos(hoje), ['2612', '2611']);
+  assert.deepEqual(mesesAceitos(new Date('2027-01-10T12:00:00-03:00')), ['2701', '2612']);
 });
 
 test('chave de referência: dígito, modelo, CNPJ, UF e janela de meses', () => {
@@ -26,7 +26,7 @@ test('chave de referência: dígito, modelo, CNPJ, UF e janela de meses', () => 
   assert.match(conferirChaveNfe(chave(1, '2611', '65'), cnpj, hoje).erro, /NFC-e \(65\)/);
   assert.match(conferirChaveNfe(chave(1, '2611', '55', '99999999000191'), cnpj, hoje).erro, /outro CNPJ/);
   assert.match(conferirChaveNfe(chave(1, '2611', '55', cnpj, '25'), cnpj, hoje).erro, /UF de código 25/);
-  assert.match(conferirChaveNfe(chave(1, '2609'), cnpj, hoje).erro, /09\/2026.*mês atual ou nos 2 anteriores/);
+  assert.match(conferirChaveNfe(chave(1, '2609'), cnpj, hoje).erro, /09\/2026.*emitida nos últimos 30 dias/);
   assert.match(conferirChaveNfe('123', cnpj, hoje).erro, /precisa de 44/);
 });
 

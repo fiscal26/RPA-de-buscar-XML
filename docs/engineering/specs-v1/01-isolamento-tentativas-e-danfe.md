@@ -1,0 +1,41 @@
+# LotiVisse V1.0.0 | SPEC 01 — Isolamento, tentativas vigentes e retirada segura do agrupador
+
+**PR #78 · 14/12/2026 · P0/P1; primeira frente**
+
+**Rastreabilidade:** R26–R28; R07/R13/R14/R17 condicionais; N6/N7; T07/T09; M01, U02/U03, P01/P03/P05/P07/P09. IDs e linhas referem-se à revisão de impacto anexada, não a nova auditoria do HEAD.
+
+## Protocolo obrigatório de execução (todas as frentes)
+
+Atue como Staff Software Engineer responsável por corrigir impeditivos reais da LotiVisse V1.0.0. Modo IMPLEMENTAÇÃO CONTROLADA, apenas nesta frente. A aprovação de release não é delegada ao agente.
+
+1. Leia `AGENTS.md`, `STATE.md` se existir, F00, `docs/engineering/PO-DECISIONS.md`, `docs/engineering/PR-REVIEW-SPEC.md`, `docs/engineering/V1.0.0-RELEASE-BLOCKERS-SPEC.md`, o questionário e a revisão de impacto anexados. Consulte decisões posteriores autorizadas. Fixe o HEAD e o SHA funcional atuais; a referência histórica desta spec é PR #78, HEAD `9ebe7753774108dcefa196803a7cfea14bb78dc7`, funcional `d4db043dfd49054a3c177b1e444ffbacd43bf18d`. Não presuma que o HEAD atual seja igual. Identifique trabalho de outros agentes, mudanças locais e branch de destino (há divergência AGENTS/F00). Não sobrescreva alterações alheias, não cherry-pick PR paralelo sem revisar, não faça merge/deploy. Se não houver autorização de escrita no repositório, produza plano/diff sem alterar.
+2. Consulte as falas e complementos da PO antes das interpretações técnicas. Uma decisão nova substitui somente a obrigação incompatível. Preserve os demais contratos, testes válidos e adiamentos. Registre delta no registro canônico e spec de release quando autorizado: ID, decisão anterior, nova, requisito, arquivos, testes substituídos e justificativa. Não eleve hipótese ou preferência a requisito obrigatório.
+3. Use três papéis independentes: A — engenharia/diagnóstico e implementação; B — qualidade, contraprovas e oráculos independentes; C — Staff crítico, sem autoria da correção, revisando invariantes, variantes, concorrência, recuperação e efeitos em outros fluxos. A coordenação reconcilia resultados. B reproduz antes e valida depois; C faz primeira refutação e segunda revisão após correções. Se não houver subagentes reais, declare e execute papéis separados sem simular independência. Não use votação ou quantidade de testes como aceite.
+4. Reproduza no SHA atual com dados fictícios; se já corrigido, prove com os mesmos oráculos e não implemente novamente. Corrija a causa compartilhada, incluindo tarefa, timer e reconciliação quando aplicáveis. Priorize código e contratos existentes; não introduza plataforma, dependência ou arquitetura nova sem necessidade demonstrada. Testes anteriores que codificam comportamento revogado devem mudar explicitamente; não remover cobertura para obter verde. Teste positivo, negativo e regressão cruzada; nenhuma prova de mocks equivale a homologação externa.
+5. Severidade: P0 = risco material de violação de isolamento, perda/corrupção grave ou irreversível; P1 = função obrigatória inviável, entrega falsa ou resultado fiscal materialmente incorreto. P2 e melhorias ficam fora desta execução salvo se forem causa necessária de P0/P1. Classifique evidência como reproduzido, análise estática, corrigido comprovado, parcial, hipótese ou homologação pendente. Só marque um impeditivo encerrado com prova do comportamento final. Não amplie escopo por preferência, desgaste, número de commits ou desejo de fechar PR.
+6. Não use produção, credenciais reais, dados fiscais de clientes ou serviços pagos sem autorização específica. Nenhuma limpeza destrutiva, migração de histórico ou mudança de ACL real é autorizada por este documento. Preserve segredos. Use fixtures e destino descartável. Pare somente a operação afetada quando houver risco e avance nas independentes.
+7. Entregue relatório com SHA inicial/final, delta de decisões, IDs R/N/T, arquivos/linhas e migrações, reproduções antes/depois com comandos, saída e artefatos sanitizados, resultado das suítes, oráculos de estado/bytes/acesso, parecer independente, limitações e dependências. Informe separadamente `PASS LOCAL`, `FAIL`, `PENDENTE HOMOLOGAÇÃO`, `CONDICIONAL` ou `FORA DO ESCOPO`. Não declare GO global. Registre handoff em STATE ou documento de continuidade aplicável. Commit/push somente conforme autorização e fluxo confirmado.
+
+## Contrato e divergência
+- R26: `robo/robo_xml.py:134–141,1884`, `arquivos.py:252–262`, `nfe.py:500–509`: dois IDs com mesmo nome, empresa e chave gravaram no mesmo destino no Monitor de recebidas; segunda escrita alterou a primeira. ATF com UUID passou como controle.
+- R27: `schema.sql:638–648,3791–3804`: organização inativa ainda reservou NFC-e e destinadas; emitidas deve ser verificada.
+- R28: `schema.sql:629–630,673–682,719–729`: tentativa A vencida, B reservada, retorno tardio de A encerrou B. Proteções ATF existentes servem de referência, sem presumir cobertura geral.
+- P01 permite adiar DANFE agrupado NF-e ATF se falhar homologação. T07 reproduziu falha do renderizador bloqueando XML e plano de retirada removendo arquivo recriado pelo operador mesmo com geração desligada. `drive_pdfs.py:399–420`, `drive.sh:83–87`, `robo_xml.py:2243`, `arquivos.py:902`. Desligamento global de PDF afeta CT-e. Recomenda-se excluir somente agrupamento da candidata V1; registrar escolha da PO/responsável antes de alterar configuração de release. Se escolher manter, executar ramo condicional abaixo.
+
+## Implementação exigida
+- Usar identidade estável de organização/empresa no armazenamento interno, autorizar cada acesso e entrega no contexto correto, rejeitar colisão e não inferir identidade por nome. Inspecionar dados preexistentes somente em cópia autorizada; não migrar/destruir automaticamente.
+- Aplicar organização ativa, autorização e tentativa vigente em reserva, continuação, retorno, gravação e envio. Uma tentativa velha não pode cancelar, concluir ou limpar reserva nova; suspensão impede novas ações sem interromper escritórios não afetados. Definir contrato compartilhado de tentativa para specs 02, 04 e 05.
+- Se escolhido adiamento, desabilitar geração/atualização/retirada do agrupador NF-e ATF em todos os caminhos, inclusive planos persistidos e timer após reinício, sem apagar artefatos e sem afetar CT-e individual, NFS-e, PDF de Monitor/API e demais contratos. XML não pode esperar PDF. Não remover código necessário para funções ativas.
+- Se agrupador permanecer, aceitar somente conjunto exato de chaves, preservar objetos de terceiros (nome/hash não comprovam autoria), retirar somente derivado próprio comprovadamente superado e não expor PDF sabidamente obsoleto como atual. Atualização por nota tardia/cancelamento sob pedido (P03); manter reparo de corrupção e avisos existentes, sem contador falso. Preservar padrão de até 50 notas; não criar obrigação de novo motor.
+
+## Aceite independente
+| ID | Ensaio | Oráculo |
+|---|---|---|
+| 01-A | Dois escritórios homônimos, mesmo código/chave, conteúdos diferentes; ATF, recebidas, emitidas e NFC-e nos caminhos aplicáveis | IDs, bytes, destino e ACL separados; nenhum acesso/gravação cruzado |
+| 01-B | Suspender após reserva e durante execução; reativar; testar três monitores e ATF | Nenhuma nova reserva/efeito não autorizado; retomada válida; outro escritório avança |
+| 01-C | A vence (91 min na reprodução), B reserva, A conclui tarde; repetir sucesso e erro | B permanece intacta; só tentativa vigente altera estado e entrega |
+| 01-D | Plano de PDF anterior + arquivo de operador recriado com mesmos bytes + desligamento + reinício/timer | Objeto preservado, nenhuma retirada residual, XML confirmado, CT-e e demais PDFs ativos intactos |
+| 01-E | Se agrupador ativo: 49/50/51/101 notas, conjunto extra/faltante, cancelamento conhecido, perda de manifesto, renderizador falha, queda entre partes | Conjunto exato, autoria comprovada, XML independente, aviso e contador verdadeiros |
+
+## Limite e dependências
+R26–28 são bloqueios próprios mesmo sem PDF; não desligar Monitor. R07/13/14/17 só são exigíveis para agrupador ativo; ramo desativado precisa demonstrar ausência de efeitos. R16 superado, mas N7 obrigatório. R65 canal de reparo bem-sucedido só se aplicável e decidido. A prova ACL real fica na 06. Entregar contrato de tentativa antes de paralelizar 02/05.

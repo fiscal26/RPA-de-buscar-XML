@@ -5,12 +5,20 @@ import Icone from "@/components/Icones";
 import BotaoRemover from "../../../empresas/BotaoRemover";
 import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
-import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce } from "@/lib/nfce-dados";
+import { carregarEmpresaNfce, carregarEmpresasNfce, carregarNotasNfce, carregarSeriesNfce, avisosDaNumeracao, carregarSaltos, semAvulsas } from "@/lib/nfce-dados";
 import { SITUACAO_EMPRESA_NFCE, competenciaBR, limitesMes, mesAnterior, mesDe, reais, resumir } from "@/lib/nfce";
+import { classificarVagos, hojeBR, parcialAteNumero, rotuloVagos, vagosQueExistem, vagosSemResposta } from "@/lib/vagos";
 import { consultarAgoraNfce, reconsultarNfce, removerNfce } from "../actions";
 import AdicionarNfce from "../AdicionarNfce";
+import IntervalosSerie from "../../IntervalosSerie";
+import SaltosSerie from "../../SaltosSerie";
 import TabelaNotasNfce from "./TabelaNotasNfce";
+import { carregarEntrega } from "@/lib/pastas-dados";
 import MensagemRobo from "@/components/ui/MensagemRobo";
+import EntregaPasta from "../../EntregaPasta";
+import BuscaNota from "../../BuscaNota";
+import { carregarBusca } from "@/lib/busca-dados";
+import { lerNumero } from "@/lib/busca-nota";
 
 const dia = /^\d{4}-\d{2}-\d{2}$/;
 const numero = (n: number) => n.toLocaleString("pt-BR");
@@ -34,9 +42,15 @@ export default async function NotasNfce({ params, searchParams }: {
   const serie = (filtros.serie ?? "").replace(/\D/g, "").slice(0, 3);
   const termo = (filtros.q ?? "").trim().slice(0, 60);
 
-  const [{ dados: empresas }, todas, series] = await Promise.all([
+  const [{ dados: empresas }, todas, series, saltos, entrega] = await Promise.all([
     carregarEmpresasNfce(supabase), carregarNotasNfce(supabase, de, ate, empresa), carregarSeriesNfce(supabase, empresa.id),
+    carregarSaltos(supabase, empresa.id), carregarEntrega(supabase, empresa.org_id, "nfce_monitor", empresa.cnpj),
   ]);
+  const alvo = lerNumero(termo, serie, series.map((x) => x.serie), empresa.cnpj, "65");
+  const acervo = await carregarBusca(supabase, empresa, "nfce_monitor", alvo);
+  const avulsas = acervo && acervo !== "falha" ? acervo.avulsas : [];
+  const mesmoMes = de.slice(0, 7) === ate.slice(0, 7);
+  const avisos = mesmoMes ? await avisosDaNumeracao(supabase, "xml_nfce_notas", empresa, de, series, todas, avulsas) : {};
   todas.sort((a, b) => (b.emissao ?? "").localeCompare(a.emissao ?? "") || b.numero - a.numero);
   const digitos = termo.replace(/\D/g, "");
   const notas = todas.filter((n) => (!status || n.situacao === status) && (!serie || Number(n.serie) === Number(serie))
@@ -45,7 +59,6 @@ export default async function NotasNfce({ params, searchParams }: {
   const r = resumir(notas);
   const s = SITUACAO_EMPRESA_NFCE[empresa.status] ?? SITUACAO_EMPRESA_NFCE.fila;
   const mesDoFiltro = de.slice(0, 7);
-  const mesmoMes = mesDoFiltro === ate.slice(0, 7);
   const autorizadas = todas.filter((n) => n.situacao === "autorizada");
   const prontos = autorizadas.filter((n) => n.xml_pronto).length;
   const aConferir = autorizadas.length - prontos;
@@ -91,8 +104,8 @@ export default async function NotasNfce({ params, searchParams }: {
                   <Icone nome="visto" tamanho={18} /> Reconsultar a situação das notas</button></form></li>
               <li>{mesmoMes && prontos ? <a className="item-menu" href={pacote} download><Icone nome="pacote" tamanho={18} /> Baixar pacote da competência</a>
                 : <button type="button" className="item-menu" disabled><Icone nome="pacote" tamanho={18} /> Baixar pacote da competência</button>}</li>
-              <li className="info-menu"><Icone nome="arquivo" tamanho={18} />
-                <span>PDFs da SEFAZ e DANFC-e: na pasta da empresa no Google Drive, em <code>MMAAAA/NFC-e Emitidas</code></span></li>
+              {!entrega && <li className="info-menu"><Icone nome="arquivo" tamanho={18} />
+                  <span>PDFs da SEFAZ e DANFC-e: na pasta da empresa no Google Drive, em <code>MMAAAA/NFC-e Emitidas</code></span></li>}
               {gerencia && (
                 <li className="item-perigo"><form action={removerNfce}><input type="hidden" name="id" value={empresa.id} />
                   <BotaoRemover apelido={empresa.nome} pergunta={`Tirar ${empresa.nome} do Monitor NFC-e? As notas já encontradas continuam no histórico.`} />
@@ -108,6 +121,8 @@ export default async function NotasNfce({ params, searchParams }: {
           {gerencia && empresa.status === "referencia" && <AdicionarNfce cnpj={empresa.cnpj} rotulo="Informar notas de referência" secundario />}
         </div>
       )}
+
+      {entrega && <EntregaPasta entrega={entrega} orgId={empresa.org_id} origem="nfce_monitor" cnpj={empresa.cnpj} mes={mesDoFiltro} />}
 
       <div className="painel-numeros nfce-numeros">
         <div className="numero-cartao">
@@ -138,16 +153,33 @@ export default async function NotasNfce({ params, searchParams }: {
           <span key={x.serie} className="cobertura-serie">
             Série <strong>{x.serie}</strong>
             {x.maior_numero ? <> até o nº <strong>{x.maior_numero}</strong></> : " aguardando a primeira consulta"}
-            {x.vagos.length > 0 && (
-              <details className="detalhe-vago">
-                <summary className="status st-alerta">{x.vagos.length === 1 ? `nº ${x.vagos[0]} vago` : `${x.vagos.length} números vagos`}</summary>
-                <div className="menu-suspenso texto-vago">
-                  <p><strong>Série {x.serie}:</strong> {x.vagos.slice(0, 30).join(", ")}{x.vagos.length > 30 ? "…" : ""}</p>
-                  <p className="suave">A SEFAZ respondeu que estes números não existem. Costuma ser nota rejeitada e número pulado: o emitente deve
-                    inutilizar o número (confira no emissor ou na EFD, C100 com COD_SIT 05). O robô confere de novo a cada consulta.</p>
-                </div>
-              </details>
-            )}
+            <IntervalosSerie aviso={avisos[x.serie]} />
+            <SaltosSerie saltos={saltos} serie={x.serie} />
+            {mesmoMes && (() => {
+              const numeros = semAvulsas(todas, avulsas).filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero);
+              const ate_ = parcialAteNumero(x.menor_consultado, numeros);
+              return ate_ ? <span className="status st-alerta" title="A leitura da numeração ainda não chegou ao começo da competência. Só avisa: o robô continua de onde parou.">
+                competência parcial até o nº {ate_}</span> : null;
+            })()}
+            {(() => {
+              const sem = vagosSemResposta(x.vagos, x.vagos_estado, hojeBR()), existem = vagosQueExistem(x.vagos, x.vagos_estado);
+              const { pendentes, encerrados } = classificarVagos(x.vagos.filter((n) => !sem.includes(n) && !existem.includes(n)), x.vagos_estado, hojeBR());
+              if (!sem.length && !existem.length && !pendentes.length && !encerrados.length) return null;
+              return (
+                <details className="detalhe-vago">
+                  <summary className="status st-alerta">{rotuloVagos(pendentes, encerrados, sem, existem)}</summary>
+                  <div className="menu-suspenso texto-vago">
+                    {pendentes.length > 0 && <p><strong>Série {x.serie}, pendentes de reconsulta:</strong> {pendentes.slice(0, 30).join(", ")}{pendentes.length > 30 ? "…" : ""}</p>}
+                    {encerrados.length > 0 && <p><strong>Série {x.serie}, encerrados:</strong> {encerrados.slice(0, 30).join(", ")}{encerrados.length > 30 ? "…" : ""}</p>}
+                    {existem.length > 0 && <p><strong>Série {x.serie}, com nota sem chave:</strong> {existem.slice(0, 30).join(", ")}{existem.length > 30 ? "…" : ""}. A SEFAZ informou que a nota existe, mas não a chave dela. Informe a chave como nota de referência.</p>}
+                    {sem.length > 0 && <p><strong>Série {x.serie}, sem resposta da SEFAZ:</strong> {sem.slice(0, 30).join(", ")}{sem.length > 30 ? "…" : ""}. A nota pode existir: confira no emissor ou na EFD.</p>}
+                    {pendentes.length + encerrados.length > 0 && <p className="suave">A SEFAZ respondeu que os números pendentes e encerrados não existem. Costuma ser nota rejeitada e número pulado: o emitente deve
+                      inutilizar o número (confira no emissor ou na EFD, C100 com COD_SIT 05). O robô confere uma vez por dia até o fim da competência
+                      (visto nos dias 29 a 31, até o dia 2 do mês seguinte); depois o número fica encerrado.</p>}
+                  </div>
+                </details>
+              );
+            })()}
           </span>
         )) : <span className="suave">As séries aparecem depois da primeira consulta.</span>}
         {reaproveitadas.length > 0 && (
@@ -182,6 +214,8 @@ export default async function NotasNfce({ params, searchParams }: {
           <Link href={`/painel/monitor/nfce/${empresa.id}?de=${limitesMes(anterior)[0]}&ate=${limitesMes(anterior)[1]}`}>{competenciaBR(anterior)}</Link>
         </span>
       </form>
+
+      <BuscaNota acervo={acervo} alvo={alvo} naTela={notas.map((n) => n.chave)} empresa={empresa} origem="nfce_monitor" entrega={entrega} />
 
       <section className={notas.length ? "cartao cartao-notas cartao-solto" : "cartao cartao-notas"}>
         <TabelaNotasNfce notas={notas} empresaId={empresa.id} />

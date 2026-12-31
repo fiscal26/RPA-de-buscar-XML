@@ -29,6 +29,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import arquivos  # noqa: E402
+import suspensos_banco  # noqa: E402
+from armazenamento import PASTA_CONTEXTOS, normalizar_id_contexto
+from entrega_drive import trava_publicacao, PublicacaoOcupada
+
+CONFIG = Path(__file__).with_name("config.json")
 
 # só as pastas de notas que vêm de Minhas Mensagens (faturas, extrato etc. não mudam)
 TIPOS_XML = ("nfe_saida", "nfe_entrada", "nfce", "cte_rem", "cte_dest")
@@ -120,41 +125,69 @@ def estado_remoto(caminho: str) -> dict | None:
     return {"md5": ((itens[0].get("Hashes") or {}).get("md5") or "").lower(), "tamanho": itens[0].get("Size")}
 
 
-def _confere(estado: dict | None, item: dict, local: Path) -> bool:
+def _confere(estado: dict | None, item: dict) -> bool:
     if estado is None:
         return False
-    if estado["md5"]:
-        return estado["md5"] == item["md5"]
-    return estado["tamanho"] == local.stat().st_size  # remoto sem MD5: confere ao menos o tamanho
+    if not estado["md5"]:
+        raise FalhaDrive("o Drive não informou o MD5. O tamanho sozinho não confirma o conteúdo")
+    return estado["md5"] == item["md5"]
+
+
+def _escritorio(raiz: Path, relativo: str) -> str:
+    # Nunca deduzir o escritório por nome. A ferramenta é manual e o volume é pequeno.
+    partes = Path(relativo).parts
+    if (len(partes) < 6 or partes[:2] != (PASTA_CONTEXTOS, "portal") or ".." in partes
+            or not partes[2].startswith("org_") or partes[3] != "sefaz_pb"):
+        raise FalhaDrive("origem sem identidade v2 do portal. Confira a migração local")
+    try:
+        org = normalizar_id_contexto(partes[2][4:].split("--", 1)[0])
+        if not (raiz / relativo).resolve().is_relative_to(raiz.joinpath(*partes[:3])):
+            raise FalhaDrive("caminho fora do escritório")
+    except (OSError, ValueError) as erro:
+        raise FalhaDrive("identidade inválida") from erro
+    return org
+
+
+def _autorizar(org: str) -> None:
+    if not suspensos_banco.ativo_agora(org, CONFIG):
+        raise FalhaDrive("escritório sem autorização vigente para o Drive")
 
 
 def aplicar(remoto: str, raiz: Path, item: dict) -> str:
     """Deixa o Drive com o destino igual ao arquivo local e sem a origem. Pode ser repetido sem efeito extra."""
+    if Path(item["origem"]).parent.parent != Path(item["destino"]).parent:
+        raise FalhaDrive("o ZIP não pertence à mesma pasta de competência")
+    org = _escritorio(raiz, item["origem"])
+    if _escritorio(raiz, item["destino"]) != org:
+        raise FalhaDrive("o destino pertence a outro escritório")
+    _autorizar(org)
     origem, destino = f"{remoto}/{item['origem']}", f"{remoto}/{item['destino']}"
     local = raiz / item["destino"]
     if not local.is_file() or md5(local) != item["md5"]:
         raise FalhaDrive(f"o arquivo local {item['destino']} mudou ou sumiu; confira antes de repetir")
     no_destino = estado_remoto(destino)
-    if no_destino is not None and not _confere(no_destino, item, local):
+    if no_destino is not None and not _confere(no_destino, item):
         raise FalhaDrive(f"já existe outro arquivo em {item['destino']} no Drive; confira")
     na_origem = estado_remoto(origem)
     if no_destino is None:
-        if na_origem is not None and _confere(na_origem, item, local):
-            r = _rclone("moveto", origem, destino)
+        _autorizar(org)  # as consultas ao Drive podem ter demorado
+        if na_origem is not None and _confere(na_origem, item):
+            r = _rclone("moveto", origem, destino, "--immutable", "--checksum")
             feito = "movido dentro do Drive"
         else:
-            r = _rclone("copyto", str(local), destino)  # fora da janela do envio automático: manda o local
+            r = _rclone("copyto", str(local), destino, "--immutable", "--checksum")  # fora da janela do envio automático: manda o local
             feito = "enviado do servidor"
         if r.returncode != 0:
             raise FalhaDrive(_erro(r))
-        if not _confere(estado_remoto(destino), item, local):
+        if not _confere(estado_remoto(destino), item):
             raise FalhaDrive(f"o Drive não confirmou {item['destino']}")
         na_origem = estado_remoto(origem)
     else:
         feito = "destino já conferido"
     if na_origem is not None:  # só apaga a cópia antiga depois de conferir o destino
-        if not _confere(na_origem, item, local):
+        if not _confere(na_origem, item):
             raise FalhaDrive(f"no Drive, {item['origem']} é diferente do arquivo movido; não apaguei")
+        _autorizar(org)
         r = _rclone("deletefile", origem)
         if r.returncode != 0:
             raise FalhaDrive(_erro(r))
@@ -171,8 +204,9 @@ def retomar(remoto: str, raiz: Path, pendencias: Pendencias) -> int:
     """Tenta de novo cada pendência do Drive. Devolve quantas continuam pendentes."""
     for item in list(pendencias.itens):
         try:
-            feito = aplicar(remoto, raiz, item)
-        except (FalhaDrive, OSError) as e:
+            with trava_publicacao(raiz):
+                feito = aplicar(remoto, raiz, item)
+        except (FalhaDrive, OSError, PublicacaoOcupada) as e:
             print(f"  {item['origem']}\n    -> {item['destino']}\n      Drive: NÃO consegui ({e}); fica pendente")
             continue
         pendencias.concluir(item)
@@ -210,7 +244,15 @@ def main(argv=None) -> int:
 
     total = repetidos = 0
     ja_pendentes = len(pendencias.itens)
+    adiados = 0
     for tipo, mes in pastas_do_tipo(raiz):
+        if no_drive:
+            try:
+                _autorizar(_escritorio(raiz, tipo.relative_to(raiz).as_posix()))
+            except FalhaDrive as erro:
+                adiados += 1
+                print(f"Movimentação adiada: {erro}")
+                continue
         for de, para in arquivos._mover_antigos(tipo, mes, simular=not a.mover,
                                                 antes_de_mexer=anotar if no_drive else None):
             if para is None:
@@ -231,7 +273,7 @@ def main(argv=None) -> int:
         print(f"ATENÇÃO: {len(pendencias.itens)} mudança(s) do Drive pendente(s), anotada(s) em {pendencias.arquivo}. "
               "Rode de novo com --mover --drive.")
         return 1
-    return 0
+    return int(adiados > 0)
 
 
 if __name__ == "__main__":

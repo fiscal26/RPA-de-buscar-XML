@@ -65,6 +65,21 @@ test('migração MEI/NFS-e, isolamento, fila e substituição de competências',
       assert.equal((await scalar('select count(*)::int as n, sum(valor)::float as v from xml_mei_nfse_meses')).n,1);
       assert.equal((await scalar('select valor::float as v from xml_mei_nfse_meses')).v,0);
     });
+    await t.test('mês já consultado é corrigido pelo pedido de outro mês; o que nunca foi consultado não nasce', async () => {
+      await db.exec(`insert into xml_mei_nfse_meses(org_id,cnpj,competencia,valor,quantidade,iniciado_em) values
+        ('${org}','${cnpj}','2025-12-01',900,2,now()-interval '1 day'),('${org}','${cnpj}','2026-01-01',70,1,now()+interval '1 day'),
+        ('${outro}','${cnpj}','2025-12-01',900,2,now()-interval '1 day')`);
+      const refeitos = [{competencia:'2025-12-01',valor:400,quantidade:1},{competencia:'2026-01-01',valor:0,quantidade:0},{competencia:'2026-02-01',valor:5,quantidade:1}];
+      await db.query(`update xml_tarefas set status='concluido', concluido_em=now(), detalhes=$2::jsonb where id=$1`,
+        [tarefa, JSON.stringify({mei_nfse:{meses:[{competencia:'2026-03-01',valor:0,quantidade:0}],refeitos}})]);
+      assert.deepEqual((await db.query(`select org_id=$1 as meu, competencia::text c, valor::float v, quantidade q, tarefa_id=$2 as desta
+        from xml_mei_nfse_meses where competencia<>'2026-03-01' order by 1 desc,2`, [org, tarefa])).rows, [
+        {meu:true,c:'2025-12-01',v:400,q:1,desta:true},
+        {meu:true,c:'2026-01-01',v:70,q:1,desta:null}, // consulta mais nova que a desta tarefa
+        {meu:false,c:'2025-12-01',v:900,q:2,desta:null},
+      ]);
+      await db.exec("delete from xml_mei_nfse_meses where competencia<>'2026-03-01'");
+    });
     await t.test('falha não apaga último resultado e tarefa atrasada não sobrescreve nova', async () => {
       const novo = await pedido();
       const tid=(await scalar('select id from xml_tarefas where agendamento_id=$1',[novo.agendamentos[0]])).id;

@@ -2,13 +2,37 @@
 
 import Formulario from "@/components/ui/Formulario";
 
+import BotaoEnviar from "@/components/ui/BotaoEnviar";
 import BotaoConfirmar from "@/components/ui/BotaoConfirmar";
 import Escolha from "@/components/ui/Escolha";
 import Icone from "@/components/Icones";
 import { useActionState, useRef } from "react";
-import { criarEscritorio, criarPessoa, excluirEscritorio, excluirPessoa, trocarSenha, type EstadoEquipe } from "./actions";
+import { CONFIRMAR_SUSPENSAO } from "@/lib/suspensao";
+import { alternarEscritorio, criarEscritorio, criarPessoa, excluirEscritorio, excluirPessoa, trocarSenha, type EstadoEquipe } from "./actions";
 
 type Org = { id: string; nome: string };
+
+export function FormSituacao({ id, nome, ativo }: Org & { ativo: boolean }) {
+  const [estado, acao, enviando] = useActionState(alternarEscritorio, undefined);
+  return (
+    <form action={acao} aria-busy={enviando}>
+      <input type="hidden" name="id" value={id} />
+      <input type="hidden" name="acao" value={ativo ? "suspender" : "liberar"} />
+      {ativo ? (
+        <BotaoConfirmar className="secundario pequeno" titulo={`Deseja realmente suspender o escritório ${nome}?`}
+          rotulo={`Suspender escritório ${nome}`} texto={CONFIRMAR_SUSPENSAO}
+          confirmar="Suspender escritório" desistir="Manter ativo" andamento="Suspendendo...">
+          Suspender escritório
+        </BotaoConfirmar>
+      ) : (
+        <BotaoEnviar className="secundario pequeno" rotulo={`Liberar escritório ${nome}`} andamento="Liberando...">
+          Liberar escritório
+        </BotaoEnviar>
+      )}
+      {estado?.erro && !enviando && <p className="faixa erro" role="alert">{estado.erro}</p>}
+    </form>
+  );
+}
 
 /** Senha provisória: digitada ou gerada aqui mesmo (12 caracteres, sem os que se confundem). */
 function CampoSenha({ id, opcional = false }: { id: string; opcional?: boolean }) {

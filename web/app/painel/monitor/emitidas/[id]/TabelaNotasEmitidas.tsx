@@ -51,7 +51,7 @@ export default function TabelaNotasEmitidas({ notas, empresaId }: { notas: NotaE
                     <small className="suave serie-nota">série {Number(n.serie)}</small>
                     {n.reaproveitada && <span className="marca-fora" title="Número emitido fora da sequência da série">fora da sequência</span>}
                   </td>
-                  <td>{n.emissao ? dataBR(diaDe(n.emissao)) : "—"}</td>
+                  <td>{n.emissao ? dataBR(diaDe(n.emissao)) : "—"}{n.emissao_estimada && <><br /><small className="suave">data estimada</small></>}</td>
                   <td className="cel-destinatario">{doc || n.destinatario_nome
                     ? <span><span className="doc">{doc}</span>{n.destinatario_nome && <small className="suave">{n.destinatario_nome}</small>}</span>
                     : <span className="suave">Chega com o XML</span>}</td>

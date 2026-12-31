@@ -1,5 +1,7 @@
 # Cadastro e acompanhamento MEI
 
+> **Na V1, este banco já está pronto.** Não rode a migração citada aqui: sozinha, ela traz de volta funções antigas. Veja [Ativação da V1](../../docs/ATIVACAO-V1.md).
+
 O botão **Trazer MEIs cadastrados**, em Monitoramento MEI, verifica os CNPJs já cadastrados na SEFAZ e na NFS-e do escritório, sem duplicação. Uma confirmação inclui os elegíveis selecionados. Desmarcar apenas adia a inclusão; **Ignorar este CNPJ** registra uma exclusão persistente. Pausar/ignorar não exige datas, não apaga documentos ou valores e não é desfeito por importação ou indicação em XML.
 
 Depois da ativação, CNPJs realmente novos são verificados e incluídos automaticamente se a base confirmar SIMEI e datas válidas. A carteira antiga não é incluída ao aplicar a migração. A ausência de Dossiê MEI no legado não comprova exclusão: o lote exige confirmação explícita. O banco conserva datas manuais, abertura e início no SIMEI separados, período, decisões e auditoria. Retorno atual “não MEI” em empresa acompanhada gera revisão, preservando histórico e sem deduzir desenquadramento. Uma empresa com fim de período continua acessível nos anos abrangidos.

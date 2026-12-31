@@ -28,3 +28,13 @@ test('erro técnico de outro serviço diz com quem não houve contato', () => {
   assert.equal(mensagemParaTela("Traceback (most recent call last): ValueError").texto, 'Não foi possível contato com o serviço consultado.');
   assert.ok(m.tecnico);
 });
+
+test('falha ao gravar arquivo não é atribuída à SEFAZ', () => {
+  for (const bruta of ["[Errno 13] Permission denied: '/home/lotivisse/xml/arquivos/portal/org/sefaz_pb/ie_1/092026/NF-e Saida.xml'",
+    "[WinError 32] O arquivo já está sendo usado por outro processo: 'C:\\\\XML\\\\sefaz_pb\\\\NF-e Saida.xml'", '[Errno 28] No space left on device']) {
+    const m = mensagemParaTela(bruta);
+    assert.equal(m.texto, 'O robô não conseguiu gravar os arquivos. Agende de novo; se repetir, fale com a LotiVisse.');
+    assert.equal(m.tecnico, bruta);
+  }
+  assert.match(mensagemParaTela("sem contato com a SEFAZ: HTTPSConnectionPool(host='x', port=443): [Errno 111] Connection refused: 'x'").texto, /contato com a SEFAZ/);
+});

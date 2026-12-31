@@ -72,3 +72,20 @@ def ret_dist(cstat: str, ult: int, maximo: int, docs: list[str] = (), motivo: st
 <xMotivo>{motivo or ('Documento(s) localizado(s)' if cstat == '138' else 'Nenhum documento localizado')}</xMotivo>
 <dhResp>2026-11-07T11:00:00-03:00</dhResp><ultNSU>{ult:015d}</ultNSU><maxNSU>{maximo:015d}</maxNSU>{lote}</retDistDFeInt>
 </nfeDistDFeInteresseResult></nfeDistDFeInteresseResponse></soap:Body></soap:Envelope>""".encode()
+
+
+ORG_EXEMPLO = "00000000-0000-4000-8000-00000000a0a1"
+
+
+def contexto_recebidas(codigo: str = "15", org: str = ORG_EXEMPLO, cnpj: str = DEST, nome: str = "Padaria"):
+    """Contexto v2 das NF-e recebidas (R26): escritório fictício + CNPJ do destinatário."""
+    from armazenamento import ContextoArmazenamento
+    return ContextoArmazenamento("portal", org, "nfe_recebidas", "cnpj", cnpj, nome, codigo, "Contábil Sousa")
+
+
+def pasta_recebidas(destino, competencia_mmaaaa: str, contexto=None):
+    """Pasta NF-e Recebidas da empresa na árvore v2 (só leitura)."""
+    from armazenamento import abrir_empresa
+    import nfe
+    with abrir_empresa(destino, contexto or contexto_recebidas(), somente_leitura=True) as empresa:
+        return empresa / competencia_mmaaaa / nfe.PASTA_RECEBIDAS

@@ -2,7 +2,12 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import AutoRefresh from "@/components/AutoRefresh";
 import Icone from "@/components/Icones";
+import { carregarEntrega } from "@/lib/pastas-dados";
 import MensagemRobo from "@/components/ui/MensagemRobo";
+import EntregaPasta from "../../EntregaPasta";
+import BuscaNota from "../../BuscaNota";
+import { carregarBusca } from "@/lib/busca-dados";
+import { lerNumero } from "@/lib/busca-nota";
 import BotaoRemover from "../../../empresas/BotaoRemover";
 import { contexto } from "@/lib/sessao";
 import { dataBR, dataHoraBR, formatarDocumento } from "@/lib/documentos";
@@ -10,6 +15,8 @@ import { competenciaBR, limitesMes, mesAnterior, mesDe, reais } from "@/lib/nfce
 import { SITUACAO_EMPRESA_EMITIDAS, resumirEmitidas } from "@/lib/nfe-emitidas";
 import { carregarEmpresaEmitidas, carregarEmpresasEmitidas, carregarNotasEmitidas, carregarSeriesEmitidas } from "@/lib/nfe-emitidas-dados";
 import { consultarAgoraEmitidas, reconsultarEmitidas, removerEmitidas } from "../actions";
+import { avisosDaNumeracao, carregarSaltos, semAvulsas } from "@/lib/nfce-dados";
+import { hojeBR } from "@/lib/vagos";
 import SeriesEmitidas from "./SeriesEmitidas";
 import TabelaNotasEmitidas from "./TabelaNotasEmitidas";
 
@@ -35,9 +42,15 @@ export default async function NotasEmitidas({ params, searchParams }: {
   const serie = (filtros.serie ?? "").replace(/\D/g, "").slice(0, 3);
   const termo = (filtros.q ?? "").trim().slice(0, 60);
 
-  const [{ dados: empresas }, todas, series] = await Promise.all([
+  const [{ dados: empresas }, todas, series, saltos, entrega] = await Promise.all([
     carregarEmpresasEmitidas(supabase), carregarNotasEmitidas(supabase, de, ate, empresa), carregarSeriesEmitidas(supabase, empresa.id),
+    carregarSaltos(supabase, empresa.id), carregarEntrega(supabase, empresa.org_id, "nfe_emitidas", empresa.cnpj),
   ]);
+  const alvo = lerNumero(termo, serie, series.map((x) => x.serie), empresa.cnpj, "55");
+  const acervo = await carregarBusca(supabase, empresa, "nfe_emitidas", alvo);
+  const avulsas = acervo && acervo !== "falha" ? acervo.avulsas : [];
+  const mesmoMes = de.slice(0, 7) === ate.slice(0, 7);
+  const avisos = mesmoMes ? await avisosDaNumeracao(supabase, "xml_nfe_emit_notas", empresa, de, series, todas, avulsas) : {};
   todas.sort((a, b) => (b.emissao ?? "").localeCompare(a.emissao ?? "") || b.numero - a.numero);
   const digitos = termo.replace(/\D/g, "");
   const minusculo = termo.toLowerCase();
@@ -48,7 +61,6 @@ export default async function NotasEmitidas({ params, searchParams }: {
   const r = resumirEmitidas(notas);
   const s = SITUACAO_EMPRESA_EMITIDAS[empresa.status] ?? SITUACAO_EMPRESA_EMITIDAS.fila;
   const mesDoFiltro = de.slice(0, 7);
-  const mesmoMes = mesDoFiltro === ate.slice(0, 7);
   const comXml = todas.filter((n) => n.situacao === "autorizada" && n.xml_pronto).length;
   const filtrado = !!(filtros.de || filtros.ate || status || serie || termo);
   const anterior = mesAnterior(mesAtual);
@@ -99,8 +111,8 @@ export default async function NotasEmitidas({ params, searchParams }: {
                   <Icone nome="visto" tamanho={18} /> Reconsultar a situação das notas</button></form></li>
               <li>{mesmoMes && comXml ? <a className="item-menu" href={pacote} download><Icone nome="pacote" tamanho={18} /> Baixar XML da competência</a>
                 : <button type="button" className="item-menu" disabled><Icone nome="pacote" tamanho={18} /> Baixar XML da competência</button>}</li>
-              <li className="info-menu"><Icone nome="arquivo" tamanho={18} />
-                <span>XML e DANFE também na pasta da empresa no Google Drive, em <code>MMAAAA/NF-e Emitidas</code></span></li>
+              {!entrega && <li className="info-menu"><Icone nome="arquivo" tamanho={18} />
+                  <span>XML e DANFE também na pasta da empresa no Google Drive, em <code>MMAAAA/NF-e Emitidas</code></span></li>}
               {gerencia && (
                 <li className="item-perigo"><form action={removerEmitidas}><input type="hidden" name="id" value={empresa.id} />
                   <BotaoRemover apelido={empresa.nome} pergunta={`Desligar a captura de NF-e emitidas de ${empresa.nome}? As notas já encontradas continuam no histórico.`} />
@@ -114,7 +126,11 @@ export default async function NotasEmitidas({ params, searchParams }: {
         <div className="faixa alerta"><MensagemRobo texto={empresa.mensagem} /></div>
       )}
 
-      <SeriesEmitidas empresaId={empresa.id} series={series} gerencia={gerencia} ie={empresa.ie} />
+      <SeriesEmitidas empresaId={empresa.id} series={series} gerencia={gerencia} ie={empresa.ie} hoje={hojeBR()}
+        numerosPorSerie={mesmoMes ? Object.fromEntries(series.map((x) => [x.serie, semAvulsas(todas, avulsas).filter((n) => Number(n.serie) === Number(x.serie)).map((n) => n.numero)])) : {}}
+        avisos={avisos} saltos={saltos} />
+
+      {entrega && <EntregaPasta entrega={entrega} orgId={empresa.org_id} origem="nfe_emitidas" cnpj={empresa.cnpj} mes={mesDoFiltro} />}
 
       <div className="painel-numeros nfce-numeros">
         <div className="numero-cartao">
@@ -166,6 +182,8 @@ export default async function NotasEmitidas({ params, searchParams }: {
           <Link href={`${base}?de=${limitesMes(anterior)[0]}&ate=${limitesMes(anterior)[1]}`}>{competenciaBR(anterior)}</Link>
         </span>
       </form>
+
+      <BuscaNota acervo={acervo} alvo={alvo} naTela={notas.map((n) => n.chave)} empresa={empresa} origem="nfe_emitidas" entrega={entrega} />
 
       <section className={notas.length ? "cartao cartao-notas cartao-solto" : "cartao cartao-notas"}>
         <TabelaNotasEmitidas notas={notas} empresaId={empresa.id} />

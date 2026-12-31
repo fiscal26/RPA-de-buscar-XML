@@ -65,6 +65,8 @@ class ClienteMeuDanfe:
         self.ultimo_download: dict = {}  # name, type e format do último download (sem o XML), para diagnóstico
 
     def _pedir(self, metodo: str, caminho: str) -> dict:
+        if re.search(r"\s", self.api_key):  # a biblioteca recusaria, com a chave no texto do erro
+            raise ErroMeuDanfe("a API Key do Meu Danfe tem espaço ou quebra de linha no meio; corrija no config.json", interromper=True)
         r = getattr(self.http, metodo)(f"{self.api}/{caminho}",
                                        headers={"Api-Key": self.api_key, "Accept": "application/json"},
                                        timeout=self.timeout)

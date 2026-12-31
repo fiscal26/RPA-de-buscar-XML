@@ -8,6 +8,7 @@ import { agruparEmpresas, type LinhaEmpresa } from "@/lib/empresas";
 import FormCadastroMei from "../mei/FormCadastroMei";
 import { schemaMeiAusente, lerTodosMei, type DecisaoMei } from "@/lib/mei-acompanhamento";
 import type { CadastroMei } from "@/lib/mei-carteira";
+import { temPastas } from "@/lib/pastas-dados";
 
 type Empresa = {
   id: string; org_id: string; ie: string; cnpj: string; codigo: string; nome: string; nome_fixo?: boolean; tipos: string[];
@@ -21,7 +22,7 @@ export default async function Empresas({ searchParams }: { searchParams: Promise
   const solicitada = (await searchParams).mei;
   const { supabase, admin, perfil } = await contexto();
   // Senhas e certificados cifrados não são lidos nesta tela.
-  const [{ data: e }, { data: a }, { data: n }, { data: c }, rMei, rSugestoes, rDecisoes] = await Promise.all([
+  const [{ data: e }, { data: a }, { data: n }, { data: c }, rMei, rSugestoes, rDecisoes, comPastas] = await Promise.all([
     lerTodosMei(supabase.from("xml_empresas").select("*, xml_acessos(login), organizacoes(nome)").order("nome").order("id")),
     lerTodosMei(supabase.from("xml_acessos").select("id, login, atualizado_em").order("login").order("id")),
     lerTodosMei(supabase.from("xml_nfse_empresas").select("id, org_id, cnpj, codigo, nome, nome_fixo, tipos, organizacoes(nome)").order("nome").order("id")),
@@ -29,6 +30,7 @@ export default async function Empresas({ searchParams }: { searchParams: Promise
     supabase.from("xml_mei_cadastros").select("org_id, cnpj, nome, ativo, inicio_atividade, inicio_mei, fim_mei"),
     supabase.from("xml_tarefas").select("org_id, ie").contains("detalhes", { mei_nfse: { detectado_no_xml: true } }).limit(10000),
     lerTodosMei<DecisaoMei>(supabase.from("xml_mei_acompanhamento").select("org_id,cnpj,estado,origem,motivo,versao").order("org_id").order("cnpj")),
+    temPastas(supabase).catch(() => false), // o atalho nunca derruba a tela
   ]);
   const empresas = (e ?? []) as unknown as Empresa[];
   const acessos = (a ?? []) as Acesso[];
@@ -70,7 +72,7 @@ export default async function Empresas({ searchParams }: { searchParams: Promise
   return <>
     <header className="empresas-cabecalho">
       <div><h1>Empresas</h1><p className="suave">{agrupadas.length} empresas · SEFAZ e NFS-e</p></div>
-      <div className="linha"><Link className="botao" href="/painel/empresas/nova">Cadastrar empresa</Link>{(admin || perfil.papel === "gestor") && <Link className="botao secundario" href="/painel/mei/gerenciar">Gerenciar MEIs</Link>}<Link className="botao secundario" href="/painel/agendar">Importar planilha</Link></div>
+      <div className="linha"><Link className="botao" href="/painel/empresas/nova">Cadastrar empresa</Link>{comPastas && <Link className="botao secundario" href="/painel/empresas/pastas">Pastas no Drive</Link>}{(admin || perfil.papel === "gestor") && <Link className="botao secundario" href="/painel/mei/gerenciar">Gerenciar MEIs</Link>}<Link className="botao secundario" href="/painel/agendar">Importar planilha</Link></div>
     </header>
     <ListaEmpresas empresas={agrupadas} />
     {(admin || perfil.papel === "gestor") && <details className="empresas-painel" open={!!empresaInicial}>

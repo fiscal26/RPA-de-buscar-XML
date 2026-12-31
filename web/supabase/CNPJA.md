@@ -1,5 +1,7 @@
 # CNPJá pública no cadastro MEI
 
+> **Na V1, este banco já está pronto.** Não rode a migração citada aqui: sozinha, ela traz de volta funções antigas. Veja [Ativação da V1](../../docs/ATIVACAO-V1.md).
+
 Integração exclusiva com `GET https://open.cnpja.com/office/{cnpj}`. Não usa API comercial, chave, assinatura ou consulta paga.
 
 ## Uso

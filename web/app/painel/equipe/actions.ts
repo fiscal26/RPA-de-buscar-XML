@@ -5,6 +5,9 @@ import { contexto } from "@/lib/sessao";
 import { clienteAdmin } from "@/lib/supabase/admin";
 import { corrigirNome } from "@/lib/nomes";
 import { emailConfigurado, enderecoSite, enviarEmail, linkCriarSenha } from "@/lib/email";
+import { repetirSeCruzar } from "@/lib/pedido";
+import { falhaDaSenha } from "@/lib/senha";
+import { ativoPedido, FALHA_ALTERAR_ESCRITORIO } from "@/lib/suspensao";
 
 export type EstadoEquipe = { ok?: string; erro?: string } | undefined;
 
@@ -33,15 +36,17 @@ async function criarAcesso(dados: ReturnType<typeof campos>, orgId: string, pape
   const senha = dados.senha || Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(36)).join("");
   const { data, error } = await db.auth.admin.createUser({ email: dados.email, password: senha, email_confirm: true });
   if (error || !data.user) {
-    return /already|registered|exists/i.test(error?.message ?? "")
-      ? `Já existe um acesso com o e-mail ${dados.email}.`
-      : `Não consegui criar o acesso: ${error?.message ?? "erro desconhecido"}.`;
+    if (/already|registered|exists/i.test(error?.message ?? "")) return `Já existe um acesso com o e-mail ${dados.email}.`;
+    if (error?.code === "weak_password") return falhaDaSenha(error);
+    console.error("criar acesso:", error?.code, error?.message);
+    return "Não consegui criar o acesso agora. Tente de novo em alguns minutos.";
   }
   const { error: erroPerfil } = await db.from("perfis")
     .insert({ id: data.user.id, org_id: orgId, nome: dados.nome, email: dados.email, papel, ativo: true });
   if (erroPerfil) {
     await db.auth.admin.deleteUser(data.user.id);
-    return `Não consegui salvar o perfil: ${erroPerfil.message}.`;
+    console.error("criar perfil:", erroPerfil.message);
+    return "Não consegui criar o acesso agora. Tente de novo em alguns minutos.";
   }
   return null;
 }
@@ -126,18 +131,30 @@ export async function trocarSenha(_: EstadoEquipe, form: FormData): Promise<Esta
   const senha = String(form.get("senha") ?? "");
   if (senha.length < 8) return { erro: "A senha provisória precisa de pelo menos 8 caracteres." };
   const { error } = await clienteAdmin().auth.admin.updateUserById(alvo.id, { password: senha });
-  if (error) return { erro: `Não consegui trocar a senha: ${error.message}.` };
+  if (error) return { erro: falhaDaSenha(error) };
   return { ok: `Senha provisória de ${alvo.nome} definida.` };
 }
 
-export async function alternarEscritorio(form: FormData) {
+export async function alternarEscritorio(_: EstadoEquipe, form: FormData): Promise<EstadoEquipe> {
   const { admin } = await contexto();
   if (!admin) return;
   const id = String(form.get("id") ?? "");
-  const { data: org } = await clienteAdmin().from("organizacoes").select("ativo").eq("id", id).maybeSingle();
-  if (!org) return;
-  await clienteAdmin().from("organizacoes").update({ ativo: !org.ativo }).eq("id", id);
+  // PO-78-28: o formulário diz o que fazer (suspender, depois de confirmado no diálogo, ou liberar); reenviar o mesmo
+  // pedido não desfaz o anterior. Suspender deixa o escritório em "Suspensão em processamento" até o robô confirmar.
+  const ativo = ativoPedido(form.get("acao"));
+  if (!id || ativo === null) return;
+  let confirmado = false;
+  try {
+    const { data, error } = await repetirSeCruzar(() => clienteAdmin().from("organizacoes").update({ ativo }).eq("id", id).select("id"));
+    confirmado = !error && data?.length === 1 && data[0].id === id;
+  } catch {
+    // A conexão pode cair mesmo depois da gravação. Atualize a situação antes de sugerir uma nova ação.
+  }
   revalidatePath("/painel/equipe");
+  if (!confirmado) {
+    console.error("Não foi possível confirmar a alteração do escritório.");
+    return { erro: FALHA_ALTERAR_ESCRITORIO };
+  }
 }
 
 /** Exclui o acesso de vez (o login some e a pessoa não entra mais). Admin: qualquer pessoa; gestor: só colaboradores. */

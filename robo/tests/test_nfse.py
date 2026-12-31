@@ -389,6 +389,20 @@ def test_resumo_mei_reprocessado_inclui_cancelamento_sem_duplicar(chaves, cfg_nf
         assert r.detalhes["mei_nfse"]["meses"] == [{"competencia": "2026-09-01", "valor": 1000.0, "quantidade": 1}]
 
 
+@pytest.mark.parametrize("codigo, vale", [
+    ("e101101", False), ("e105102", False), ("e105104", False), ("e305101", False),  # cancelamento, substituição, deferido, por ofício
+    ("e105105", True), ("e101103", True), ("e305102", True), ("e305103", True),  # indeferido, só solicitado, bloqueio, desbloqueio
+])
+def test_so_cancelamento_efetivado_tira_a_nota(chaves, cfg_nfse, codigo, vale):
+    """Códigos do esquema oficial (tiposEventos_v1.01.xsd). Pedido de cancelamento negado deixa a nota valendo."""
+    import robo_xml
+    docs = [documentos_exemplo()[0], (2, "EVENTO", C1, evento_xml(C1, codigo))]
+    r = robo_xml.executar_nfse(cfg_nfse, tarefa(chaves, ["nfse_emitidas", "nfse_retencoes"]), chaves[0], sessao_falsa=PortalFalso(docs))
+    assert r.qtd_xml == vale and r.detalhes["mei_nfse"]["meses"][0]["valor"] == (1000.0 if vale else 0)
+    lotes = [p.read_text(encoding="utf-8") for p in Path(cfg_nfse["pastas"]["destino"]).rglob("NFS-e Emitidas 092026.xml")]
+    assert [C1 in lote for lote in lotes] == ([True] if vale else [])
+
+
 def test_mei_sem_nota_registra_zero_confirmado(chaves, cfg_nfse):
     import robo_xml
     r = robo_xml.executar_nfse(cfg_nfse, tarefa(chaves, ["nfse_emitidas"]), chaves[0], sessao_falsa=PortalFalso([]))

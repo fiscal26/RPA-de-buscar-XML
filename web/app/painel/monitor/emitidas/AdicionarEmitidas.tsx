@@ -54,7 +54,7 @@ export default function AdicionarEmitidas({ organizacoes }: { organizacoes?: Org
           </label>
           <fieldset>
             <legend>Nota de referência por série</legend>
-            <p className="suave">Uma NF-e emitida de cada série, do mês atual ou dos 2 anteriores. O robô percorre a numeração a partir dela.
+            <p className="suave">Uma NF-e de cada série, emitida nos últimos 30 dias. O robô percorre a numeração a partir dela.
               Pode deixar para depois: a empresa fica esperando a nota de referência.</p>
             {chaves.map((k, i) => (
               <div className="linha-serie" key={k}>

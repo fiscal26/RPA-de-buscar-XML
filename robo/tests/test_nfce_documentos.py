@@ -73,6 +73,7 @@ def test_xml_de_importacao_sem_assinatura_com_desconto_rateado(monkeypatch):
     modelo = xi.modelo_emitente(_modelo_xml())
     xml, avisos = xi.montar_xml(d, modelo)
     raiz = ET.fromstring(xml)
+    assert "consulta publica da SEFAZ-RN. Nao e o XML autorizado" in raiz.findtext(f".//{NS}infCpl"), "sem a hora: reler não pode criar versão nova"
     assert raiz.find(f".//{{http://www.w3.org/2000/09/xmldsig#}}Signature") is None
     assert raiz.findtext(f".//{NS}verAplic") == "LOTIVISSE-CONSULTA" and "ARQUIVO DE IMPORTACAO" in raiz.findtext(f".//{NS}infCpl")
     descontos = [float(x.text) for x in raiz.iter(f"{NS}vDesc")][:-1]  # o último é o total

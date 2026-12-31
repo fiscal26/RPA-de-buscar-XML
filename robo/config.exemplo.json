@@ -1,6 +1,7 @@
 {
   "_comentario": "Copie para config.json e altere só o que precisar. Padrões em config.py.",
   "_pastas": "Sem a chave pastas, os arquivos vão para Documentos\\RPA XML LotiVisse deste computador. Para outra pasta: \"pastas\": {\"destino\": \"D:\\\\Clientes\\\\XML\"}",
+  "_so_neste_computador": "Robô que não envia ao Google Drive: \"pastas\": {\"so_neste_computador\": true}. Sem isso, os pedidos esperam a pasta do Drive ser configurada.",
   "_banco": "Confira --conferir-banco e use --confirmar-banco com a URL esperada. SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY prevalecem sobre portal.",
   "armazenamento": {
     "local_id": "",

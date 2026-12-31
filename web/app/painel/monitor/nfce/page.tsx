@@ -35,7 +35,7 @@ export default async function MonitorNfce() {
       <div className="cabeca-pagina">
         <div>
           <p className="sobretitulo">Monitor Fiscal</p>
-          <h1>NFC-e (65) <span className="titulo-detalhe">· Cupons de venda</span></h1>
+          <h1>NFC-e (65) <span className="titulo-detalhe">· Cupons de venda</span> <span className="selo-beta" title="Em teste: confira os totais">Beta</span></h1>
           <p className="suave">
             O robô acompanha a numeração de cada série com o certificado A1 da empresa, confere a situação de cada cupom
             na SEFAZ e entrega o PDF, o DANFC-e e o XML de importação da competência.

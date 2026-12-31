@@ -37,7 +37,7 @@ export default async function NfeEmitidas() {
       <div className="cabeca-pagina">
         <div>
           <p className="sobretitulo">Monitor Fiscal</p>
-          <h1>NF-e (55) <span className="titulo-detalhe">· Emitidas</span></h1>
+          <h1>NF-e (55) <span className="titulo-detalhe">· Emitidas</span> <span className="selo-beta" title="Em teste: confira os totais">Beta</span></h1>
           <p className="suave">
             A partir de uma nota de referência por série, o robô acompanha a numeração com o certificado A1 da empresa, confere a situação
             de cada NF-e na SEFAZ e traz o XML autorizado e o DANFE.

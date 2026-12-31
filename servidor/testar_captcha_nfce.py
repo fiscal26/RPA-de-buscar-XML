@@ -33,7 +33,6 @@ Uma nota a cada 5 segundos, no máximo 20 por rodada (--max).
 from __future__ import annotations
 
 import argparse
-import base64
 import csv
 import getpass
 import html
@@ -41,7 +40,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
 import webbrowser
 from datetime import datetime
@@ -53,9 +51,9 @@ import requests
 
 AQUI = Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI.parent / "robo"))
-from nfce_rn_consulta import POR_CHAVE, _Formulario, abrir_por_chave, baixar_pdf  # noqa: E402,F401
+from nfce_rn_consulta import POR_CHAVE, DoisCaptcha, _Formulario, abrir_por_chave, baixar_pdf  # noqa: E402,F401
+
 CONSULTA = "https://nfce.sefaz.rn.gov.br/consultarNFCe.aspx"
-DOISCAPTCHA = "https://2captcha.com"
 INTERVALO = 5
 
 
@@ -145,49 +143,27 @@ def ler_danfe(pagina: str) -> dict:
 
 
 # --------------------------------------------------------------------- captcha
-class Captcha:
-    def __init__(self, modo: str, chave_api: str = "", pasta: Path | None = None):
-        self.modo, self.chave_api, self.pasta = modo, chave_api, pasta
-        self.ultimo_id = ""
-        self.gasto = 0
+class Manual:
+    """A pessoa digita o código. Pelo 2Captcha é a mesma classe do robô, que não mostra a chave da API quando a rede cai."""
+    gasto = 0
+
+    def __init__(self, pasta: Path):
+        self.pasta = pasta
 
     def resolver(self, imagem: bytes, nome: str, numerico: bool = False) -> str:
-        if self.modo == "manual":
-            arq = (self.pasta or Path(tempfile.gettempdir())) / f"captcha_{nome}.jpg"
-            arq.write_bytes(imagem)
-            try:
-                webbrowser.open(arq.as_uri())
-            except Exception:
-                pass
-            return input(f"      Digite o código da imagem ({arq.name}): ").strip()
-        r = requests.post(f"{DOISCAPTCHA}/in.php", timeout=60, data={
-            "key": self.chave_api, "method": "base64", "body": base64.b64encode(imagem).decode(), "json": 1,
-            "min_len": 4, "max_len": 6, "language": 2, "lang": "pt", "numeric": 1 if numerico else 0})
-        d = r.json()
-        if d.get("status") != 1:
-            raise RuntimeError(f"2Captcha recusou o envio: {d.get('request')}")
-        self.ultimo_id = d["request"]
-        self.gasto += 1
-        for _ in range(24):  # até ~2 minutos
-            time.sleep(5)
-            d = requests.get(f"{DOISCAPTCHA}/res.php", timeout=60, params={
-                "key": self.chave_api, "action": "get", "id": self.ultimo_id, "json": 1}).json()
-            if d.get("status") == 1:
-                return str(d["request"]).strip()
-            if d.get("request") != "CAPCHA_NOT_READY":
-                raise RuntimeError(f"2Captcha: {d.get('request')}")
-        raise RuntimeError("2Captcha não respondeu em 2 minutos")
+        arq = self.pasta / f"captcha_{nome}.jpg"
+        arq.write_bytes(imagem)
+        try:
+            webbrowser.open(arq.as_uri())
+        except Exception:
+            pass
+        return input(f"      Digite o código da imagem ({arq.name}): ").strip()
 
     def errou(self) -> None:
-        if self.modo == "2captcha" and self.ultimo_id:
-            try:
-                requests.get(f"{DOISCAPTCHA}/res.php", timeout=30, params={
-                    "key": self.chave_api, "action": "reportbad", "id": self.ultimo_id, "json": 1})
-            except requests.RequestException:
-                pass
+        pass
 
 
-def abrir_danfe(chave: str, captcha: Captcha, pasta: Path, tentativas: int = 3) -> tuple[str, str]:
+def abrir_danfe(chave: str, captcha: DoisCaptcha | Manual, pasta: Path, tentativas: int = 3) -> tuple[str, str]:
     """(html da página do DANFE, situação do teste). Uma sessão nova por nota."""
     s = requests.Session()
     s.headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
@@ -254,9 +230,7 @@ def main() -> int:
         chave_api = os.environ.get("DOISCAPTCHA_CHAVE", "").strip() or getpass.getpass(
             "Chave da API do 2Captcha (não aparece na tela): ").strip()
         try:
-            saldo = requests.get(f"{DOISCAPTCHA}/res.php", timeout=30,
-                                 params={"key": chave_api, "action": "getbalance", "json": 1}).json()
-            print(f"Saldo no 2Captcha: US$ {saldo.get('request')}")
+            print(f"Saldo no 2Captcha: US$ {DoisCaptcha(chave_api).saldo()}")
         except Exception as e:
             print(f"Não consegui ver o saldo do 2Captcha ({e}).")
 
@@ -270,7 +244,7 @@ def main() -> int:
             return 1
     pasta = AQUI / f"captcha_{datetime.now():%Y%m%d_%H%M%S}"
     pasta.mkdir()
-    captcha = Captcha(a.captcha, chave_api, pasta)
+    captcha = DoisCaptcha(chave_api) if a.captcha == "2captcha" else Manual(pasta)
     importacao: dict[str, bytes] = {}
     pendentes: list[str] = []
     linhas = ["numero;chave;resultado;itens;valor_pago;situacao;protocolo"]

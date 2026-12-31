@@ -7,6 +7,7 @@ O `config.json` fica fora do Git porque guarda credenciais.
 import copy
 import json
 import os
+import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
@@ -75,13 +76,17 @@ PADRAO = {
         # Onde os arquivos ficam. Vazio = pasta Documentos deste computador / RPA XML LotiVisse
         # ATF e NFS-e usam Arquivos por empresa v2/<contexto>/<origem>/<documento>/...
         "destino": "",
+        # Verdadeiro só no robô que guarda os arquivos no próprio computador e não tem Google Drive: o pedido termina sem entrega.
+        # Falso, sem a pasta do Drive configurada, o pedido espera (Spec 04).
+        "so_neste_computador": False,
         # Gravador/fluxos ainda não integrados. No ATF, diagnóstico é sempre por contexto e execução.
         "diagnostico": "",
         # Compatibilidade do Monitor Fiscal nesta etapa. ATF e NFS-e usam sempre UUID do escritório.
         "por_escritorio": False,
         # Compatibilidade do Monitor. ATF/NFS-e reencontram meses existentes; novos usam MMAAAA.
         "formato_competencia": "MMAAAA",
-        # PDF de cada NF-e, NFC-e e CT-e baixado do ATF (DANFE/DANFC-e/DACTE gerado do XML), em <tipo>/PDF/
+        # PDF das notas baixadas do ATF, gerado do XML, em <tipo>/PDF/: NF-e (DANFE) reunida em PDFs de até 50 notas,
+        # CT-e (DACTE) um por nota; NFC-e do ATF não ganha PDF
         "pdf_das_notas": True,
     },
     "chaves": {
@@ -353,6 +358,9 @@ def carregar(*, preparar_pastas: bool = True) -> dict:
     portal = cfg["portal"]
     portal["supabase_url"] = os.environ.get("SUPABASE_URL", portal["supabase_url"])
     portal["chave_service_role"] = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", portal["chave_service_role"])
+    portal["chave_service_role"] = str(portal["chave_service_role"]).strip()
+    if re.search(r"\s", portal["chave_service_role"]):  # a biblioteca recusaria, com a chave no texto do erro
+        raise ConfigInvalida('"portal" > "chave_service_role" tem espaço ou quebra de linha no meio. Copie a chave de novo.')
     filas = [str(f).strip().lower() for f in (portal.get("filas") or [])]
     erradas = [f for f in filas if f not in FILAS]
     if erradas or not filas:
@@ -362,4 +370,6 @@ def carregar(*, preparar_pastas: bool = True) -> dict:
     if formato not in ("MMAAAA", "AAAA-MM"):
         raise ConfigInvalida(f'"pastas" > "formato_competencia" no config.json aceita MMAAAA ou AAAA-MM (veio: {formato}).')
     cfg["pastas"]["formato_competencia"] = formato
+    if not isinstance(cfg["pastas"].get("so_neste_computador"), bool):
+        raise ConfigInvalida('"pastas" > "so_neste_computador" no config.json aceita true ou false, sem aspas.')
     return cfg
