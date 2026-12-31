@@ -1,0 +1,46 @@
+# LotiVisse V1.0.0 | SPEC 06 — Homologação integrada e gate de lançamento
+
+**PR #78 · 14/12/2026 · Gate após correções; preparação paralela sem executar ambiente externo não autorizado**
+
+**Rastreabilidade:** R30/R31/R33/R35/R38/R40/R48/R49/R59/R60/R66/R67; R37/R65 condicionais; V07/V08, M09/S03/S05/S07/S10/S12/S13, D01/D03/D05. IDs e linhas referem-se à revisão de impacto anexada, não a nova auditoria do HEAD.
+
+## Protocolo obrigatório de execução (todas as frentes)
+
+Atue como Staff Software Engineer responsável por corrigir impeditivos reais da LotiVisse V1.0.0. Modo IMPLEMENTAÇÃO CONTROLADA, apenas nesta frente. A aprovação de release não é delegada ao agente.
+
+1. Leia `AGENTS.md`, `STATE.md` se existir, F00, `docs/engineering/PO-DECISIONS.md`, `docs/engineering/PR-REVIEW-SPEC.md`, `docs/engineering/V1.0.0-RELEASE-BLOCKERS-SPEC.md`, o questionário e a revisão de impacto anexados. Consulte decisões posteriores autorizadas. Fixe o HEAD e o SHA funcional atuais; a referência histórica desta spec é PR #78, HEAD `9ebe7753774108dcefa196803a7cfea14bb78dc7`, funcional `d4db043dfd49054a3c177b1e444ffbacd43bf18d`. Não presuma que o HEAD atual seja igual. Identifique trabalho de outros agentes, mudanças locais e branch de destino (há divergência AGENTS/F00). Não sobrescreva alterações alheias, não cherry-pick PR paralelo sem revisar, não faça merge/deploy. Se não houver autorização de escrita no repositório, produza plano/diff sem alterar.
+2. Consulte as falas e complementos da PO antes das interpretações técnicas. Uma decisão nova substitui somente a obrigação incompatível. Preserve os demais contratos, testes válidos e adiamentos. Registre delta no registro canônico e spec de release quando autorizado: ID, decisão anterior, nova, requisito, arquivos, testes substituídos e justificativa. Não eleve hipótese ou preferência a requisito obrigatório.
+3. Use três papéis independentes: A — engenharia/diagnóstico e implementação; B — qualidade, contraprovas e oráculos independentes; C — Staff crítico, sem autoria da correção, revisando invariantes, variantes, concorrência, recuperação e efeitos em outros fluxos. A coordenação reconcilia resultados. B reproduz antes e valida depois; C faz primeira refutação e segunda revisão após correções. Se não houver subagentes reais, declare e execute papéis separados sem simular independência. Não use votação ou quantidade de testes como aceite.
+4. Reproduza no SHA atual com dados fictícios; se já corrigido, prove com os mesmos oráculos e não implemente novamente. Corrija a causa compartilhada, incluindo tarefa, timer e reconciliação quando aplicáveis. Priorize código e contratos existentes; não introduza plataforma, dependência ou arquitetura nova sem necessidade demonstrada. Testes anteriores que codificam comportamento revogado devem mudar explicitamente; não remover cobertura para obter verde. Teste positivo, negativo e regressão cruzada; nenhuma prova de mocks equivale a homologação externa.
+5. Severidade: P0 = risco material de violação de isolamento, perda/corrupção grave ou irreversível; P1 = função obrigatória inviável, entrega falsa ou resultado fiscal materialmente incorreto. P2 e melhorias ficam fora desta execução salvo se forem causa necessária de P0/P1. Classifique evidência como reproduzido, análise estática, corrigido comprovado, parcial, hipótese ou homologação pendente. Só marque um impeditivo encerrado com prova do comportamento final. Não amplie escopo por preferência, desgaste, número de commits ou desejo de fechar PR.
+6. Não use produção, credenciais reais, dados fiscais de clientes ou serviços pagos sem autorização específica. Nenhuma limpeza destrutiva, migração de histórico ou mudança de ACL real é autorizada por este documento. Preserve segredos. Use fixtures e destino descartável. Pare somente a operação afetada quando houver risco e avance nas independentes.
+7. Entregue relatório com SHA inicial/final, delta de decisões, IDs R/N/T, arquivos/linhas e migrações, reproduções antes/depois com comandos, saída e artefatos sanitizados, resultado das suítes, oráculos de estado/bytes/acesso, parecer independente, limitações e dependências. Informe separadamente `PASS LOCAL`, `FAIL`, `PENDENTE HOMOLOGAÇÃO`, `CONDICIONAL` ou `FORA DO ESCOPO`. Não declare GO global. Registre handoff em STATE ou documento de continuidade aplicável. Commit/push somente conforme autorização e fluxo confirmado.
+
+## Objetivo
+Validar o mesmo candidato integrado, sem confundir lacunas de prova com defeitos confirmados. Os 13 R impeditivos e N1–N5/N7 devem ter evidência de fechamento; N6 depende de agrupador ativo e N8 precisa de política segura antes de expurgo. Não autorizar lançamento pela contagem de testes ou pela aprovação de um subagente. Sem piloto restrito como substituto (V01).
+
+## Matriz obrigatória de homologação
+| Registro | Ensaio e evidência mínima |
+|---|---|
+| R30/R31 | Em cópia descartável, legado alcançável e duas fontes de mesmo tamanho mas conteúdo diferente; interromper migração manual/automática existente, preservar desconhecidos. D02 não exige suporte AAAA-MM; D09 proíbe mover histórico automaticamente. |
+| R33 | Drive central LotiVisse, contas A/B e não autorizada, mesmos códigos, ACL real e acesso por navegador; root comum inacessível; cliente pode manipular após entrega. Validar identidade remota se troca/remove arquivos próprios. |
+| R35 | Sino e e-mail de primeira falha em canais de teste, visibilidade aos dois lados, recuperação e nova falha. |
+| R38 | Perfil Windows efetivamente ofertado, arquivo aberto/bloqueado durante troca, sem perda nem conclusão falsa; não exigir VPS Windows. |
+| R40 | Múltiplas séries, cota persistente, reinício, avanço entre séries; usar oráculos 05. |
+| R48 | Evento fiscal conhecido em ordem invertida, examinar pasta, ZIP, XML solto, subtotais e seleção; não exigir vigilância de cancelamento posterior. |
+| R49 | Falha de ciência/erro 9, degradação visível (não Em dia indevido), retorno sem consulta paga desnecessária. |
+| R59 | Convite, login, reenvio e recuperação real em ambiente de teste com sessão e correio autorizados; origem de links e controle de tentativas; sem confundir resposta genérica segura com falha. |
+| R60 | Instalação limpa, atualização incremental, migrações e rollback em ambiente descartável, versão front/back/robô/SQL/configuração coerentes; recursos e falhas representativas. |
+| R66 | Privilégios da VPS, isolamento de credenciais e registros sanitizados; testar fronteira de execução e canais ativos. |
+| R67 | Portal → banco → robô → VPS → Drive real autorizado → conta destinatária, com dez escritórios, duas competências cada, fila em pico e independência do PC. Ensaiar caminho e compatibilidade Domínio/Alterdata no perfil ofertado (Windows). Confirmar entrega real, não exigir recibo de importação por nota. |
+
+R37: manter recusa segura de link simbólico; resolver continuidade somente se aplicável antes de fechar PR, sem seguir entrada desconhecida. R65: aviso de reparo de PDF bem-sucedido depende de agrupador ativo e decisão comercial; não confundir com R35. R34: inspecionar visibilidade de internos em conta real. R39 hipótese sem contraprova, não abrir blocker automaticamente.
+
+## Procedimento e gate
+1. Antes de teste externo, obter V08: responsável, ambiente, empresa fictícia/dados autorizados, conta Drive, Domínio/Alterdata e permissões. Sem isso: executar laboratório, registrar PENDENTE HOMOLOGAÇÃO, não inventar evidência. Nunca usar produção ou SEFAZ real por padrão.
+2. Fixar um único SHA candidato, árvore, migrações, versão dos serviços e configuração sanitizada; repetir contraprovas das specs 01–05, regressões válidas e matriz da seção I da revisão. Registrar estado/bytes/chaves/ACL antes, durante e depois de interrupções; reconciliar oráculos independente do produtor. Rodar testes do robô, portal/banco, interface e integração relevantes conforme comandos existentes; arquivar saídas e falhas. Não mascarar xfail ou teste antigo revogado.
+3. Gate: todos P0/P1 aplicáveis corrigidos e demonstrados; regras PO alinhadas; funcionalidades condicionais seguras ou formalmente excluídas e sem efeitos residuais; homologação obrigatória demonstrada no mesmo candidato; recuperação e instalação/rollback aprovados; pendências não impeditivas documentadas. Se prova revelar novo P0/P1, registrar com contrato, efeito realista, reprodução e correção mínima, não abrir lista especulativa.
+4. Relatório final: matriz R/N → spec → teste → SHA → evidência → disposição, pareceres A/B/C, divergências e limitações. Resultado `GO TÉCNICO RECOMENDADO` somente se tudo exigível comprovado; senão `NO-GO` ou `PENDENTE HOMOLOGAÇÃO` explicitando bloqueio. Aprovação humana, merge e implantação continuam separados. Não substituir restrição de lançamento por piloto que PO rejeitou.
+
+## Não exigir
+API Domínio/recibo diário, backup dos documentos do cliente, UI de contrato, prazo de guarda remoto, valor de cota, orçamento, novo provedor, segundo acervo, monitoramento de cancelamento posterior, expansão UF, evolução MEI, popup, indicadores cosméticos. Regressões de integridade, segurança e funções existentes continuam válidas. A política de rollback do deploy não é backup comercial de documentos.
