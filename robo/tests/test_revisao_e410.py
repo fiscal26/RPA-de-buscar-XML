@@ -124,8 +124,9 @@ def test_nota_a_mais_e_vista_mesmo_com_outro_numero_ao_lado_da_chave(numero_ante
         pdf.cell(0, 5, numero_antes + " ".join(_chave(n)[i:i + 4] for i in range(0, 44, 4)), new_x="LMARGIN", new_y="NEXT")
     dados = bytes(pdf.output())
     assert arquivos._confere_chaves(dados, [_chave(1), _chave(2)]) and not arquivos._confere_chaves(dados, [_chave(1)])
-    citada = b"<infCpl>Devolucao da NF-e " + " ".join(_chave(2)[i:i + 4] for i in range(0, 44, 4)).encode() + b"</infCpl>"
+    citada = b"<NFe><infCpl>Devolucao da NF-e " + " ".join(_chave(2)[i:i + 4] for i in range(0, 44, 4)).encode() + b"</infCpl></NFe>"
     assert arquivos._confere_chaves(dados, [_chave(1)], [citada]), "a nota de devolução cita a original"
+    assert not arquivos._confere_chaves(dados, [_chave(1)], [citada], {_chave(2)}), "a citada foi cancelada: pode ser a página dela"
 
 
 @agrupado
@@ -137,6 +138,23 @@ def test_sem_registro_com_falha_parcial_e_xml_em_conferencia_a_cancelada_tambem_
     relatorio = {"sem_pdf": [], "refeitos": [], "retirados": []}
     arquivos._conjunto_de_nfe(nfes, _pdfs(pasta), arquivos.TIPOS["nfe_saida"], conflito=True, relatorio=relatorio)
     assert relatorio["sem_pdf"] == [_chave(1)] and _observado(pasta) == (Counter({BASE_NFE + 2: 1}), [])
+
+
+@agrupado
+@pytest.mark.parametrize("parcial", [False, True])
+def test_nota_que_cita_a_cancelada_nao_a_segura_na_entrega(pasta, render, parcial):
+    """"Substitui a NF-e cancelada tal": a citação não prova que a página da cancelada não está no PDF antigo."""
+    parte = _pdfs(pasta) / f"{arquivos.TIPOS['nfe_saida']} - parte 1 de 1.pdf"
+    parte.parent.mkdir(parents=True)
+    parte.write_bytes(_pdf_com_chaves(1, 2, 3))
+    cita = nfe_xml(1).replace(b"</infNFe>", f"<infAdic><infCpl>SUBSTITUI {_chave(3)}</infCpl></infAdic></infNFe>".encode())
+    nfes = [(arquivos.ler_xml(d), d) for d in (cita, nfe_xml(2))]
+    assert _chave(3).encode() in cita
+    render.falhar_todas, render.falhar = not parcial, {1}
+    relatorio = {"sem_pdf": [], "refeitos": [], "retirados": []}
+    arquivos._conjunto_de_nfe(nfes, _pdfs(pasta), arquivos.TIPOS["nfe_saida"], conflito=True, relatorio=relatorio, outras_chaves={_chave(3)})
+    assert sorted(relatorio["sem_pdf"]) == ([_chave(1)] if parcial else [_chave(1), _chave(2)])
+    assert _observado(pasta)[0] == (Counter({BASE_NFE + 2: 1}) if parcial else Counter())
 
 
 @agrupado
@@ -217,37 +235,27 @@ def test_cte_danificado_sem_refazer_nao_e_anunciado_como_refeito_e_a_retomada_av
     assert "pdf" not in r.detalhes["cte_dest"], "o refeito é anunciado uma vez"
 
 
-@pytest.mark.parametrize("chave_do_original", ["corrida", "em grupos"])
+@pytest.mark.parametrize("separador", ["", " ", ".", "&#160;"])
 @pytest.mark.parametrize("falha", [False, True])
-def test_dacte_complementar_que_cita_outro_cte_nao_e_danificado(tmp_path, monkeypatch, falha, chave_do_original):
-    """PDF real da biblioteca, sem registro: a chave do CT-e original aparece na observação."""
-    original = chave(EMITENTE, "2609", "57", 9)
-    texto = original if chave_do_original == "corrida" else " ".join(original[i:i + 4] for i in range(0, 44, 4))
-    xml = cte(EMITENTE, EMPRESA, 1, ie_dest=IE_EMPRESA)
-    fim = b"</infCte>"
-    xml = xml.encode() if isinstance(xml, str) else xml
-    info = arquivos.ler_xml(xml)
-    tipo = tmp_path / "092026" / "CT-e"
-    arquivo = tipo / arquivos.PASTA_PDF / f"{info.chave}.pdf"
+def test_dacte_complementar_que_cita_outro_cte_nao_e_danificado(tmp_path, monkeypatch, falha, separador):
+    """DACTE real da biblioteca, sem registro: a chave do CT-e original aparece na observação."""
+    import xml_completo
+    original = xml_completo.chave("57", 99)
+    citacao = separador.join(original[i:i + 4] for i in range(0, 44, 4))
+    xml = xml_completo.cte(1)
+    citando = xml.replace(b"</ide>", f"</ide><compl><ObsCont xCampo='obs'><xTexto>COMPLEMENTAR AO CT-E {citacao}</xTexto></ObsCont></compl>".encode(), 1)
+    info, valido = arquivos.ler_xml(citando), pdf_fiscal.gerar(citando, "57")
+    assert original in arquivos._chaves_no_texto(valido)[0].replace(".", ""), "a observação precisa sair impressa"
+    arquivo = tmp_path / "092026" / "CT-e" / arquivos.PASTA_PDF / f"{info.chave}.pdf"
     arquivo.parent.mkdir(parents=True)
-    from fpdf import FPDF
-    pdf = FPDF()
-    pdf.set_font("Helvetica", size=8)
-    pdf.add_page()
-    pdf.multi_cell(0, 5, f"{info.chave}\nCT-E COMPLEMENTAR AO CT-E {texto}")
-    valido = bytes(pdf.output())
     arquivo.write_bytes(valido)
-    citando = xml.replace(fim, f"<compl><xObs>CT-E COMPLEMENTAR AO CT-E {texto}</xObs></compl>".encode() + fim)
-    assert citando != xml
-    render = Renderizador()
-    render.falhar_todas = falha
-    monkeypatch.setattr(pdf_fiscal, "gerar", render)
+    monkeypatch.setattr(pdf_fiscal, "gerar", lambda *a, **k: None if falha else _pdf_com_chaves(1))
     relatorio = {"sem_pdf": [], "refeitos": [], "retirados": []}
     arquivos._pdfs_individuais([(info, citando)], arquivo.parent, relatorio)
     assert arquivo.read_bytes() == valido and relatorio == {"sem_pdf": [], "refeitos": [], "retirados": []}
-    # sem a citação no XML, a chave a mais é de outro documento
-    arquivos._pdfs_individuais([(info, xml)], arquivo.parent, relatorio)
-    assert not arquivo.exists() if falha else arquivo.read_bytes() != valido
+    if separador in ("", " "):  # sem a citação no XML, a chave a mais é de outro documento
+        arquivos._pdfs_individuais([(info, xml)], arquivo.parent, relatorio)
+        assert not arquivo.exists() if falha else arquivo.read_bytes() != valido
 
 
 # ------------------------------------------------------------------ monitores

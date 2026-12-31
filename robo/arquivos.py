@@ -1226,22 +1226,28 @@ def _chaves_no_texto(dados: bytes) -> tuple[str, set[str]] | None:
 
 def _citadas(xmls: list[bytes]) -> str:
     """O texto dos XML sem separadores: a chave de outra nota que ele cita (devolução, complemento) também sai impressa no PDF."""
-    return re.sub(rb"[\s.\-/]", b"", b"\n".join(xmls)).decode("latin-1")
+    textos = []
+    for dados in xmls:
+        try:
+            textos.append(" ".join(ET.fromstring(dados).itertext()))
+        except ET.ParseError:
+            pass
+    return re.sub(r"[\s.\-/]", "", "\n".join(textos))
 
 
-def _so_estas(impressas: set[str], chaves: list[str], xmls: list[bytes]) -> bool:
-    """Nenhuma chave impressa do mesmo modelo é de nota que não está em `chaves` nem é citada pelos XML delas."""
+def _so_estas(impressas: set[str], chaves: list[str], xmls: list[bytes], fora: set[str]) -> bool:
+    """Nenhuma chave impressa do mesmo modelo é de nota que saiu (`fora`), nem de outra que os XML de `chaves` não citem."""
     modelos = {c[20:22] for c in chaves}
     outras = {c for c in impressas if c[20:22] in modelos} - set(chaves)
     texto = _citadas(xmls) if outras else ""
-    return all(c in texto for c in outras)
+    return not outras & fora and all(c in texto for c in outras)
 
 
-def _confere_chaves(dados: bytes, chaves: list[str], xmls: list[bytes] = ()) -> bool:
+def _confere_chaves(dados: bytes, chaves: list[str], xmls: list[bytes] = (), fora: set[str] = frozenset()) -> bool:
     """O PDF abre, cita todas as chaves de acesso esperadas (o DANFE e o DACTE trazem a chave impressa) e não traz nota a mais,
     que pode ser cancelada. Quem não confere é refeito a partir dos XML."""
     lido = _chaves_no_texto(dados)
-    return lido is not None and all(c in lido[0] for c in chaves) and _so_estas(lido[1], chaves, xmls)
+    return lido is not None and all(c in lido[0] for c in chaves) and _so_estas(lido[1], chaves, xmls, fora)
 
 
 def _padrao_parte(nome_tipo: str):
@@ -1266,7 +1272,8 @@ class _Conferencia:
         return not (self.ausentes or self.danificadas or self.outras)
 
 
-def _conferir_conjunto(pasta: Path, nome_tipo: str, registro: dict, xmls: list[bytes] = ()) -> _Conferencia:
+def _conferir_conjunto(pasta: Path, nome_tipo: str, registro: dict, xmls: list[bytes] = (),
+                       fora: set[str] = frozenset()) -> _Conferencia:
     """Confere as partes da pasta com o registro: pelo hash gravado e, sem hash (registro antigo), pelas chaves no texto."""
     sem_pdf = set(registro["sem_pdf"])
     cobertas = [c for c in registro["chaves"] if c not in sem_pdf]
@@ -1283,7 +1290,7 @@ def _conferir_conjunto(pasta: Path, nome_tipo: str, registro: dict, xmls: list[b
         except OSError:
             r.danificadas.append(nome)
             continue
-        if (_hash(dados) == hashes[nome]) if nome in hashes else _confere_chaves(dados, esperadas, xmls):
+        if (_hash(dados) == hashes[nome]) if nome in hashes else _confere_chaves(dados, esperadas, xmls, fora):
             r.validas.append(nome)
             r.cobertas.update(esperadas)
         else:
@@ -1419,7 +1426,8 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
     if anterior:
         anterior = _migrar_registro(pasta, nome_tipo, anterior)
     xmls = [d for _, d in nfes]
-    antes = _conferir_conjunto(pasta, nome_tipo, anterior, xmls) if anterior else None
+    fora = set(outras_chaves) - set(chaves)  # canceladas ou em conferência
+    antes = _conferir_conjunto(pasta, nome_tipo, anterior, xmls, fora) if anterior else None
     # notas cujo PDF avulso antigo é do robô (as do conjunto, as do registro e as do lote que saíram, como as canceladas)
     conhecidas = set(chaves) | set(anterior["chaves"] if anterior else ()) | set(outras_chaves)
     desatualizado = bool(antes is not None and antes.cobertas - set(chaves))  # a cópia anterior traz nota que saiu
@@ -1441,7 +1449,7 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
             if lido is None:
                 sem_registro_ilegiveis.append(parte.name)
                 novos_refeitos.append(_refeito(parte.name, "o arquivo não abre", agora))
-            elif impressas & set(chaves) and _so_estas(impressas, chaves, xmls):
+            elif impressas & set(chaves) and _so_estas(impressas, chaves, xmls, fora):
                 com_prova |= impressas & set(chaves)
             else:
                 sem_prova.append(parte)
