@@ -442,7 +442,7 @@ function pastasRpc(casos: CasosPastas, admin: boolean, nome: string, p: Record<s
     if (p.p_mes === "2026-01-01") return resposta(null, { code: "08006", message: "falha técnica" });
     const e = casos.entregas?.[p.p_origem];
     if (e.pedidos.some((x: any) => !x.desfecho && x.competencia === p.p_mes)) return resposta("ja_pedido");
-    e.pedidos.unshift({ id: `n${e.pedidos.length}`, competencia: p.p_mes, criado_em: "2026-12-30T12:00:00Z", pedido_nome: "Marina Oliveira",
+    e.pedidos.unshift({ id: `n${e.pedidos.length}`, competencia: p.p_mes, criado_em: new Date().toISOString(), pedido_nome: "Marina Oliveira",
       ...(p.p_mes === "2026-02-01" ? { encerrado_em: new Date().toISOString(), desfecho: "atendido" } : { encerrado_em: null, desfecho: "" }), entregues: 0, pendentes: 0, no_atf: 0, nao_voltaram: 0 });
     return resposta("ok");
   }

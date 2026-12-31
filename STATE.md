@@ -1,14 +1,14 @@
 # LotiVisse V1.1 · Ponto de retomada
 
-**30/12/2026 · Em migração · Ainda sem aceite para cliente real**
+**31/12/2026 · Em migração · Ainda sem aceite para cliente real**
 
 | Referência | Estado observado |
 |---|---|
 | Integração | [PR #78](https://github.com/fiscal26/RPA-de-buscar-XML/pull/78) · `release/v1.0.0-stabilization` → `homologacao` |
-| Base desta revisão | Sem mudança de terceiros até 30/12. Suíte completa em `0659120` sem falhas; [pareceres](docs/engineering/V1.0.0-ESTABILIZACAO-PARECERES.md), "Spec 06, parte de laboratório". Confira a ponta antes de continuar. |
+| Base desta revisão | Sem mudança de terceiros até 31/12. Suíte completa em `b1a3c78` sem falhas; [pareceres](docs/engineering/V1.0.0-ESTABILIZACAO-PARECERES.md), "Conferência da revisão humana de 11/12". Confira a ponta antes de continuar. |
 | Trabalho anterior | `38af47a` do [#80](https://github.com/fiscal26/RPA-de-buscar-XML/pull/80) já entrou no #78 em `2ce8643`. Decisões posteriores mudaram parte dele. |
 | Objetivo | Resolver os impeditivos para os primeiros clientes reais. [Critérios](docs/engineering/RELEASE-CRITERIA.md) |
-| Em curso | **Spec 06**: laboratório concluído em 30/12, no SHA candidato `0659120` ([relatório final](docs/engineering/V1.0.0-SPEC06-RELATORIO-FINAL.md)). Resultado: PENDENTE HOMOLOGAÇÃO. **Spec 04**: falta a PO decidir a limpeza de 60 dias com os números reais (por enquanto só há a lista). **Próximo:** revisão humana do #78 e a V08 da PO (responsável, ambiente, empresa e contas de teste), para a homologação pelo [roteiro](docs/ATIVACAO-V1.md). |
+| Em curso | **Spec 06**: laboratório concluído em 30/12, no SHA candidato `b1a3c78` ([relatório final](docs/engineering/V1.0.0-SPEC06-RELATORIO-FINAL.md)). Resultado: PENDENTE HOMOLOGAÇÃO. **Spec 04**: falta a PO decidir a limpeza de 60 dias com os números reais (por enquanto só há a lista). **Próximo:** revisão humana do #78 e a V08 da PO (responsável, ambiente, empresa e contas de teste), para a homologação pelo [roteiro](docs/ATIVACAO-V1.md). |
 
 ## Comece aqui
 
