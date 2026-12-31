@@ -52,6 +52,13 @@ test('intervalo sem notas antes da primeira do mês: avisa só quando nenhuma no
   assert.equal(intervaloSemNotas(700, [], false), null);
 });
 
+test('leitura parada no 900 com a nota 899 no mesmo mês: sempre há um aviso na tela', () => {
+  assert.equal(parcialAteNumero(900, [900, 901, 902]), 900, 'o 900 é nota do mês');
+  // o 900 não tem nota: a primeira do mês é a 901
+  assert.deepEqual(intervaloSemNotas(900, [901, 902], false), [900, 900]);
+  assert.deepEqual(intervaloNaoProcurado([850, 901, 902], [900]), [851, 899], 'com nota de mês anterior conhecida');
+});
+
 test('intervalo não procurado: o maior trecho entre notas conhecidas que não é nota nem número já consultado', () => {
   assert.equal(intervaloNaoProcurado([], []), null);
   assert.equal(intervaloNaoProcurado([1, 2, 4], [3]), null);

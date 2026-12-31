@@ -598,7 +598,7 @@ test("ninguém do portal chama as funções do robô nem lê as tabelas", async 
   const nome = (r) => r.f.split("(")[0];
   assert.deepEqual(funcoes.filter((r) => r.portal).map(nome).sort(), ["xml_monitor_buscar", "xml_monitor_entrega", "xml_monitor_indicar_pasta", "xml_monitor_pedir", "xml_monitor_pendencias_portal", "xml_monitor_procurar"]);
   assert.deepEqual(funcoes.filter((r) => r.robo).map(nome).sort(), ["xml_monitor_buscas_abertas", "xml_monitor_buscas_responder", "xml_monitor_ler", "xml_monitor_meses", "xml_monitor_pastas", "xml_monitor_pedido_andar", "xml_monitor_pedido_fechar", "xml_monitor_pendencias_gravar", "xml_monitor_retirar", "xml_monitor_retirar_meses", "xml_pasta_decidir", "xml_pasta_decidir_monitor", "xml_pasta_ler"]);
-  assert.equal(funcoes.length, 35);
+  assert.equal(funcoes.length, 36);
   for (const t of ["xml_monitor_buscas", "xml_monitor_entregas", "xml_monitor_pendencias", "xml_monitor_pedidos", "xml_nfe_notas_empresas"]) for (const papel of ["anon", "authenticated", "service_role"]) assert.equal(await um(`select has_table_privilege($1,$2,'select,insert,update,delete')`, [papel, t]), false, `${papel} ${t}`);
 });
 

@@ -1209,6 +1209,10 @@ def _paginas(dados: bytes) -> int:
         return 0
 
 
+RETIRADO = "o arquivo estava danificado e foi retirado; não foi possível refazê-lo"  # o motivo distingue, no registro, do refeito
+_CHAVE_IMPRESSA = re.compile(r"(?<!\d)(?=(\d{4}(?:\s?\d{4}){10})(?!\d))")  # em grupos de quatro ou corrida, mesmo com outro número logo antes
+
+
 def _chaves_no_texto(dados: bytes) -> tuple[str, set[str]] | None:
     """O texto do PDF sem espaços e as chaves de acesso impressas nele. None: o PDF não abre."""
     from pypdf import PdfReader
@@ -1220,15 +1224,24 @@ def _chaves_no_texto(dados: bytes) -> tuple[str, set[str]] | None:
     return (re.sub(r"\s+", "", texto), {re.sub(r"\s", "", c) for c in _CHAVE_IMPRESSA.findall(texto)}) if paginas else None
 
 
-def _confere_chaves(dados: bytes, chaves: list[str]) -> bool:
-    """O PDF abre, cita todas as chaves de acesso esperadas (o DANFE e o DACTE trazem a chave impressa) e nenhuma outra do
-    mesmo modelo: uma a mais pode ser de nota cancelada. Quem não confere é refeito a partir dos XML."""
-    lido = _chaves_no_texto(dados)
+def _citadas(xmls: list[bytes]) -> str:
+    """O texto dos XML sem separadores: a chave de outra nota que ele cita (devolução, complemento) também sai impressa no PDF."""
+    return re.sub(rb"[\s.\-/]", b"", b"\n".join(xmls)).decode("latin-1")
+
+
+def _so_estas(impressas: set[str], chaves: list[str], xmls: list[bytes]) -> bool:
+    """Nenhuma chave impressa do mesmo modelo é de nota que não está em `chaves` nem é citada pelos XML delas."""
     modelos = {c[20:22] for c in chaves}
-    return lido is not None and all(c in lido[0] for c in chaves) and {c for c in lido[1] if c[20:22] in modelos} <= set(chaves)
+    outras = {c for c in impressas if c[20:22] in modelos} - set(chaves)
+    texto = _citadas(xmls) if outras else ""
+    return all(c in texto for c in outras)
 
 
-_CHAVE_IMPRESSA = re.compile(r"(?<!\d)\d{4}(?:\s?\d{4}){10}(?!\d)")  # em grupos de quatro ou corrida
+def _confere_chaves(dados: bytes, chaves: list[str], xmls: list[bytes] = ()) -> bool:
+    """O PDF abre, cita todas as chaves de acesso esperadas (o DANFE e o DACTE trazem a chave impressa) e não traz nota a mais,
+    que pode ser cancelada. Quem não confere é refeito a partir dos XML."""
+    lido = _chaves_no_texto(dados)
+    return lido is not None and all(c in lido[0] for c in chaves) and _so_estas(lido[1], chaves, xmls)
 
 
 def _padrao_parte(nome_tipo: str):
@@ -1253,7 +1266,7 @@ class _Conferencia:
         return not (self.ausentes or self.danificadas or self.outras)
 
 
-def _conferir_conjunto(pasta: Path, nome_tipo: str, registro: dict) -> _Conferencia:
+def _conferir_conjunto(pasta: Path, nome_tipo: str, registro: dict, xmls: list[bytes] = ()) -> _Conferencia:
     """Confere as partes da pasta com o registro: pelo hash gravado e, sem hash (registro antigo), pelas chaves no texto."""
     sem_pdf = set(registro["sem_pdf"])
     cobertas = [c for c in registro["chaves"] if c not in sem_pdf]
@@ -1270,7 +1283,7 @@ def _conferir_conjunto(pasta: Path, nome_tipo: str, registro: dict) -> _Conferen
         except OSError:
             r.danificadas.append(nome)
             continue
-        if (_hash(dados) == hashes[nome]) if nome in hashes else _confere_chaves(dados, esperadas):
+        if (_hash(dados) == hashes[nome]) if nome in hashes else _confere_chaves(dados, esperadas, xmls):
             r.validas.append(nome)
             r.cobertas.update(esperadas)
         else:
@@ -1349,9 +1362,6 @@ def _relatar_danificados(relatorio: dict, novos: list[dict]) -> None:
         relatorio["retirados" if r["motivo"] == RETIRADO else "refeitos"].append(f"{r['arquivo']}: {r['motivo']}")
 
 
-RETIRADO = "o arquivo estava danificado e foi retirado; não foi possível refazê-lo"  # o motivo distingue, no registro, do refeito
-
-
 def _refeito(arquivo: str, motivo: str, em: str) -> dict:
     log.warning("PDF %s (%s): %s — %s", "retirado" if motivo == RETIRADO else "refeito", em, arquivo, motivo)
     return {"arquivo": arquivo, "em": em, "motivo": motivo}
@@ -1408,7 +1418,8 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
     anterior = _ler_registro(pasta)  # None: sem histórico confiável (não se apaga o aviso que existir)
     if anterior:
         anterior = _migrar_registro(pasta, nome_tipo, anterior)
-    antes = _conferir_conjunto(pasta, nome_tipo, anterior) if anterior else None
+    xmls = [d for _, d in nfes]
+    antes = _conferir_conjunto(pasta, nome_tipo, anterior, xmls) if anterior else None
     # notas cujo PDF avulso antigo é do robô (as do conjunto, as do registro e as do lote que saíram, como as canceladas)
     conhecidas = set(chaves) | set(anterior["chaves"] if anterior else ()) | set(outras_chaves)
     desatualizado = bool(antes is not None and antes.cobertas - set(chaves))  # a cópia anterior traz nota que saiu
@@ -1419,15 +1430,22 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
         _retirar_conjunto(pasta, nome_tipo, aviso, conhecidas)
         relatorio["sem_pdf"] = []
         return 0
-    refeitos = [r for r in anterior["refeitos"] if r["motivo"] != RETIRADO] if anterior else []
-    novos_refeitos, sem_registro_ilegiveis = [], []
+    refeitos = list(anterior["refeitos"]) if anterior else []
+    novos_refeitos, sem_registro_ilegiveis, sem_prova, com_prova = [], [], [], set()
     if antes is not None:
         novos_refeitos = [_refeito(n, "o arquivo não confere com o que o robô gravou", agora) for n in antes.danificadas]
-    else:  # sem registro: só dá para saber se a parte abre
+    else:  # sem registro: a parte vale se abrir e só trouxer notas que ainda valem
         for parte in _partes_de_nfe(pasta, nome_tipo):
-            if not _paginas(arquivo_validado(pasta, parte.name).read_bytes()):
+            lido = _chaves_no_texto(arquivo_validado(pasta, parte.name).read_bytes())
+            impressas = {c for c in lido[1] if c[20:22] == "55"} if lido else set()
+            if lido is None:
                 sem_registro_ilegiveis.append(parte.name)
                 novos_refeitos.append(_refeito(parte.name, "o arquivo não abre", agora))
+            elif impressas & set(chaves) and _so_estas(impressas, chaves, xmls):
+                com_prova |= impressas & set(chaves)
+            else:
+                sem_prova.append(parte)
+        desatualizado = bool(sem_prova)
     if (anterior and antes.integro and anterior["chaves"] == chaves and anterior.get("xml_sha256") == hashes_xml and not anterior["sem_pdf"]
             and _aviso_confere(aviso, anterior)):
         _apagar_avulsos(pasta, conhecidas, set())
@@ -1453,26 +1471,20 @@ def _conjunto_de_nfe(nfes: list[tuple[InfoXml, bytes]], pasta: Path, nome_tipo: 
     depois = [d for d in historico if d["chave"] in existentes]  # cancelada sai
     if not pdfs or (conflito and falhas and not desatualizado):  # nada é publicado: o danificado só sai
         novos_refeitos = [r | {"motivo": RETIRADO} for r in novos_refeitos]
+    else:  # o que tinha saído volta agora
+        novos_refeitos += [_refeito(r["arquivo"], "o arquivo estava danificado", agora) for r in refeitos if r["motivo"] == RETIRADO]
+        refeitos = [r for r in refeitos if r["motivo"] != RETIRADO]
     todos_refeitos = (refeitos + novos_refeitos)[-MAX_REFEITOS:]
     _relatar_danificados(relatorio, novos_refeitos)
 
     if not pdfs:  # biblioteca ausente ou nenhum XML desenhável: a cópia válida fica; o resto sai da entrega e é avisado
-        cobertas = antes.cobertas if antes is not None else set()
+        cobertas = antes.cobertas if antes is not None else com_prova
         retirar = (antes.danificadas + antes.outras) if antes is not None else sem_registro_ilegiveis
-        if desatualizado:  # a cópia válida ainda traz nota cancelada: o conjunto inteiro sai, e todas as notas são avisadas
+        if antes is not None and desatualizado:  # a cópia válida ainda traz nota cancelada: o conjunto inteiro sai, e todas as notas são avisadas
             retirar, cobertas = retirar + antes.validas, set()
         for nome in retirar:
             arquivo_validado(pasta, nome).unlink(missing_ok=True)  # PDF danificado ou de nota que saiu não fica na entrega
-        if antes is None:  # sem registro, só fica na entrega a parte que traz apenas notas que ainda valem
-            sem_prova = []
-            for parte in _partes_de_nfe(pasta, nome_tipo):
-                lido = _chaves_no_texto(arquivo_validado(pasta, parte.name).read_bytes())
-                citadas = {c for c in lido[1] if c[20:22] == "55"} if lido else set()
-                if citadas and citadas <= set(chaves):
-                    cobertas |= citadas
-                else:
-                    sem_prova.append(parte)
-            _tirar_da_entrega(tipo, sem_prova)
+        _tirar_da_entrega(tipo, sem_prova)
         _apagar_avulsos(pasta, conhecidas, {c for c in chaves if c not in cobertas})
         falhas = [c for c in chaves if c not in cobertas]
         incluidas = [d for d in depois if d["chave"] not in falhas]
@@ -1558,7 +1570,7 @@ def _pdfs_individuais(ctes: list[tuple[InfoXml, bytes]], pasta: Path, relatorio:
         retirado = any(r["arquivo"] == arquivo.name and r["motivo"] == RETIRADO for r in refeitos)  # numa execução anterior
         if arquivo.exists():
             atual = arquivo.read_bytes()
-            if (_hash(atual) == hashes[info.chave]) if info.chave in hashes else _confere_chaves(atual, [info.chave]):
+            if (_hash(atual) == hashes[info.chave]) if info.chave in hashes else _confere_chaves(atual, [info.chave], [dados]):
                 continue
             danificado = True
         try:

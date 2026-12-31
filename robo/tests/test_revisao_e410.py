@@ -15,7 +15,7 @@ import pdf_fiscal
 import test_nfce as tn
 import test_nfe_emitidas as te
 from test_rv78_integridade import (BASE_NFE, CTX, EMPRESA, Renderizador, _avisos, _chave, _lote, _observado, _pasta_tipo,  # noqa: F401
-                                   _pdfs, _rodar, pasta, raiz, render)
+                                   _pdfs, _rodar, nfe_xml, pasta, raiz, render)
 from util import IE_EMPRESA, chave, cte, evento_cte
 
 EMITENTE = "22334455000199"
@@ -113,6 +113,48 @@ def test_sem_registro_e_falha_total_a_parte_que_so_traz_notas_validas_fica(pasta
     assert len(_entregues(pasta)) == 1 and r["pdf_pendente"] == [_chave(3)]
 
 
+@agrupado
+@pytest.mark.parametrize("numero_antes", ["", "1234 "])
+def test_nota_a_mais_e_vista_mesmo_com_outro_numero_ao_lado_da_chave(numero_antes):
+    from fpdf import FPDF
+    pdf = FPDF()
+    pdf.set_font("Helvetica", size=8)
+    pdf.add_page()
+    for n in (1, 2):
+        pdf.cell(0, 5, numero_antes + " ".join(_chave(n)[i:i + 4] for i in range(0, 44, 4)), new_x="LMARGIN", new_y="NEXT")
+    dados = bytes(pdf.output())
+    assert arquivos._confere_chaves(dados, [_chave(1), _chave(2)]) and not arquivos._confere_chaves(dados, [_chave(1)])
+    citada = b"<infCpl>Devolucao da NF-e " + " ".join(_chave(2)[i:i + 4] for i in range(0, 44, 4)).encode() + b"</infCpl>"
+    assert arquivos._confere_chaves(dados, [_chave(1)], [citada]), "a nota de devolução cita a original"
+
+
+@agrupado
+def test_sem_registro_com_falha_parcial_e_xml_em_conferencia_a_cancelada_tambem_sai(pasta, render):
+    _rodar(pasta, [1, 2, 3])
+    (_pasta_tipo(pasta) / arquivos.PASTA_ESTADO / arquivos.CONJUNTO_PDF).unlink()
+    render.falhar = {1}
+    nfes = [(arquivos.ler_xml(d), d) for d in (nfe_xml(1), nfe_xml(2))]
+    relatorio = {"sem_pdf": [], "refeitos": [], "retirados": []}
+    arquivos._conjunto_de_nfe(nfes, _pdfs(pasta), arquivos.TIPOS["nfe_saida"], conflito=True, relatorio=relatorio)
+    assert relatorio["sem_pdf"] == [_chave(1)] and _observado(pasta) == (Counter({BASE_NFE + 2: 1}), [])
+
+
+@agrupado
+def test_agrupado_danificado_que_volta_consta_como_refeito(pasta, render):
+    _rodar(pasta, [1, 2])
+    parte = next(_pdfs(pasta).glob("*.pdf"))
+    parte.write_bytes(b"danificado")
+    render.falhar_todas = True
+    for vez in (1, 2):
+        r = _rodar(pasta, [1, 2])
+        assert r["pdf_refeitos"] == [] and len(r["pdf_retirados"]) == (1 if vez == 1 else 0)
+        assert "saíram desta pasta" in _avisos(Path(pasta))
+    render.falhar_todas = False
+    r = _rodar(pasta, [1, 2])
+    assert len(r["pdf_refeitos"]) == 1 and "Refeito em" in _avisos(Path(pasta)) and "saíram desta pasta" not in _avisos(Path(pasta))
+    assert _rodar(pasta, [1, 2])["pdf_refeitos"] == []
+
+
 # ------------------------------------------------------------------ arquivo do escritório com o nome do registro
 @agrupado
 @pytest.mark.parametrize("registro_do_robo", [True, False])
@@ -173,6 +215,39 @@ def test_cte_danificado_sem_refazer_nao_e_anunciado_como_refeito_e_a_retomada_av
     assert "Refeito em" in _avisos(empresa) and "saíram desta pasta" not in _avisos(empresa)
     r, _ = _rodada_cte(raiz, com_drive)
     assert "pdf" not in r.detalhes["cte_dest"], "o refeito é anunciado uma vez"
+
+
+@pytest.mark.parametrize("chave_do_original", ["corrida", "em grupos"])
+@pytest.mark.parametrize("falha", [False, True])
+def test_dacte_complementar_que_cita_outro_cte_nao_e_danificado(tmp_path, monkeypatch, falha, chave_do_original):
+    """PDF real da biblioteca, sem registro: a chave do CT-e original aparece na observação."""
+    original = chave(EMITENTE, "2609", "57", 9)
+    texto = original if chave_do_original == "corrida" else " ".join(original[i:i + 4] for i in range(0, 44, 4))
+    xml = cte(EMITENTE, EMPRESA, 1, ie_dest=IE_EMPRESA)
+    fim = b"</infCte>"
+    xml = xml.encode() if isinstance(xml, str) else xml
+    info = arquivos.ler_xml(xml)
+    tipo = tmp_path / "092026" / "CT-e"
+    arquivo = tipo / arquivos.PASTA_PDF / f"{info.chave}.pdf"
+    arquivo.parent.mkdir(parents=True)
+    from fpdf import FPDF
+    pdf = FPDF()
+    pdf.set_font("Helvetica", size=8)
+    pdf.add_page()
+    pdf.multi_cell(0, 5, f"{info.chave}\nCT-E COMPLEMENTAR AO CT-E {texto}")
+    valido = bytes(pdf.output())
+    arquivo.write_bytes(valido)
+    citando = xml.replace(fim, f"<compl><xObs>CT-E COMPLEMENTAR AO CT-E {texto}</xObs></compl>".encode() + fim)
+    assert citando != xml
+    render = Renderizador()
+    render.falhar_todas = falha
+    monkeypatch.setattr(pdf_fiscal, "gerar", render)
+    relatorio = {"sem_pdf": [], "refeitos": [], "retirados": []}
+    arquivos._pdfs_individuais([(info, citando)], arquivo.parent, relatorio)
+    assert arquivo.read_bytes() == valido and relatorio == {"sem_pdf": [], "refeitos": [], "retirados": []}
+    # sem a citação no XML, a chave a mais é de outro documento
+    arquivos._pdfs_individuais([(info, xml)], arquivo.parent, relatorio)
+    assert not arquivo.exists() if falha else arquivo.read_bytes() != valido
 
 
 # ------------------------------------------------------------------ monitores
